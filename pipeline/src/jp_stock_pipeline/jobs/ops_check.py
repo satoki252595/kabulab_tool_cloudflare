@@ -47,7 +47,7 @@ from ..models import JST
 from ..contracts.market_calendar import is_session_day, latest_session_date
 from .freshness_probe import CAPACITY_DATASET
 from .macro_schedule import macro_schedule
-from .refetch_plan import RefetchRequest, ir_pdf_request, vwap_daily_request, write_plan
+from .refetch_plan import RefetchRequest, vwap_daily_request, write_plan
 from .runner import STATUS_SUCCESS, JobContext, build_parser, main_exit, run_job
 
 logger = logging.getLogger(__name__)
@@ -130,10 +130,6 @@ _IR_PDF_GAP_WHERE = (
     " AND pubdate >= ? AND pubdate <= ?"
 )
 IR_PDF_GAP_COUNT_SQL = "SELECT COUNT(*) AS n FROM ir_disclosures" + _IR_PDF_GAP_WHERE
-IR_PDF_GAP_SPAN_SQL = (
-    "SELECT MIN(pubdate) AS oldest, MAX(pubdate) AS newest FROM ir_disclosures"
-    + _IR_PDF_GAP_WHERE
-)
 IR_PDF_GAP_SAMPLE_SQL = (
     "SELECT tdnet_id FROM ir_disclosures"
     + _IR_PDF_GAP_WHERE
@@ -641,11 +637,7 @@ def _check_capacity(store: D1Store, problems: list[str]) -> None:
 
 
 def _check_ir_pdf_archive(
-    store: D1Store,
-    problems: list[str],
-    *,
-    now_epoch: int | None = None,
-    refetch: list[RefetchRequest] | None = None,
+    store: D1Store, problems: list[str], *, now_epoch: int | None = None
 ) -> None:
     """公開から一定日数たっても Notion 未保管の適時開示を数える。読み取りのみ。"""
     now = int(datetime.now(UTC).timestamp()) if now_epoch is None else now_epoch
@@ -693,32 +685,6 @@ def _check_ir_pdf_archive(
         f"{IR_PDF_RETAIN_DAYS}日以内で notion_page_id が NULL の適時開示が"
         f" {raw_n} 件 (tdnetId={','.join(ids)}{suffix})"
     )
-    if refetch is not None:
-        try:
-            span = store.query(IR_PDF_GAP_SPAN_SQL, bounds)
-        except D1Error as exc:
-            logger.warning("IR PDF 再取得計画の月範囲を読めない: %s", exc)
-            return
-        oldest = span[0].get("oldest") if span else None
-        newest = span[0].get("newest") if span else None
-        if (
-            not isinstance(oldest, int) or isinstance(oldest, bool)
-            or not isinstance(newest, int) or isinstance(newest, bool)
-        ):
-            logger.warning(
-                "IR PDF 再取得計画の月範囲を読めない (oldest=%r newest=%r)", oldest, newest
-            )
-            return
-        request = ir_pdf_request(
-            gap_count=raw_n, oldest_epoch=oldest, newest_epoch=newest
-        )
-        if request is not None:
-            refetch.append(request)
-            logger.info("再取得計画: %s", request.reason)
-        else:
-            logger.warning(
-                "IR PDF 未保管 %d 件は自動再取得の上限を超えるため計画しない", raw_n
-            )
 
 
 def _unwrap_tdnet_item(item: object) -> dict | None:
@@ -940,7 +906,7 @@ def execute(ctx: JobContext) -> None:
     _check_vwap_daily_coverage(store, _vwap_daily_r2(settings), problems, refetch=refetch)
     _check_macro_context_gaps(store, problems)
     _check_sector_daily_gaps(store, problems)
-    _check_ir_pdf_archive(store, problems, refetch=refetch)
+    _check_ir_pdf_archive(store, problems)
     _check_ir_universe_gap(store, problems)
 
     plan_out = getattr(ctx.args, "refetch_plan_out", None)
