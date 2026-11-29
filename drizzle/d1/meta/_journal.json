@@ -260,6 +260,13 @@
       "when": 1795928134987,
       "tag": "0036_ir_pdf_source_absence",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1795929570526,
+      "tag": "0037_stock_sync_failures",
+      "breakpoints": true
     }
   ]
 }
