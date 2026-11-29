@@ -49,7 +49,7 @@ from ..collectors.edinet_codelist import (
 from ..config import Settings, load_settings
 from ..contracts.sector33 import TSE_SECTOR33_NAMES, normalize_sector33
 from ..contracts.stock_code import parse_stock_code, source_code_to_ticker
-from .runner import JobContext, build_parser, main_exit, run_job
+from .runner import STATUS_VERIFIED_NO_CHANGE, JobContext, build_parser, main_exit, run_job
 from .scheduled import ScheduledWindowError, assert_scheduled_io, assert_scheduled_source, native_job_started_at, source_request_options
 
 logger = logging.getLogger(__name__)
@@ -499,7 +499,6 @@ def execute(ctx: JobContext) -> SectorReport:
             return report
         written += 1 if "RETURNING code" in sql else len(params) - 1
     report.written = written
-    ctx.add_success(written)
     current_invalid = {
         str(r.get("code") or "")
         for r in current
@@ -539,6 +538,20 @@ def execute(ctx: JobContext) -> SectorReport:
     if hard_gaps:
         sample = ",".join(hard_gaps[:10])
         ctx.add_failure("sector33-gap", f"{len(hard_gaps)} 件の不足が残る: {sample}")
+    if written > 0:
+        ctx.add_success(written)
+    elif (
+        report.planned == 0
+        and not hard_gaps
+        and qualified
+        and report.archive_page_id
+        and not ctx.settings.dry_run
+        and not getattr(ctx.args, "archive_only", False)
+    ):
+        # 原本照合と断面検証を終えて差分が本当に0件のときだけ検証済み0件にする。
+        # 条件を満たさない0件は素の「成功」のまま残し、空振り検知の対象にする。
+        ctx.confirm_zero_work(STATUS_VERIFIED_NO_CHANGE)
+        logger.info("差分なしを確認済み (対象 %d 件・差分 0 件)", len(qualified))
     return report
 
 
