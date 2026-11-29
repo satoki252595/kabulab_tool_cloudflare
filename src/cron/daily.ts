@@ -3661,7 +3661,12 @@ async function reconcileMissingMarketContext(
       console.warn(`${INC_FINANCIALS_STALE_TAG} マクロ欠け日 HOLD: ${date} ${gate.reason}`);
       continue;
     }
-    if (!fill) continue;
+    if (!fill) {
+      // ゲート通過を積極的に観測できるようにする。有効化の判断を
+      // 「HOLD が出なかった」という不在の証拠にしないため。
+      console.info(`${INC_FINANCIALS_STALE_TAG} マクロ欠け日 書込可能: ${date}（MACRO_CONTEXT_GAP_FILL 無効のため未書込）`);
+      continue;
+    }
     await db
       .insert(swingSchema.marketContext)
       .values(marketContextValues(draft, date))
