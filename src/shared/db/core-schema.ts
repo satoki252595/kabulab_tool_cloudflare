@@ -15,7 +15,26 @@ import {
   index,
   uniqueIndex,
   check,
+  primaryKey,
 } from "drizzle-orm/sqlite-core";
+
+/**
+ * 株式日次同期の失敗台帳。失敗バッチ JSON (Notion 保管) が正本で、こちらは
+ * ops_check が銘柄ごとの失敗分類 (配信未提供・一過性・HOLD 等) を読むための
+ * 運用メタデータ。取引日ごとに1行で、同一日の再確認で上書きする。
+ */
+export const stockSyncFailures = sqliteTable(
+  "stock_sync_failures",
+  {
+    code: text("code").notNull(),
+    tradingDate: text("trading_date").notNull(),
+    category: text("category").notNull(),
+    error: text("error").notNull(),
+    runId: text("run_id").notNull(),
+    observedAt: text("observed_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.code, t.tradingDate] })]
+);
 
 /**
  * 適時開示 PDF の原本不在の観測台帳。writer (catchup の IR 保管) が
