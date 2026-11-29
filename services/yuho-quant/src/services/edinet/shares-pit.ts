@@ -289,8 +289,8 @@ export function parseSharesPit(
   interface Candidate extends SharesPitFact { unitRef: string }
   const candidates: Candidate[] = [];
   const votingFacts: Array<{ shares: number; ctx: ContextDef; contextRef: string }> = [];
+  const treasuryRowFacts: Array<{ shares: number; memberQName: string; contextRef: string }> = [];
   let nilFacts = 0;
-  let treasuryElementFacts = 0;
   for (const m of matches) {
     const element = m[1];
     const a = attributes(m[2]);
@@ -314,10 +314,13 @@ export function parseSharesPit(
       continue;
     }
     if (element === EL_TREASURY_TOTAL) {
-      treasuryElementFacts++;
       const isBreakdown = ctx.dimensions.length === 1 &&
         JPCRP_NS_RE.test(ctx.dimensions[0].axisNs) && ctx.dimensions[0].axisName === "SequentialNumbersAxis";
-      if (isBreakdown) continue; // holder 行の内訳。合計ではないので保存しない
+      if (isBreakdown) {
+        if (ctx.instant !== periodEnd) return held("自己株式等の内訳行の文脈時点が期末ではありません", periodEnd);
+        treasuryRowFacts.push({ shares, memberQName: ctx.dimensions[0].memberQName, contextRef });
+        continue; // holder 行の内訳。合計がある間は内訳自体は保存しない
+      }
       if (ctx.dimensions.length !== 0 || ctx.instant !== periodEnd) {
         return held("自己株式等合計の文脈が期末・次元なしではありません", periodEnd);
       }
@@ -349,26 +352,49 @@ export function parseSharesPit(
     return { status: "not-observed", reason: nilFacts > 0 ? "対象要素が全て nil です" : "資格化できた株式数要素がありません", periodEnd, zipSha256 };
   }
 
-  // 【自己株式等】の数値が無い文書は、議決権表の自己株式区分が全て0のときだけ
-  // 自己株式0として資格化する (holder 内訳がある文書は合計欠落として保留)。
+  // 【自己株式等】の次元なし合計が無い文書の自己株式は、同じ原本の別の表から
+  // 来歴つきで資格化する (classKey で由来を区別する):
+  //  (a) holder 内訳行の合計 = 表の合計行そのもの (classKey "holder-rows-sum")
+  //  (b) 議決権表の普通株自己株式区分 (classKey はそのメンバー QName)
+  //  (c) 議決権表の区分合計が総数に一致し自己株式区分が現れない場合は 0
+  //      (classKey "voting-table-exhaustion")
   if (!candidates.some((c) => c.metric === "treasury")) {
-    if (treasuryElementFacts > 0) return held("自己株式等の合計が無いのに内訳があります", periodEnd);
-    const treasuryish = votingFacts.filter((v) =>
-      v.ctx.instant === periodEnd && v.ctx.dimensions.length === 1 &&
-      JPCRP_NS_RE.test(v.ctx.dimensions[0].axisNs) &&
-      v.ctx.dimensions[0].axisName === "CategoriesIssuedSharesAxis" &&
-      v.ctx.dimensions[0].memberName.includes("TreasuryShares"));
+    const votingAtPeriodEnd = votingFacts.filter((v) => v.ctx.instant === periodEnd);
+    const categoryFacts = votingAtPeriodEnd.filter((v) =>
+      v.ctx.dimensions.length === 1 && JPCRP_NS_RE.test(v.ctx.dimensions[0].axisNs) &&
+      v.ctx.dimensions[0].axisName === "CategoriesIssuedSharesAxis");
+    const treasuryish = categoryFacts.filter((v) => v.ctx.dimensions[0].memberName.includes("TreasuryShares"));
     const ordinaryTreasury = treasuryish.find((v) =>
       v.ctx.dimensions[0].memberName === "OrdinarySharesTreasurySharesSharesWithFullVotingRightsTreasurySharesEtcMember");
+    if (treasuryRowFacts.length > 0) {
+      const members = new Set(treasuryRowFacts.map((r) => r.memberQName));
+      if (members.size !== treasuryRowFacts.length) return held("自己株式等の内訳行が重複しています", periodEnd);
+      candidates.push({
+        metric: "treasury", basisKind: "period-end", basisDate: periodEnd,
+        shareScope: "all-classes", classKey: "holder-rows-sum",
+        shares: treasuryRowFacts.reduce((s, r) => s + r.shares, 0),
+        element: EL_TREASURY_TOTAL, contextRef: treasuryRowFacts[0].contextRef,
+        occurrences: treasuryRowFacts.length, unitRef: "shares",
+      });
+    }
     if (ordinaryTreasury !== undefined) {
-      if (treasuryish.some((v) => v.shares !== 0)) {
-        return held("自己株式等合計が無いのに議決権表の自己株式区分が正です", periodEnd);
-      }
       candidates.push({
         metric: "treasury", basisKind: "period-end", basisDate: periodEnd,
         shareScope: "ordinary", classKey: ordinaryTreasury.ctx.dimensions[0].memberQName,
-        shares: 0, element: EL_VOTING_ISSUED, contextRef: ordinaryTreasury.contextRef, occurrences: 1, unitRef: "shares",
+        shares: ordinaryTreasury.shares, element: EL_VOTING_ISSUED,
+        contextRef: ordinaryTreasury.contextRef, occurrences: 1, unitRef: "shares",
       });
+    } else if (treasuryRowFacts.length === 0 && treasuryish.length === 0) {
+      const totals = votingAtPeriodEnd.filter((v) => v.ctx.dimensions.length === 0);
+      const categorySum = categoryFacts.reduce((s, v) => s + v.shares, 0);
+      if (totals.length === 1 && categoryFacts.length > 0 && categorySum === totals[0].shares) {
+        candidates.push({
+          metric: "treasury", basisKind: "period-end", basisDate: periodEnd,
+          shareScope: "ordinary", classKey: "voting-table-exhaustion",
+          shares: 0, element: EL_VOTING_ISSUED, contextRef: totals[0].contextRef,
+          occurrences: 1, unitRef: "shares",
+        });
+      }
     }
   }
 

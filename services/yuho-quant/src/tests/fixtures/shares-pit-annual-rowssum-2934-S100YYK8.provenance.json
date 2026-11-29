@@ -1,0 +1,9 @@
+{
+  "source": { "docId": "S100YYK8", "stockCode": "2934", "edinetCode": "E33800", "docTypeCode": "120", "submitDateTime": "2026-08-25 12:57" },
+  "description": "既保管 EDINET API type1 原ZIP (【自己株式等】次元なし合計が nil で内訳行だけがある)。本文・数値・XML・ZIP bytes を変更していない。",
+  "zipBytes": 903371,
+  "zipSha256": "006e88969dfcd1e948b4314717ce193ba39f533e9f5e33706028b3d9479717b2",
+  "archivePageId": "3ecd74ff-84cd-81e5-a93d-f36c836d7a6e",
+  "instance": "XBRL/PublicDoc/jpcrp030000-asr-001_E33800-000_2026-05-31_01_2026-08-25.xbrl",
+  "scope": "holder 内訳行の合計 (holder-rows-sum) と議決権表の普通株自己株式の併記の回帰用。"
+}

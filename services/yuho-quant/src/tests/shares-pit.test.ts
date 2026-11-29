@@ -114,6 +114,34 @@ describe("時点発行済株式数の抽出 (実原本)", () => {
     expect(t?.classKey).toContain("OrdinarySharesTreasuryShares");
   });
 
+  it("議決権区分の合計一致で自己株式0を資格化する (2999)", () => {
+    const zip = load("shares-pit-annual-exhaustion-2999-S100ZJJU.zip");
+    const r = parseSharesPit(zip, {
+      docId: "S100ZJJU", code: "2999", edinetCode: "E35234",
+      docTypeCode: "120", submitDateTime: "2026-11-24 14:55",
+    });
+    expect(r.status).toBe("ok");
+    if (r.status !== "ok") return;
+    const t = r.facts.find((f) => f.metric === "treasury");
+    expect(t).toMatchObject({ shares: 0, shareScope: "ordinary", classKey: "voting-table-exhaustion" });
+  });
+
+  it("次元なし合計 nil は holder 内訳合計と議決権区分で補う (2934)", () => {
+    const zip = load("shares-pit-annual-rowssum-2934-S100YYK8.zip");
+    const r = parseSharesPit(zip, {
+      docId: "S100YYK8", code: "2934", edinetCode: "E33800",
+      docTypeCode: "120", submitDateTime: "2026-08-25 12:57",
+    });
+    expect(r.status).toBe("ok");
+    if (r.status !== "ok") return;
+    const treasuries = r.facts.filter((f) => f.metric === "treasury")
+      .map((f) => [f.shareScope, f.classKey, f.shares]).sort();
+    expect(treasuries).toEqual([
+      ["all-classes", "holder-rows-sum", 100],
+      ["ordinary", "jpcrp_cor:OrdinarySharesTreasurySharesSharesWithFullVotingRightsTreasurySharesEtcMember", 100],
+    ]);
+  });
+
   it("identity が食い違えば held にし、値を返さない", () => {
     const zip = load("shares-pit-halfyear-8316-S100ZK83.zip");
     const base = {

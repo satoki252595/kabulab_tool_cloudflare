@@ -1,0 +1,9 @@
+{
+  "source": { "docId": "S100ZJJU", "stockCode": "2999", "edinetCode": "E35234", "docTypeCode": "120", "submitDateTime": "2026-11-24 14:55" },
+  "description": "既保管 EDINET API type1 原ZIP (自己株式なし: 議決権表の自己株式区分は nil で区分合計が総数に一致)。本文・数値・XML・ZIP bytes を変更していない。",
+  "zipBytes": 508151,
+  "zipSha256": "a409323ec0b3bffcc8085f66578dff1195b33a0354ed5da36a6fa59fd85c221d",
+  "archivePageId": "422d74ff-84cd-81b3-80d4-ee15a7547e50",
+  "instance": "XBRL/PublicDoc/jpcrp030000-asr-001_E35234-000_2026-08-31_01_2026-11-24.xbrl",
+  "scope": "議決権表の区分合計=総数による自己株式0 (voting-table-exhaustion) の回帰用。"
+}

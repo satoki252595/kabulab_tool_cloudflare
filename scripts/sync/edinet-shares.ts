@@ -242,7 +242,10 @@ async function backfillAnnual(args: readonly string[]): Promise<0 | 1> {
     .from(yuhoDocuments)
     .innerJoin(stocks, eq(stocks.id, yuhoDocuments.stockId))
     .orderBy(desc(yuhoDocuments.periodEnd));
+  const docFilter = optArg(args, "docs");
+  const docIds = docFilter === undefined ? null : new Set(docFilter.split(",").filter((v) => v !== ""));
   const queued = rows.filter((r) => {
+    if (docIds !== null) return docIds.has(r.docId);
     if (reprocessIds !== null) return reprocessIds.has(r.docId);
     if (codeFilter !== undefined && r.code !== codeFilter) return false;
     if (minPeriod !== undefined && r.periodEnd < minPeriod) return false;
