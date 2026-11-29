@@ -39,11 +39,14 @@ import {
   fetchFinancialsByCodes,
   fetchForecastHistory,
   fetchOhlcvR2,
+  fetchSharesPit,
   fetchUniverseEvents,
   fetchUniverseMaster,
+  hasSharesRows,
   parseEventKind,
   parseG1Date,
   parseG1Text,
+  parseSharesAsOf,
 } from "./g1";
 import type { PrivateEnv } from "./types";
 
@@ -317,6 +320,24 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: "jp_shares_pit",
+    description:
+      "時点発行済株式数を point-in-time で返す (EDINET 有報/四半期/半期、内部面のみ)。" +
+      "code と asOf (YYYY-MM-DD、JST) を必須とし、asOf の終わりまでに開示された最新の1文書の" +
+      "発行済株式総数 (期末現在・提出日現在) と自己株式等合計、期末基準の shares_outstanding" +
+      " (発行済−自己株式) を返す。未来の開示は混ぜない。株数は分割調整なしの実数で、" +
+      "複数種類株式では shares_outstanding が全種類合計ベースになる (outstanding_note 参照)。" +
+      "純利益÷EPS のような逆算値は返さない。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "4桁の銘柄コード" },
+        asOf: { type: "string", description: "YYYY-MM-DD (JST)。この日までに開示済みの最新値" },
+      },
+      required: ["code", "asOf"],
+    },
+  },
   // `jp_xbrl_elements` (jss_xbrl_elements) は 2026-09-25 に削除した。
   // jss_xbrl_documents / jss_xbrl_elements は本番 0 行・writer 不在のまま
   // 退役させた (pipeline/src/jp_stock_pipeline/cloud_store/schema.py 参照)。
@@ -553,6 +574,21 @@ async function callTool(
         sources: result.rows.length > 0 ? ["EDINET", "JPX"] : [],
         licenses: MASTER_LICENSES,
       });
+    }
+    case "jp_shares_pit": {
+      const code = String(args.code ?? "");
+      if (!isValidCode(code)) throw new Error("銘柄コードは4桁");
+      const asOf = parseSharesAsOf(args.asOf);
+      const result = await fetchSharesPit(env.DB, code, asOf);
+      if (!result) {
+        const [m] = await classifyMissingCodes(env.DB, [code]);
+        if (m?.reason === "unknown_code") throw new Error(`見つからない (unknown_code): ${code}`);
+        if (await hasSharesRows(env.DB, code)) {
+          throw new Error(`見つからない (no_disclosure_on_or_before): ${code} asOf=${asOf}`);
+        }
+        throw new Error(`見つからない (no_shares_in_store): ${code}`);
+      }
+      return envelope(result, { sources: ["EDINET"], licenses: [result.license_tag] });
     }
     case "jp_raw_file": {
       const sha = String(args.sha256 ?? "");

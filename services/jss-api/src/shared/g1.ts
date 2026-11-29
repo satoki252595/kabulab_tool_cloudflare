@@ -570,5 +570,209 @@ export async function fetchOhlcvR2(
   return { code, updated, bars: ranged, splits };
 }
 
+// ---------------------------------------------------------------------------
+// 時点発行済株式数 (yuho_issued_shares、EDINET 由来・行ごとに license_tag)
+// ---------------------------------------------------------------------------
+
+const SHARES_METRICS: ReadonlySet<string> = new Set(["issued", "treasury"]);
+const SHARES_BASIS_KINDS: ReadonlySet<string> = new Set(["period-end", "filing-date", "record-date"]);
+const SHARES_SCOPES: ReadonlySet<string> = new Set(["ordinary", "all-classes", "other-class"]);
+
+/** PIT 参照日。省略は許さない (未来の開示を混ぜる事故を型で防ぐ)。 */
+export function parseSharesAsOf(value: unknown): string {
+  if (typeof value !== "string" || !isRealDate(value)) {
+    throw new G1FilterError("asOf", value);
+  }
+  return value;
+}
+
+export interface SharesPitFactRow {
+  metric: string;
+  basis_kind: string;
+  basis_date: string;
+  share_scope: string;
+  class_key: string;
+  shares: number;
+}
+
+export interface SharesPitResult {
+  code: string;
+  as_of: string;
+  name: string | null;
+  doc_id: string;
+  doc_type_code: string;
+  period_end: string;
+  /** 開示日時 (UTC epoch 秒)。as_of の JST 暦日内に開示された文書だけが対象。 */
+  disclosed_at: number;
+  submit_date_time: string;
+  /** 普通株以外の種類株式がある (種類別 fact がある、または総数≠普通株) */
+  multi_class: boolean;
+  period_end_shares: {
+    basis_date: string;
+    issued_ordinary: number | null;
+    issued_all_classes: number | null;
+    /** 【自己株式等】次元なし合計 (holder 表の合計。相互保有を含む表定義どおり) */
+    treasury: number | null;
+    /** treasury の範囲。ordinary は議決権表の自己株式区分 (0 の証明) 由来 */
+    treasury_scope: "ordinary" | "all-classes" | null;
+    shares_outstanding: number | null;
+    outstanding_scope: "ordinary" | "all-classes" | null;
+    outstanding_note: string | null;
+  };
+  filing_date_issued: {
+    basis_date: string;
+    issued_ordinary: number | null;
+    issued_all_classes: number | null;
+  } | null;
+  facts: SharesPitFactRow[];
+  license_tag: string;
+}
+
+function assertSharesValue(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`yuho_issued_shares の ${what} が非負整数でない: ${String(value)}`);
+  }
+  return value;
+}
+
+/**
+ * `asOf` (JST 暦日) の終わりまでに開示された最新の1文書を選び、その文書の
+ * fact だけで断面を返す (文書をまたいだ合成はしない)。訂正は開示日時の
+ * 新しい文書が勝ち、訂正前の asOf では原報が返る (未来の開示を混ぜない)。
+ * 株数は分割調整なしの原文実数。`shares_outstanding` は期末基準の
+ * 発行済−自己株式等合計で、複数種類株式では全種類合計ベースになり
+ * `outstanding_note` がその旨を示す。対象が無ければ null。
+ */
+export async function fetchSharesPit(
+  db: D1Database,
+  code: string,
+  asOf: string,
+): Promise<SharesPitResult | null> {
+  const cutoff = jstDayStartEpoch(asOf) + 86400;
+  const { results } = await db.prepare(
+    "SELECT s.doc_id, s.doc_type_code, s.period_end, s.disclosed_at, s.submit_date_time," +
+      " s.metric, s.basis_kind, s.basis_date, s.share_scope, s.class_key, s.shares," +
+      " s.license_tag, st.name AS name" +
+      " FROM yuho_issued_shares s LEFT JOIN core_stocks st ON st.code = s.code" +
+      " WHERE s.code = ? AND s.disclosed_at < ?" +
+      " ORDER BY s.disclosed_at DESC, s.period_end DESC, s.doc_id DESC LIMIT 500",
+  ).bind(code, cutoff).all<Record<string, unknown>>();
+  const head = results[0];
+  if (head === undefined) return null;
+  const docId = String(head.doc_id);
+  const group = results.filter((r) => String(r.doc_id) === docId);
+  const licenseTag = assertKnownLicenseTag(head.license_tag, `yuho_issued_shares.license_tag code=${code}`);
+  if (typeof head.period_end !== "string" || !isRealDate(head.period_end)) {
+    throw new Error(`yuho_issued_shares.period_end が不正 (code=${code})`);
+  }
+  if (typeof head.disclosed_at !== "number" || !Number.isSafeInteger(head.disclosed_at)) {
+    throw new Error(`yuho_issued_shares.disclosed_at が不正 (code=${code})`);
+  }
+  const facts: SharesPitFactRow[] = [];
+  const slot = new Map<string, number>();
+  for (const r of group) {
+    assertKnownLicenseTag(r.license_tag, `yuho_issued_shares.license_tag code=${code}`);
+    if (typeof r.metric !== "string" || !SHARES_METRICS.has(r.metric) ||
+        typeof r.basis_kind !== "string" || !SHARES_BASIS_KINDS.has(r.basis_kind) ||
+        typeof r.share_scope !== "string" || !SHARES_SCOPES.has(r.share_scope) ||
+        typeof r.basis_date !== "string" || !isRealDate(r.basis_date) ||
+        typeof r.class_key !== "string") {
+      throw new Error(`yuho_issued_shares の保存行が壊れている (code=${code} doc=${docId})`);
+    }
+    const shares = assertSharesValue(r.shares, "shares");
+    const key = `${r.metric}|${r.basis_kind}|${r.share_scope}|${r.class_key}`;
+    const prev = slot.get(key);
+    if (prev !== undefined && prev !== shares) {
+      throw new Error(`yuho_issued_shares に同スロットの異値がある (code=${code} doc=${docId})`);
+    }
+    if (prev === undefined) {
+      slot.set(key, shares);
+      facts.push({ metric: r.metric, basis_kind: r.basis_kind, basis_date: r.basis_date,
+        share_scope: r.share_scope, class_key: r.class_key, shares });
+    }
+  }
+  const pick = (metric: string, basisKind: string, scope: string): number | null => {
+    const hits = facts.filter((f) => f.metric === metric && f.basis_kind === basisKind && f.share_scope === scope);
+    const first = hits[0];
+    if (first === undefined) return null;
+    if (hits.some((h) => h.shares !== first.shares)) {
+      throw new Error(`yuho_issued_shares に同区分の異値がある (code=${code} doc=${docId})`);
+    }
+    return first.shares;
+  };
+  const peOrd = pick("issued", "period-end", "ordinary");
+  const peAll = pick("issued", "period-end", "all-classes");
+  const treasuryAll = pick("treasury", "period-end", "all-classes");
+  const treasuryOrd = pick("treasury", "period-end", "ordinary");
+  const multiClass = facts.some((f) => f.share_scope === "other-class") ||
+    (peOrd !== null && peAll !== null && peOrd !== peAll);
+  let outstanding: number | null = null;
+  let outstandingScope: "ordinary" | "all-classes" | null = null;
+  let outstandingNote: string | null = null;
+  let treasury: number | null = treasuryAll ?? treasuryOrd;
+  let treasuryScope: "ordinary" | "all-classes" | null =
+    treasuryAll !== null ? "all-classes" : treasuryOrd !== null ? "ordinary" : null;
+  if (!multiClass && peOrd !== null && treasury !== null) {
+    outstanding = peOrd - treasury;
+    outstandingScope = "ordinary";
+  } else if (multiClass && peOrd !== null && treasuryOrd !== null) {
+    outstanding = peOrd - treasuryOrd;
+    outstandingScope = "ordinary";
+    treasury = treasuryOrd;
+    treasuryScope = "ordinary";
+    outstandingNote = "自己株式は議決権表の普通株自己株式区分による (単元未満の自己株式を含まない場合がある)";
+  } else if (peAll !== null && treasuryAll !== null) {
+    outstanding = peAll - treasuryAll;
+    outstandingScope = "all-classes";
+    outstandingNote = multiClass
+      ? "複数種類株式のため全種類合計ベース。自己株式等の種類内訳が無いため普通株のみの値は算出しない"
+      : "普通株の発行済が無いため全種類合計ベース";
+  } else if (treasury === null) {
+    outstandingNote = "自己株式等が未収録のため算出しない";
+  } else {
+    outstandingNote = "期末の発行済株式数が未収録のため算出しない";
+  }
+  if (outstanding !== null && outstanding < 0) {
+    throw new Error(`yuho_issued_shares の自己株式が発行済を上回る (code=${code} doc=${docId})`);
+  }
+  const fdOrd = pick("issued", "filing-date", "ordinary");
+  const fdAll = pick("issued", "filing-date", "all-classes");
+  const fdBasis = facts.find((f) => f.basis_kind === "filing-date")?.basis_date ?? null;
+  return {
+    code,
+    as_of: asOf,
+    name: typeof head.name === "string" ? head.name : null,
+    doc_id: docId,
+    doc_type_code: String(head.doc_type_code),
+    period_end: head.period_end,
+    disclosed_at: head.disclosed_at,
+    submit_date_time: String(head.submit_date_time),
+    multi_class: multiClass,
+    period_end_shares: {
+      basis_date: head.period_end,
+      issued_ordinary: peOrd,
+      issued_all_classes: peAll,
+      treasury,
+      treasury_scope: treasuryScope,
+      shares_outstanding: outstanding,
+      outstanding_scope: outstandingScope,
+      outstanding_note: outstandingNote,
+    },
+    filing_date_issued: fdBasis === null ? null : {
+      basis_date: fdBasis, issued_ordinary: fdOrd, issued_all_classes: fdAll,
+    },
+    facts,
+    license_tag: licenseTag,
+  };
+}
+
+/** 銘柄の株式数行が1件でもあるか (404 理由の切り分け用)。 */
+export async function hasSharesRows(db: D1Database, code: string): Promise<boolean> {
+  const { results } = await db.prepare(
+    "SELECT 1 AS one FROM yuho_issued_shares WHERE code = ? LIMIT 1",
+  ).bind(code).all<Record<string, unknown>>();
+  return results.length > 0;
+}
+
 
 

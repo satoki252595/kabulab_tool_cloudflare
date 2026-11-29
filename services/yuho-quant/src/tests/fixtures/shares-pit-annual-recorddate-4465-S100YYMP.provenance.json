@@ -1,0 +1,9 @@
+{
+  "source": { "docId": "S100YYMP", "stockCode": "4465", "edinetCode": "E00890", "docTypeCode": "120", "submitDateTime": "2026-08-26 09:01" },
+  "description": "既保管 EDINET API type1 原ZIP (自己株式等の基準日が期末と異なる RecordDateInstant)。本文・数値・XML・ZIP bytes を変更していない。",
+  "zipBytes": 545525,
+  "zipSha256": "2557585fe1612b05de062e97d1fd6b3a6ec4a1ca521a74e4af40b2a765d79995",
+  "archivePageId": "3ecd74ff-84cd-8150-8f2e-d72ee18f570a",
+  "instance": "XBRL/PublicDoc/jpcrp030000-asr-001_E00890-000_2026-05-31_01_2026-08-26.xbrl",
+  "scope": "自己株式の基準日 (2026-06-30) を期末 (2026-05-31) と混ぜず record-date として分ける回帰用。"
+}

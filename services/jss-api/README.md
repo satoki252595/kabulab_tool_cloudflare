@@ -90,7 +90,7 @@ REST 側は `GET /v1/forecast/:code`（内部面のみ、TDnet 由来＝factual-
 
 ## G1 読み取り専用（内部面 `jss-api-private` のみ）
 
-前向き検証向けの6本。**公開面には存在しない**（同パスは 404）。内部面でも
+前向き検証向けの7本。**公開面には存在しない**（同パスは 404）。内部面でも
 `JSS_API_KEYS` 未設定なら 503、キー不一致なら 401。封筒は通常どおり
 `{ data, meta: { cursor, licenses, attribution } }`。日付は実在する
 `YYYY-MM-DD` のみ（不正・逆転範囲は 400 `invalid_range`）。epoch 列への
@@ -106,6 +106,7 @@ REST 側は `GET /v1/forecast/:code`（内部面のみ、TDnet 由来＝factual-
 | `GET /v1/universe/events?kind&from&to&code&limit&cursor` | `jp_universe_events` | `universe_official_events` / personal-only |
 | `GET /v1/ohlcv-r2/:code?from&to` | `jp_ohlcv_r2_range` | R2 `VWAP` `daily/{code}.json` / personal-only |
 | `GET /v1/universe/master?codes&activeOnly&limit&cursor` | `jp_universe_master` | `core_stocks` 4列 / 列地図（下記） |
+| `GET /v1/shares/:code?asOf=YYYY-MM-DD` | `jp_shares_pit` | `yuho_issued_shares` / 行 `license_tag` |
 
 - **開示一覧**: 新しい順（`pubdate DESC, id DESC`）。`data[]` は
   `code`（4文字）・`company_code`（5文字）・`company_name`・`tdnet_id`・
@@ -139,18 +140,28 @@ REST 側は `GET /v1/forecast/:code`（内部面のみ、TDnet 由来＝factual-
   `["commercial-ok","personal-only"]`。REST の `codes` はカンマ区切り
   最大50件、`activeOnly` は `true|false` のみ。一覧カーソルは直前最後の
   `code`。見つからない code は単に含まれない。
+- **時点株式数**: `asOf`（JST 暦日・必須）の終わりまでに開示された最新の
+  1文書（EDINET 有報・四半期報告書・半期報告書と各訂正）の断面だけを返す
+  （文書をまたいだ合成はしない。訂正前の `asOf` では原報が返る）。
+  `data` は文書識別（`doc_id`・`period_end`・`disclosed_at`/`submit_date_time`）、
+  `period_end_shares`（期末現在の発行済・自己株式等合計と
+  `shares_outstanding`＝発行済−自己株式）、`filing_date_issued`（提出日現在の
+  発行済）、原文 `facts[]`。株数は**分割調整なしの実数**（基準日時点の株数）。
+  複数種類株式では `shares_outstanding` が全種類合計ベースになり
+  `outstanding_note` が示す。自己株式は【自己株式等】表の合計（相互保有を含む
+  表定義どおり）。404 の理由は `unknown_code` /
+  `no_shares_in_store`（未収録）/ `no_disclosure_on_or_before`（収録はあるが
+  基準日以前の開示なし）。`asOf` 不正は 400 `invalid_as_of`。
 
 ### 発行済株式数とベンチマーク指数の所在（コード調査の結果）
 
-- **時点の発行済株式数は D1 の構造化列として存在しない。**
-  `jss_financials` の34列（`pipeline/.../cloud_store/financials.py` の
-  `COLUMNS`）に株式数列は無く、`jss_per_share_facts` は EPS/BPS/DPS の
-  fact のみ。D31 の有報テキスト索引（`yuho_text_sections` の
-  `issued_shares_total` 等）は文字数と要素 ID だけの索引で、数値本体は
-  D1 に無い（本文は Notion 保管）。Yahoo `sharesOutstanding` は取込側で
-  基準チェックに使うだけで永続化しない。したがって今回の読取口では
-  **発行済株式数を返さない**（BPS 等からの逆算もしない）。必要なら
-  EDINET XBRL の発行済株式数要素を構造化保存する別途の取込が要る。
+- **時点の発行済株式数は `yuho_issued_shares` に構造化保存する。**
+  書込は株式数専用ジョブ（`scripts/sync/edinet-shares.ts`）が EDINET XBRL
+  の発行済株式数・自己株式等要素から抽出し、基準日と開示日時を持つ。
+  従来の調査結果どおり `jss_financials` に株式数列は無く、
+  `jss_per_share_facts` は EPS/BPS/DPS のみ、Yahoo `sharesOutstanding` は
+  永続化しない — 株式数の正本は `yuho_issued_shares` で、BPS や
+  純利益÷EPS からの逆算値は返さない。
 - **TOPIX 等の指数日足は、宣言だけあって書込経路がコードに無い。**
   `jss_index_symbols` は `vwap-data` の `index/{slug}.json`
   （`n225` / `topix` / `vix` / `gspc` / `usdjpy` / `niy_f`）を宣言するが、

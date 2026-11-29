@@ -24,11 +24,14 @@ import {
   fetchFinancialsByCodes,
   fetchForecastHistory,
   fetchOhlcvR2,
+  fetchSharesPit,
   fetchUniverseEvents,
   fetchUniverseMaster,
+  hasSharesRows,
   parseEventKind,
   parseG1Date,
   parseG1Text,
+  parseSharesAsOf,
 } from "./g1";
 import {
   fetchBuybackPdfObject,
@@ -386,6 +389,7 @@ export function mountCommon(app: Hono<{ Bindings: AnyEnv }>) {
 /** G1 filter 不正の error.code。field から決定的に引く。 */
 function g1ErrorCode(field: string): string {
   if (field === "code" || field === "codes") return "invalid_code";
+  if (field === "asOf") return "invalid_as_of";
   if (field === "from" || field === "to") return "invalid_range";
   if (field === "cursor") return "invalid_cursor";
   if (field === "kind") return "invalid_kind";
@@ -735,6 +739,33 @@ export function mountPrivate(app: Hono<{ Bindings: PrivateEnv }>) {
       });
       if (!result) return c.json(errorBody("見つからない", "not_found"), 404);
       return c.json(envelope(result, { sources: ["Yahoo"], licenses: ["personal-only"] }));
+    } catch (e) {
+      if (e instanceof G1FilterError) return c.json(errorBody(e.message, g1ErrorCode(e.field)), 400);
+      throw e;
+    }
+  });
+
+  // 時点発行済株式数 (yuho_issued_shares、EDINET)。asOf (JST) までに開示済みの
+  // 最新1文書の断面だけを返し、未来の開示を混ぜない。asOf は必須。
+  app.get("/v1/shares/:code", async (c) => {
+    const code = c.req.param("code");
+    if (!isValidCode(code)) {
+      return c.json(errorBody("銘柄コードは4桁", "invalid_code"), 400);
+    }
+    try {
+      const asOf = parseSharesAsOf(c.req.query("asOf"));
+      const result = await fetchSharesPit(c.env.DB, code, asOf);
+      if (!result) {
+        const [m] = await classifyMissingCodes(c.env.DB, [code]);
+        if (m?.reason === "unknown_code") {
+          return c.json(errorBody("見つからない（未知コード）", "unknown_code"), 404);
+        }
+        if (await hasSharesRows(c.env.DB, code)) {
+          return c.json(errorBody("見つからない（基準日以前の開示なし）", "no_disclosure_on_or_before"), 404);
+        }
+        return c.json(errorBody("見つからない（株式数が未収録）", "no_shares_in_store"), 404);
+      }
+      return c.json(envelope(result, { sources: ["EDINET"], licenses: [result.license_tag] }));
     } catch (e) {
       if (e instanceof G1FilterError) return c.json(errorBody(e.message, g1ErrorCode(e.field)), 400);
       throw e;

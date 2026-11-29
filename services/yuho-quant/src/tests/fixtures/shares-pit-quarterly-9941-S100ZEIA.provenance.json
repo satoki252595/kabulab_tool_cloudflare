@@ -1,0 +1,9 @@
+{
+  "source": { "docId": "S100ZEIA", "stockCode": "9941", "edinetCode": "E02762", "docTypeCode": "150", "formCode": "043001", "submitDateTime": "2026-11-11 13:07", "parentDocID": "S100SW3X" },
+  "description": "EDINET API type1 原ZIPを Notion 一次データ保管へ記録した実体そのもの (訂正四半期報告書)。本文・数値・XML・ZIP bytes を変更していない。",
+  "zipBytes": 100377,
+  "zipSha256": "477b1c07173c9a4e770bec99eabca9a374c6b023083d8cacff5efed315567ca7",
+  "archivePageId": "427d74ff-84cd-81fc-a51f-da5b6c93dcc2",
+  "instance": "XBRL/PublicDoc/jpcrp040300-q1r-001_E02762-000_2023-12-31_02_2026-11-11.xbrl",
+  "scope": "訂正文書では XBRL の FilingDateInstant (2024-02-14) と一覧の提出日時 (2026-11-11) が食い違うことの固定用。開示日時は一覧が正。"
+}

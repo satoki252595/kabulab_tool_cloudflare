@@ -1,0 +1,9 @@
+{
+  "source": { "docId": "S100ZDE3", "stockCode": "2927", "edinetCode": "E01064", "docTypeCode": "120", "submitDateTime": "2026-11-20 16:01" },
+  "description": "既保管 EDINET API type1 原ZIP (自己株式なし: 【自己株式等】合計は nil、議決権表の自己株式区分が0)。本文・数値・XML・ZIP bytes を変更していない。",
+  "zipBytes": 621723,
+  "zipSha256": "3e6e8a4f55a9cfba9d83aee4fe6af93b2e325ae23123e5fb23571214d63fd1ac",
+  "archivePageId": "41ed74ff-84cd-8142-aba3-f4d3d85bf3bc",
+  "instance": "XBRL/PublicDoc/jpcrp030000-asr-001_E01064-000_2026-08-31_01_2026-11-20.xbrl",
+  "scope": "議決権表による自己株式0の資格化 (scope=ordinary) の回帰用。"
+}
