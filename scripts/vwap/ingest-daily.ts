@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { fetchDaily, YahooRawTooLargeError, MAX_YAHOO_RAW_BYTES, type YahooRawCapture } from "../../src/shared/yahoo/client.js";
 import { r2GetVersion, r2Put, confirmUnknownPricePut, mapLimit, sleep, beginR2PutDiagRun, logR2PutRunSummary, noteR2PutFatal, R2PutRejectedError, R2PutUnknownError, type PricePutReadback } from "./lib/r2.js";
 import { buildRepairPost } from "./lib/repair-daily.js";
+import { recordDailyHolds } from "./lib/daily-holds.js";
 import { assertCodesInUniverse, loadCodes, rotateCodesForDate, arg } from "./lib/codes.js";
 import { sharedEnv } from "../../src/shared/env.js";
 import { archiveSummaryOrFatal, assertSavedDailyShape, bodyPin, buildIngestSummary, completedDailyFetch, findInvalidBars, hasCompletedDailyFetch, resolveExitCode, resolveRunId, sanitizeLogText, shouldSkipPut, universePin, writeSummaryLocal, type IngestCodeOutcome } from "./lib/ingest-guard.js";
@@ -413,6 +414,14 @@ export async function main() {
     return;
   }
   console.info(JSON.stringify({ archive: "recorded", key: summary.key }));
+  // HOLD 継続台帳は運用メタデータ。正本は上で保管済みの summary outcomes で、
+  // 記録失敗で取込結果 (exit code・後続処理) は変えない。失敗はログに残す。
+  try {
+    const ledger = await recordDailyHolds(sortedOutcomes, runId, finishedAt);
+    console.info(JSON.stringify({ holdLedger: ledger }));
+  } catch (e) {
+    console.error(JSON.stringify({ holdLedger: "failed", reason: sanitizeLogText(e instanceof Error ? e.message : String(e)).slice(0, 200) }));
+  }
   // 全母集団のknown終端を会計した通常runだけ進める。source HOLDは明示除外し旧memberを継承しない。
   // 未着手/unknown/aborted/subset/custody不成立は旧activeを維持。activation自体のunknownも利用を止める。
   try {

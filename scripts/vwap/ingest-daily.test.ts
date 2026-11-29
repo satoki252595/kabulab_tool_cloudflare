@@ -62,6 +62,11 @@ vi.mock("../../src/shared/holdings/price-registry.js", async (importOriginal) =>
   return { ...mod, referenceFromArchivedParts: vi.fn(), readPriceReference: vi.fn(), priceMetadata: vi.fn() };
 });
 vi.mock("./lib/holdings-price-registry.js", () => ({ publishDailyPriceSnapshot: vi.fn() }));
+// HOLD 台帳は運用メタデータ。配管 suite では実 D1 へ送らず、台帳自体の
+// 契約は daily-holds.test で検証する。
+vi.mock("./lib/daily-holds.js", () => ({
+  recordDailyHolds: vi.fn(async () => ({ holds: 0, resolved: 0 })),
+}));
 vi.mock("../../src/shared/notion-archive/index.js", () => ({
   recordPrimaryData: vi.fn(),
 }));

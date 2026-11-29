@@ -246,6 +246,13 @@
       "when": 1792425815009,
       "tag": "0034_edinet_reported_resolutions",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1795927139279,
+      "tag": "0035_vwap_daily_holds",
+      "breakpoints": true
     }
   ]
 }
