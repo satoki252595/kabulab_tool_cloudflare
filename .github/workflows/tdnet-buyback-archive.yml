@@ -1,0 +1,111 @@
+# 自社株買い (自己株式取得) 関連開示の PDF 原本を R2 へ日次退避する。
+#
+# TDnet 原本は公開から約 30〜45 日で消える。候補は既存取込
+# (tdnet_hourly / catchup) が D1 に入れた ir_disclosures から選び、
+# PDF バイト列を R2 (kabulab-cf/tdnet-buyback-pdf/...) へ保存して
+# 台帳 ir_buyback_pdf_archive に記録する。既存ジョブには触れない。
+#
+# 起動は GitHub schedule (11:40 UTC = 20:40 JST、毎日)。catchup
+# (19:00 JST 起動) の後に置き、その日の開示が D1 に入ってから拾う。
+# GitHub schedule の遅配があっても窓は 40 日あり、未保存は翌日以降が
+# 古い順に回収するため、CF スケジューラへの相乗りはしない。
+# 手動実行では日付範囲・件数・dry-run を指定できる (初回バックフィル用)。
+#
+# 必要な GitHub Secrets (全て既存ジョブと共用。新規 Secret は無い):
+#   CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / D1_DATABASE_ID … D1 REST
+#   CF_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_RAW … R2 S3
+#   NOTION_TOKEN / NOTION_ARCHIVE_PAGE_ID … 一次データ Notion アーカイブ (ルール6)
+name: tdnet_buyback_archive
+
+on:
+  schedule:
+    - cron: "40 11 * * *"
+  workflow_dispatch:
+    inputs:
+      from_date:
+        description: "開始日 YYYY-MM-DD (JST)。to と併用。空なら直近40日"
+        required: false
+        default: ""
+      to_date:
+        description: "終了日 YYYY-MM-DD (JST、その日を含む)"
+        required: false
+        default: ""
+      days:
+        description: "直近N日に窓を変える場合のみ (from_date/to_date と同時指定不可)"
+        required: false
+        default: ""
+      limit:
+        description: "新規取得の最大件数 (古い順)。空なら全件"
+        required: false
+        default: ""
+      dry_run:
+        description: "候補件数だけ数える (取得・書込なし)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: tdnet_buyback_archive
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+  issues: write # 失敗時に Issue を立てるため
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      R2_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET_RAW: ${{ secrets.R2_BUCKET_RAW }}
+      NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+      NOTION_ARCHIVE_PAGE_ID: ${{ secrets.NOTION_ARCHIVE_PAGE_ID }}
+      # inputs はシェルへ直接展開せず環境変数で渡し、下で形式を検査する。
+      INPUT_FROM: ${{ inputs.from_date }}
+      INPUT_TO: ${{ inputs.to_date }}
+      INPUT_DAYS: ${{ inputs.days }}
+      INPUT_LIMIT: ${{ inputs.limit }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: 自社株買いPDFアーカイブ
+        run: |
+          set -euo pipefail
+          args=(--deadline-minutes=50)
+          if [ -n "${INPUT_FROM:-}" ] || [ -n "${INPUT_TO:-}" ]; then
+            [[ "$INPUT_FROM" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::from は YYYY-MM-DD で指定する"; exit 1; }
+            [[ "$INPUT_TO" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::to は YYYY-MM-DD で指定する"; exit 1; }
+            args+=(--from="$INPUT_FROM" --to="$INPUT_TO")
+          fi
+          if [ -n "${INPUT_DAYS:-}" ]; then
+            [[ "$INPUT_DAYS" =~ ^[0-9]+$ ]] || { echo "::error::days は正の整数で指定する"; exit 1; }
+            args+=(--days="$INPUT_DAYS")
+          fi
+          if [ -n "${INPUT_LIMIT:-}" ]; then
+            [[ "$INPUT_LIMIT" =~ ^[0-9]+$ ]] || { echo "::error::limit は正の整数で指定する"; exit 1; }
+            args+=(--limit="$INPUT_LIMIT")
+          fi
+          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then args+=(--dry-run); fi
+          pnpm ingest:tdnet-buyback -- "${args[@]}"
+
+      - name: 失敗したら Issue を立てる
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          title: "[ジョブ失敗] ${{ github.workflow }}"
+          summary: "${{ github.workflow }} が失敗しました。"

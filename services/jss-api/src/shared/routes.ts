@@ -33,6 +33,13 @@ import {
   parseG1Text,
   parseSharesAsOf,
 } from "./g1";
+import {
+  fetchBuybackPdfObject,
+  fetchBuybackPdfs,
+  parseBuybackKind,
+  parseBuybackStatus,
+  parseTdnetId,
+} from "./buyback";
 import type { AnyEnv, PrivateEnv } from "./types";
 
 /** 外部の月は実月のみ。公式「随時」は NULL と schedule で明示する。 */
@@ -579,6 +586,54 @@ export function mountPrivate(app: Hono<{ Bindings: PrivateEnv }>) {
         sources: result.rows.length > 0 ? ["TDnet"] : [],
         licenses: ["factual-cite"],
       }));
+    } catch (e) {
+      if (e instanceof G1FilterError) return c.json(errorBody(e.message, g1ErrorCode(e.field)), 400);
+      throw e;
+    }
+  });
+
+  // 自社株買い PDF アーカイブ台帳 (ir_buyback_pdf_archive)。メタデータと
+  // 取得上限の抽出結果を返す。原本が確定不能だった行も status=unavailable
+  // として含む (欠損を隠さない)。
+  app.get("/v1/buyback-pdfs", async (c) => {
+    try {
+      const result = await fetchBuybackPdfs(c.env.DB, {
+        code: parseQueryCode(c.req.query("code")),
+        from: parseG1Date("from", c.req.query("from")),
+        to: parseG1Date("to", c.req.query("to")),
+        kind: parseBuybackKind(c.req.query("kind")),
+        status: parseBuybackStatus(c.req.query("status")),
+        limit: parseLimit(c.req.query("limit")),
+        cursor: c.req.query("cursor"),
+      });
+      return c.json(envelope(result.rows, {
+        cursor: result.cursor,
+        sources: result.rows.length > 0 ? ["TDnet"] : [],
+        licenses: ["factual-cite"],
+      }));
+    } catch (e) {
+      if (e instanceof G1FilterError) return c.json(errorBody(e.message, g1ErrorCode(e.field)), 400);
+      throw e;
+    }
+  });
+
+  // 保存済み PDF 原本そのもの (内部面のみ。台帳に無い開示は 404、
+  // 原本が確定不能だった開示は 404 original_unavailable)。
+  app.get("/v1/buyback-pdfs/:tdnetId/pdf", async (c) => {
+    try {
+      const tdnetId = parseTdnetId(c.req.param("tdnetId"));
+      const result = await fetchBuybackPdfObject(c.env.DB, c.env.RAW, tdnetId);
+      if (result.type === "missing") {
+        return c.json(errorBody("見つからない", "not_found"), 404);
+      }
+      if (result.type === "unavailable") {
+        return c.json(errorBody("原本が確定不能だった開示", "original_unavailable"), 404);
+      }
+      return c.body(result.object.body, 200, {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename="${tdnetId}.pdf"`,
+        "X-Sha256": String(result.row.sha256),
+      });
     } catch (e) {
       if (e instanceof G1FilterError) return c.json(errorBody(e.message, g1ErrorCode(e.field)), 400);
       throw e;

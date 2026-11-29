@@ -30,6 +30,7 @@
     "audit:financial:null": "tsx scripts/notion/financial-null-capture.ts",
     "audit:report:check": "tsx scripts/audit/render-data-audit.ts --check",
     "ingest:ir-tdnet": "tsx scripts/sync/ir-tdnet.ts",
+    "ingest:tdnet-buyback": "tsx scripts/sync/tdnet-buyback-archive.ts",
     "ingest:vwap-daily": "tsx scripts/vwap/ingest-daily.ts",
     "ingest:vwap-intra": "tsx scripts/vwap/ingest-intra.ts",
     "ingest:vwap-margin": "tsx scripts/vwap/ingest-margin.ts",
