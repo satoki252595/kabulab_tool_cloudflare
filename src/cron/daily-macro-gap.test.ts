@@ -300,6 +300,8 @@ describe("429 で欠けたマクロ日を次の定時 run が検出する", () =
       expect(warns).toContain(`${TAG} マクロ欠け日 検出: ${GAP_DAY}（MACRO_CONTEXT_GAP_FILL は無効。書き込まない）`);
       expect(warns.some((line) => line.startsWith(`${TAG} マクロ欠け日 HOLD: ${GAP_DAY}`))).toBe(false);
       expect(infos.some((line) => line.includes(`${TAG} マクロ欠け日 書込: ${GAP_DAY}`))).toBe(false);
+      // ゲート通過は不在の証拠ではなく積極的な1行で観測できる。
+      expect(infos).toContain(`${TAG} マクロ欠け日 書込可能: ${GAP_DAY}（MACRO_CONTEXT_GAP_FILL 無効のため未書込）`);
     },
   );
 

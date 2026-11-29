@@ -216,6 +216,15 @@ _VWAP_DAILY_CODES_SQL = (
     " WHERE is_active = 1 AND instrument_type = 'equity'"
 )
 
+# writer (ingest-daily) が記録する HOLD 継続台帳。未解決で2回以上観測された
+# 銘柄は、再取得しても前進しない証拠があるため自動再取得の計画から外す。
+# 5 JPX 営業日ごとに1回は計画へ戻し、配信元の回復を検知できるようにする。
+_VWAP_HOLDS_SQL = (
+    "SELECT code, reason_code, last_seen_at, attempts FROM vwap_daily_holds"
+    " WHERE resolved_at IS NULL"
+)
+HOLD_RECHECK_SESSIONS = 5
+
 
 def _vwap_daily_r2(settings: CloudStoreSettings) -> R2Store | None:
     """時系列バケット (vwap-data) の読み取り用 store。未設定は None。"""
@@ -283,6 +292,59 @@ def _check_stock_coverage(store: D1Store, problems: list[str], *, now: datetime 
                             f"（価格欠測例={row.get('price_sample')}）")
     if row.get("macro_date") != macro_date:
         problems.append(f"マクロ基準日: 実保存={row.get('macro_date')} 予定={macro_date}")
+
+
+def _jpx_sessions_between(after: date, upto: date) -> int:
+    """(after, upto] の JPX 営業日数。"""
+    count = 0
+    day = after
+    while day < upto:
+        day += timedelta(days=1)
+        if is_session_day(day, ("JPX",)):
+            count += 1
+    return count
+
+
+def _hold_excluded_codes(
+    store: D1Store, stale: list[str], *, expected: date
+) -> dict[str, list[str]]:
+    """台帳で未解決・2回以上観測された HOLD を理由別に返す。
+
+    台帳が読めない・行が不正な場合は外さない（再取得で試す側に倒し、
+    理由をログに残す）。5 JPX 営業日以上空いた銘柄は再確認として戻す。
+    """
+    try:
+        rows = store.query(_VWAP_HOLDS_SQL)
+    except D1Error as exc:
+        logger.warning("VWAP HOLD 台帳を読めないため再取得計画は HOLD 銘柄も含める: %s", exc)
+        return {}
+    stale_set = set(stale)
+    excluded: dict[str, list[str]] = {}
+    for row in rows:
+        code = row.get("code")
+        reason = row.get("reason_code")
+        attempts = row.get("attempts")
+        last_seen_at = row.get("last_seen_at")
+        if code not in stale_set:
+            continue
+        if reason not in ("session", "repair"):
+            continue
+        if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 2:
+            continue
+        if not isinstance(last_seen_at, str):
+            continue
+        try:
+            last_seen = datetime.fromisoformat(
+                last_seen_at.replace("Z", "+00:00")
+            ).astimezone(JST).date()
+        except ValueError:
+            continue
+        if _jpx_sessions_between(last_seen, expected) >= HOLD_RECHECK_SESSIONS:
+            continue
+        excluded.setdefault(str(reason), []).append(str(code))
+    for codes in excluded.values():
+        codes.sort()
+    return excluded
 
 
 def _check_vwap_daily_coverage(
@@ -362,21 +424,35 @@ def _check_vwap_daily_coverage(
         rest = len(stale) - len(sample)
         suffix = f" 他{rest}件" if rest > 0 else ""
         oldest = min((written[c] for c in stale if c in written), default=None)
+        excluded_by_reason = _hold_excluded_codes(store, stale, expected=expected)
+        excluded = {c for held in excluded_by_reason.values() for c in held}
+        hold_note = ""
+        if excluded:
+            breakdown = " / ".join(
+                f"{reason} {len(held)}: {','.join(held[:10])}"
+                for reason, held in sorted(excluded_by_reason.items())
+            )
+            hold_note = f" HOLD継続で再取得対象外={len(excluded)} ({breakdown})"
         problems.append(
             f"{_VWAP_DAILY_INCIDENT} VWAP保存日足: 期待取引日 {expected.isoformat()} に対し"
             f"2取引日以上遅れ・欠落が {len(stale)}/{len(codes)} 銘柄"
             f" (例={','.join(sample)}{suffix} 最古書込={oldest} 1取引日遅れ={len(lagging)})"
+            f"{hold_note}"
         )
         if refetch is not None:
-            request = vwap_daily_request(stale, expected_date=expected.isoformat())
-            if request is not None:
-                refetch.append(request)
-                logger.info("再取得計画: %s", request.reason)
+            targets = [c for c in stale if c not in excluded]
+            if not targets:
+                logger.info("再取得計画なし: 欠測 %d 銘柄はすべて HOLD 継続", len(stale))
             else:
-                logger.warning(
-                    "VWAP保存日足の欠測 %d 銘柄は自動再取得の上限を超えるため計画しない",
-                    len(stale),
-                )
+                request = vwap_daily_request(targets, expected_date=expected.isoformat())
+                if request is not None:
+                    refetch.append(request)
+                    logger.info("再取得計画: %s", request.reason)
+                else:
+                    logger.warning(
+                        "VWAP保存日足の欠測 %d 銘柄は自動再取得の上限を超えるため計画しない",
+                        len(targets),
+                    )
 
 
 def _check_macro_context_gaps(

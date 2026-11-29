@@ -573,6 +573,7 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(result.skippedNoFile).toBe(1);
       expect(result.skippedNoFileKeys).toEqual(["OLD404"]);
+      expect(result.unavailableKeys).toEqual(["OLD404"]);
       expect(result.created).toBe(0);
       const logged = warn.mock.calls.map((call) => String(call[0])).join("\n");
       expect(logged).toContain("[INC-20261008-kabulab_tool_cloudflare-ir-pdf-502] skippedNoFile count=1");

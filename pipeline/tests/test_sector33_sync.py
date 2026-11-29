@@ -169,11 +169,16 @@ def _ctx(*, dry_run: bool = False):
     def add_success(n: int = 1) -> None:
         state["processed"] += n
 
+    def confirm_zero_work(status: str) -> None:
+        ctx.verified_zero_status = status
+
     ctx = SimpleNamespace(
         settings=SimpleNamespace(cloud_store=cloud, dry_run=dry_run),
         args=SimpleNamespace(limit=None, codes=None, date=None, archive_only=False),
         add_failure=add_failure,
         add_success=add_success,
+        confirm_zero_work=confirm_zero_work,
+        verified_zero_status=None,
     )
     return ctx, state
 
@@ -755,6 +760,10 @@ class TestWriterSemantics:
         assert report2.written == 0
         assert state2["failed"] == 0
         assert report2.archive_page_id == "page-2"
+        # 原本照合済みで差分が本当に0件の run は検証済み0件として記録され、
+        # ops_check の空振り検知（status='成功' かつ processed=0）に数えない。
+        assert ctx2.verified_zero_status == "成功（差分なし確認済み）"
+        assert ctx1.verified_zero_status is None
         # 厳格契約の機械的事実: 単発 record × 2、新世代 key × 2、先行 pin 不変。
         assert dbl.record_calls == 2
         assert len(dbl.cmds) == 2
