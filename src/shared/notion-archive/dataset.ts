@@ -215,6 +215,12 @@ export interface ByStockResult {
   deadlineRemainderKeys: string[];
   /** PDF を添付できず新規行を作らなかった tdnet id。ログにも残す */
   skippedNoFileKeys: string[];
+  /**
+   * 原本が恒久不在 (unavailable: 両経路 404/非PDF・終端) と観測した tdnet id。
+   * skippedNoFileKeys は一過性 (error) も含むため分けて返す。呼び出し側が
+   * 不在台帳へ記録する入力になる。
+   */
+  unavailableKeys: string[];
 }
 
 interface BlockChildren {
@@ -1022,6 +1028,7 @@ async function runUpsertDisclosuresByStock(
     input.deadlineMs !== undefined && Date.now() >= input.deadlineMs;
 
   const skippedNoFileKeys: string[] = [];
+  const unavailableKeys: string[] = [];
   let deadlineRemainderKeys: string[] = [];
 
   if (input.rows.length === 0) {
@@ -1037,6 +1044,7 @@ async function runUpsertDisclosuresByStock(
       reachedDeadline,
       deadlineRemainderKeys,
       skippedNoFileKeys,
+      unavailableKeys,
     };
   }
 
@@ -1194,6 +1202,7 @@ async function runUpsertDisclosuresByStock(
       let notionBefore: number | undefined;
       if (pdf === "unavailable") {
         irStatus = "unavailable";
+        unavailableKeys.push(row.key);
       } else if (pdf === "transient") {
         irStatus = "error";
       } else {
@@ -1377,5 +1386,6 @@ async function runUpsertDisclosuresByStock(
     reachedDeadline,
     deadlineRemainderKeys,
     skippedNoFileKeys,
+    unavailableKeys,
   };
 }

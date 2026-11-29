@@ -18,6 +18,21 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 /**
+ * 適時開示 PDF の原本不在の観測台帳。writer (catchup の IR 保管) が
+ * catalog・JPX 両経路で原本が無い (unavailable) と観測した文書を記録する。
+ * ops_check は読み取りのみで、複数日にわたる不在を「原本の恒久不在」と
+ * して未保管の判定から分ける。PDF が保管できたら resolved_at を立てる。
+ */
+export const irPdfSourceAbsence = sqliteTable("ir_pdf_source_absence", {
+  tdnetId: text("tdnet_id").primaryKey(),
+  firstSeenAt: text("first_seen_at").notNull(),
+  lastSeenAt: text("last_seen_at").notNull(),
+  lastSeenDate: text("last_seen_date").notNull(),
+  observedDays: integer("observed_days").notNull(),
+  resolvedAt: text("resolved_at"),
+});
+
+/**
  * VWAP 日足の HOLD 継続台帳。writer (ingest-daily) が銘柄ごとの HOLD を
  * upsert し、書込成功で resolved_at を立てる。ops_check は読み取りのみで、
  * 前進していない HOLD を自動再取得の計画から外すために使う。原本ではなく

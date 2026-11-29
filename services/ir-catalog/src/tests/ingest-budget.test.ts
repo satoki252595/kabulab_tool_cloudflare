@@ -285,7 +285,7 @@ describe("ingestBatch の二次予算", () => {
       expect([...input.recoverPdfTextPages!]).toEqual([[ITEM.id,"existing"]]);
       input.onPagePersisted?.(ITEM.id,"existing");
       input.onPdfClassified?.(ITEM.id,{sentiment:"unknown",method:null,score:null,text});
-      return {parentDbId:"db1",stocksTouched:1,created:0,updated:0,skippedExisting:1,skippedNoFile:0,rejudged:0,rowErrors:0,reachedDeadline:false,deadlineRemainderKeys:[],skippedNoFileKeys:[]};
+      return {parentDbId:"db1",stocksTouched:1,created:0,updated:0,skippedExisting:1,skippedNoFile:0,rejudged:0,rowErrors:0,reachedDeadline:false,deadlineRemainderKeys:[],skippedNoFileKeys:[],unavailableKeys:[]};
     });
     const opts = {batchKey:"normal",source:"test",archiveToNotion:false,notionByStock:true,notionByStockBudgetMs:60_000,unsavedLookbackDays:40,codeToId:new Map([["1001",1]])};
     if (mismatch) {
@@ -363,7 +363,7 @@ describe("ingestBatch の二次予算", () => {
     vi.mocked(upsertDisclosuresByStock).mockImplementationOnce(async (input) => {
       input.onPdfClassified?.("T0001", { sentiment: "unknown", method: null, score: null, text: "試験本文𠮷" });
       if (phase === "missing_row") sqlite.exec("DELETE FROM ir_disclosures");
-      return { parentDbId: "db1", stocksTouched: 1, created: 1, updated: 0, skippedExisting: 0, skippedNoFile: 0, rejudged: 0, rowErrors: 0, reachedDeadline: false, deadlineRemainderKeys: [], skippedNoFileKeys: [] };
+      return { parentDbId: "db1", stocksTouched: 1, created: 1, updated: 0, skippedExisting: 0, skippedNoFile: 0, rejudged: 0, rowErrors: 0, reachedDeadline: false, deadlineRemainderKeys: [], skippedNoFileKeys: [], unavailableKeys: [] };
     });
     if (phase === "write_failure") sqlite.exec(`CREATE TRIGGER fail_text BEFORE INSERT ON ir_disclosure_texts
       BEGIN SELECT RAISE(ABORT, 'write failed'); END;`);
@@ -389,7 +389,7 @@ describe("ingestBatch の二次予算", () => {
       input.onPdfClassified?.(ITEM.id, {sentiment: "unknown", method: null, score: null, text});
       return {parentDbId: "db1", stocksTouched: 1, created: 0, updated: 0,
         skippedExisting: 1, skippedNoFile: 0, rejudged: 0, rowErrors: 0, reachedDeadline: false,
-        deadlineRemainderKeys: [], skippedNoFileKeys: []};
+        deadlineRemainderKeys: [], skippedNoFileKeys: [], unavailableKeys: []};
     });
     await resumeNotionByStock(db as never, new Date("2026-09-18T00:00:00+09:00"), new Date("2026-09-19T00:00:00+09:00"));
     expect(sqlite.prepare("SELECT pdf_text_status FROM ir_disclosures").get()!.pdf_text_status).toBe("ok");

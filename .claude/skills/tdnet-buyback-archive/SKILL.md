@@ -20,8 +20,8 @@ TDnet 原本は公開から約30〜45日で消える（2026-10-08 実測: 37日�
   （毎日20:40 JST、GitHub schedule。catchup の後）
 - 台帳: D1 `ir_buyback_pdf_archive`（スキーマは
   [`services/ir-catalog/src/db/schema.ts`](../../../services/ir-catalog/src/db/schema.ts)、
-  migration `drizzle/d1/0036_*`。本番へは 0035 番号で先行適用したため
-  ファイル番号だけ 0036 へ振り直し済み。SQL は同一で再適用は不要）
+  migration `drizzle/d1/0037_*`。本番へは 0035 番号で先行適用したため
+  ファイル番号だけ後続PRとの衝突回避で振り直し済み。SQL は同一で再適用は不要）
 - 原本: R2 バケット `R2_BUCKET_RAW`（`jp-stock-raw`）の
   `kabulab-cf/tdnet-buyback-pdf/{yyyy}/{mm}/{ticker}/{tdnetId}-{sha256}.pdf`
 - 一次データ（ルール6）: Notion「一次データ｜ir-catalog」に公開日（JST）単位で
