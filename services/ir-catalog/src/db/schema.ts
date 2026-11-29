@@ -127,6 +127,94 @@ export const disclosureTexts = sqliteTable(
  * 子 DB のプロパティを変えたら `schema_version` をコード側で +1 する
  * （古い行は使わず再解決する）。既存表の列は変えない。
  */
+/**
+ * 自社株買い (自己株式取得) 関連開示の PDF 原本アーカイブ台帳 = 1 開示 1 行。
+ *
+ * TDnet の原本は公開から約 30〜45 日で消える (2026-10-08 実測: 37 日は残存、
+ * 41 日は 404) ため、取得決議・取得状況・取得終了等の PDF バイト列を
+ * R2 (`kabulab-cf/tdnet-buyback-pdf/...`) へ日次で退避し、この表に
+ * メタデータと R2 キーを残す。書き手は専用ジョブ
+ * (`scripts/sync/tdnet-buyback-archive.ts`) のみ。読み手は jss-api-private。
+ *
+ * - `status=archived`: R2 に原本があり sha256/size が確定している行。
+ * - `status=unavailable`: TDnet/JPX 両経路で原本が確定不能 (404 等) だった
+ *   行。R2 列は NULL のまま残し、欠損を欠損として記録する (ルール2)。
+ *   一過性失敗 (5xx/429/通信断) は行を作らず次回実行が再試行する。
+ * - 取得上限 (maxShares/maxAmountYen/periodFrom/periodTo) は PDF 本文から
+ *   決定論的に抽出できた値だけを入れる。抽出できなければ NULL で、
+ *   `extractionStatus` が理由を区別する (捏造しない。ルール1/2)。
+ * - `notionPageId` はルール6 の一次データ記録 (日別バッチ) の page id。
+ *   NULL は Notion 記録が未完で、次回実行が R2 原本から記録し直す。
+ */
+export const buybackPdfArchive = sqliteTable(
+  "ir_buyback_pdf_archive",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    disclosureId: integer("disclosure_id")
+      .references(() => disclosures.id, { onDelete: "cascade" })
+      .notNull(),
+    /** yanoshin TDnet WebAPI の開示 ID — 冪等キー */
+    tdnetId: text("tdnet_id").notNull().unique(),
+    stockId: integer("stock_id")
+      .references(() => stocks.id, { onDelete: "cascade" })
+      .notNull(),
+    /** 4 文字ティッカー (jss-api の絞り込み用に非正規化) */
+    ticker: text("ticker").notNull(),
+    /** TDnet 表記の 5 桁証券コード (原文) */
+    companyCode: text("company_code").notNull(),
+    companyName: text("company_name").notNull(),
+    /** 開示表題 (原文) */
+    title: text("title").notNull(),
+    pubdate: integer("pubdate", { mode: "timestamp" }).notNull(),
+    /**
+     * 開示種別 (タイトルからの決定論的分類):
+     * resolution=取得決議 / status=取得状況 / result=取得結果 /
+     * completion=取得終了 / change_cancel=変更・中止 / other=その他取得関連
+     */
+    kind: text("kind").notNull(),
+    /** 訂正開示か (0/1)。kind は訂正対象の内容で判定する */
+    isCorrection: integer("is_correction").notNull(),
+    /** TDnet 一覧が示した資料 URL (原文) */
+    documentUrl: text("document_url").notNull(),
+    /** archived=原本を R2 に保存済み / unavailable=原本が確定不能 */
+    status: text("status").notNull(),
+    /** 取得経路 catalog(TDnet) / jpx(JPX ミラー)。unavailable は NULL */
+    source: text("source"),
+    /** 実際に取得した URL (リダイレクト解決後)。unavailable は NULL */
+    resolvedUrl: text("resolved_url"),
+    /** unavailable 確定時の HTTP ステータス (判明した場合のみ) */
+    httpStatus: integer("http_status"),
+    r2Bucket: text("r2_bucket"),
+    r2Key: text("r2_key"),
+    sha256: text("sha256"),
+    sizeBytes: integer("size_bytes"),
+    /**
+     * 取得上限の抽出結果: ok=株数・金額・期間が揃った /
+     * partial=一部のみ / not_found=本文はあるが上限表記が無い /
+     * no_text=本文抽出 0 文字 / not_attempted=原本が無く未実施
+     */
+    extractionStatus: text("extraction_status").notNull(),
+    /** 取得する株式の総数 (上限、株) */
+    maxShares: integer("max_shares"),
+    /** 株式の取得価額の総額 (上限、円) */
+    maxAmountYen: integer("max_amount_yen"),
+    /** 取得期間の開始日 YYYY-MM-DD (開示原文の日付) */
+    periodFrom: text("period_from"),
+    /** 取得期間の終了日 YYYY-MM-DD */
+    periodTo: text("period_to"),
+    /** ルール6: 一次データ記録 (日別バッチ) の Notion page id。未完は NULL */
+    notionPageId: text("notion_page_id"),
+    archivedAt: integer("archived_at", { mode: "timestamp" })
+      .default(sql`(unixepoch())`)
+      .notNull(),
+  },
+  (t) => [
+    index("ir_buyback_pdf_pubdate_idx").on(t.pubdate),
+    index("ir_buyback_pdf_ticker_pubdate_idx").on(t.ticker, t.pubdate),
+    index("ir_buyback_pdf_kind_pubdate_idx").on(t.kind, t.pubdate),
+  ]
+);
+
 export const notionStockPages = sqliteTable(
   "ir_notion_stock_pages",
   {

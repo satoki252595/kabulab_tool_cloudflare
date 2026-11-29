@@ -13,6 +13,7 @@
 | Actions `catchup.yml` | CF dispatch | TDnet→Node有報・保有明細 | 共通資格・保存設定が成功すればTDnet失敗でもEDINETを実行。取消・資格失敗では停止。旧biztag定期writerは停止 | なし |
 | ActionsのPython処理 | CF dispatch: `supply_daily.yml`／`tdnet_hourly.yml`／`edinet_daily.yml`、毎月1日06時: `master_sync.yml` | 日証金、TDnet速報、財務サマリ、公式提出者マスタ | 予定日時・受付/追加IO締切と各原本の日付・主体・writer契約を検査 | なし |
 | Actions `mechanical-publishing.yml` | 毎日04:17、有効化済み | 保存済み本文39・基本補足（最大50社）→優待機械要約（最大60群） | 本文の既知HOLDでも独立した優待へ進む。共有owner/pendingが未閉鎖なら後続の依存生成前に停止。原文取込・Macとも同じR2共有writer | なし |
+| Actions `tdnet-buyback-archive.yml` | 毎日20:40 JST（GitHub schedule） | 自社株買い関連開示のPDF原本をR2 `kabulab-cf/tdnet-buyback-pdf/` へ退避し台帳 `ir_buyback_pdf_archive` に記録（取得上限の決定的抽出を含む）。候補は `ir_disclosures` の直近40日 | 原本確定不能は `unavailable` 行として記録。一過性失敗は行を作らず翌日以降が古い順に回収。一次データは日別バッチでNotionへ実体記録（ルール6） | なし |
 | Actionsの監視 | `ops_check.yml`（日次）／`cloud_check.yml`（手動）／CF期限確認 | 鮮度・実run・schema・公開資格・配備 | 取得失敗でも判定を実行。自動的な再取得で埋めない | なし |
 | Mac月次手動 | Calendar予定＋メール通知のコマンド | 適格新規/実入力変更のClef判定、競合入力準備 | 旧LaunchAgentの2labelはdisable＋bootout。受入済みruntime・state・未完intent・原本を保持し、共有writerを使用 | Clef判定のみあり |
 | SSH nipogi | 対象・入力・期限を固定した手動補完 | 本番と同じ通常CLIで価格・保有・原本等を補完 | kabulab-cf用のSSH日次cronは未登録。定期writerと競合させない | なし |
