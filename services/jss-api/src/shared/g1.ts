@@ -613,6 +613,8 @@ export interface SharesPitResult {
     issued_all_classes: number | null;
     /** 【自己株式等】次元なし合計 (holder 表の合計。相互保有を含む表定義どおり) */
     treasury: number | null;
+    /** treasury の範囲。ordinary は議決権表の自己株式区分 (0 の証明) 由来 */
+    treasury_scope: "ordinary" | "all-classes" | null;
     shares_outstanding: number | null;
     outstanding_scope: "ordinary" | "all-classes" | null;
     outstanding_note: string | null;
@@ -700,17 +702,27 @@ export async function fetchSharesPit(
   };
   const peOrd = pick("issued", "period-end", "ordinary");
   const peAll = pick("issued", "period-end", "all-classes");
-  const treasury = pick("treasury", "period-end", "all-classes");
+  const treasuryAll = pick("treasury", "period-end", "all-classes");
+  const treasuryOrd = pick("treasury", "period-end", "ordinary");
   const multiClass = facts.some((f) => f.share_scope === "other-class") ||
     (peOrd !== null && peAll !== null && peOrd !== peAll);
   let outstanding: number | null = null;
   let outstandingScope: "ordinary" | "all-classes" | null = null;
   let outstandingNote: string | null = null;
+  let treasury: number | null = treasuryAll ?? treasuryOrd;
+  let treasuryScope: "ordinary" | "all-classes" | null =
+    treasuryAll !== null ? "all-classes" : treasuryOrd !== null ? "ordinary" : null;
   if (!multiClass && peOrd !== null && treasury !== null) {
     outstanding = peOrd - treasury;
     outstandingScope = "ordinary";
-  } else if (peAll !== null && treasury !== null) {
-    outstanding = peAll - treasury;
+  } else if (multiClass && peOrd !== null && treasuryOrd !== null) {
+    outstanding = peOrd - treasuryOrd;
+    outstandingScope = "ordinary";
+    treasury = treasuryOrd;
+    treasuryScope = "ordinary";
+    outstandingNote = "自己株式は議決権表の普通株自己株式区分による (単元未満の自己株式を含まない場合がある)";
+  } else if (peAll !== null && treasuryAll !== null) {
+    outstanding = peAll - treasuryAll;
     outstandingScope = "all-classes";
     outstandingNote = multiClass
       ? "複数種類株式のため全種類合計ベース。自己株式等の種類内訳が無いため普通株のみの値は算出しない"
@@ -741,6 +753,7 @@ export async function fetchSharesPit(
       issued_ordinary: peOrd,
       issued_all_classes: peAll,
       treasury,
+      treasury_scope: treasuryScope,
       shares_outstanding: outstanding,
       outstanding_scope: outstandingScope,
       outstanding_note: outstandingNote,

@@ -29,7 +29,9 @@ const JPDEI_NS_RE = /^http:\/\/disclosure\.edinet-fsa\.go\.jp\/taxonomy\/jpdei\/
 const EL_ISSUED_PERIOD_END = "NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc";
 const EL_ISSUED_FILING_DATE = "NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc";
 const EL_TREASURY_TOTAL = "TotalNumberOfSharesHeldTreasurySharesEtc";
-const TARGET_ELEMENTS = [EL_ISSUED_PERIOD_END, EL_ISSUED_FILING_DATE, EL_TREASURY_TOTAL] as const;
+/** 議決権表の発行済株式数。【自己株式等】数値が無い文書で自己株式0の証明にだけ使う。 */
+const EL_VOTING_ISSUED = "NumberOfSharesIssuedSharesVotingRights";
+const TARGET_ELEMENTS = [EL_ISSUED_PERIOD_END, EL_ISSUED_FILING_DATE, EL_TREASURY_TOTAL, EL_VOTING_ISSUED] as const;
 
 export interface SharesPitIdentity {
   docId: string;
@@ -286,7 +288,9 @@ export function parseSharesPit(
 
   interface Candidate extends SharesPitFact { unitRef: string }
   const candidates: Candidate[] = [];
+  const votingFacts: Array<{ shares: number; ctx: ContextDef; contextRef: string }> = [];
   let nilFacts = 0;
+  let treasuryElementFacts = 0;
   for (const m of matches) {
     const element = m[1];
     const a = attributes(m[2]);
@@ -305,7 +309,12 @@ export function parseSharesPit(
     if (ctx === "missing" || ctx === "conflict") return held(`対象要素の文脈を確定できません: ${element}`, periodEnd);
     if (ctx.entity !== stemEntity) return held(`対象要素の文脈主体が不一致です: ${element}`, periodEnd);
     const shares = Number(raw);
+    if (element === EL_VOTING_ISSUED) {
+      votingFacts.push({ shares, ctx, contextRef });
+      continue;
+    }
     if (element === EL_TREASURY_TOTAL) {
+      treasuryElementFacts++;
       const isBreakdown = ctx.dimensions.length === 1 &&
         JPCRP_NS_RE.test(ctx.dimensions[0].axisNs) && ctx.dimensions[0].axisName === "SequentialNumbersAxis";
       if (isBreakdown) continue; // holder 行の内訳。合計ではないので保存しない
@@ -338,6 +347,29 @@ export function parseSharesPit(
   }
   if (candidates.length === 0) {
     return { status: "not-observed", reason: nilFacts > 0 ? "対象要素が全て nil です" : "資格化できた株式数要素がありません", periodEnd, zipSha256 };
+  }
+
+  // 【自己株式等】の数値が無い文書は、議決権表の自己株式区分が全て0のときだけ
+  // 自己株式0として資格化する (holder 内訳がある文書は合計欠落として保留)。
+  if (!candidates.some((c) => c.metric === "treasury")) {
+    if (treasuryElementFacts > 0) return held("自己株式等の合計が無いのに内訳があります", periodEnd);
+    const treasuryish = votingFacts.filter((v) =>
+      v.ctx.instant === periodEnd && v.ctx.dimensions.length === 1 &&
+      JPCRP_NS_RE.test(v.ctx.dimensions[0].axisNs) &&
+      v.ctx.dimensions[0].axisName === "CategoriesIssuedSharesAxis" &&
+      v.ctx.dimensions[0].memberName.includes("TreasuryShares"));
+    const ordinaryTreasury = treasuryish.find((v) =>
+      v.ctx.dimensions[0].memberName === "OrdinarySharesTreasurySharesSharesWithFullVotingRightsTreasurySharesEtcMember");
+    if (ordinaryTreasury !== undefined) {
+      if (treasuryish.some((v) => v.shares !== 0)) {
+        return held("自己株式等合計が無いのに議決権表の自己株式区分が正です", periodEnd);
+      }
+      candidates.push({
+        metric: "treasury", basisKind: "period-end", basisDate: periodEnd,
+        shareScope: "ordinary", classKey: ordinaryTreasury.ctx.dimensions[0].memberQName,
+        shares: 0, element: EL_VOTING_ISSUED, contextRef: ordinaryTreasury.contextRef, occurrences: 1, unitRef: "shares",
+      });
+    }
   }
 
   // 同一スロット (metric×basis×class) は同値だけ畳み、異値は保留する。

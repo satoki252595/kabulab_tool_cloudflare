@@ -94,6 +94,26 @@ describe("時点発行済株式数の抽出 (実原本)", () => {
     expect(pe.find((f) => f.shareScope === "all-classes" && f.metric === "issued")?.classKey).toBe("");
   });
 
+  it("自己株式なし 2927: 【自己株式等】nil + 議決権表0で自己株式0 (ordinary) を資格化する", () => {
+    const zip = load("shares-pit-annual-notreasury-2927-S100ZDE3.zip");
+    const r = parseSharesPit(zip, {
+      docId: "S100ZDE3", code: "2927", edinetCode: "E01064",
+      docTypeCode: "120", submitDateTime: "2026-11-20 16:01",
+    });
+    expect(r.status).toBe("ok");
+    if (r.status !== "ok") return;
+    expect(slim(r.facts)).toEqual([
+      ["issued", "filing-date", "all-classes", 14559699, 1],
+      ["issued", "filing-date", "ordinary", 14559699, 1],
+      ["issued", "period-end", "all-classes", 14559699, 1],
+      ["issued", "period-end", "ordinary", 14559699, 1],
+      ["treasury", "period-end", "ordinary", 0, 1],
+    ]);
+    const t = r.facts.find((f) => f.metric === "treasury");
+    expect(t?.element).toBe("NumberOfSharesIssuedSharesVotingRights");
+    expect(t?.classKey).toContain("OrdinarySharesTreasuryShares");
+  });
+
   it("identity が食い違えば held にし、値を返さない", () => {
     const zip = load("shares-pit-halfyear-8316-S100ZK83.zip");
     const base = {

@@ -139,6 +139,20 @@ describe("GET /v1/shares/:code", () => {
     expect(result?.facts).toHaveLength(2);
   });
 
+  it("議決権表由来の自己株式0 (ordinary) でも outstanding を返す", async () => {
+    const rows = [
+      fact({}),
+      fact({ metric: "treasury", share_scope: "ordinary",
+        class_key: "jpcrp_cor:OrdinarySharesTreasurySharesSharesWithFullVotingRightsTreasurySharesEtcMember", shares: 0 }),
+    ];
+    const { db } = d1With(rows);
+    const res = await privateApp.request("/v1/shares/7203?asOf=2026-06-30", AUTH, privateEnv(db));
+    const body = await res.json() as { data: Record<string, never> };
+    expect(body.data.period_end_shares).toMatchObject({
+      treasury: 0, treasury_scope: "ordinary", shares_outstanding: 1_000_000, outstanding_scope: "ordinary",
+    });
+  });
+
   it("公開面には存在しない", async () => {
     const env = { DB: d1With(SINGLE_ROWS).db, RAW: stubR2({}), SURFACE: "public" } as PublicEnv;
     const res = await publicApp.request("/v1/shares/7203?asOf=2026-06-30", {}, env);

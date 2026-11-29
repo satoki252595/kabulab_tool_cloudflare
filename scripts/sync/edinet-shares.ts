@@ -225,9 +225,16 @@ async function backfillAnnual(args: readonly string[]): Promise<0 | 1> {
   const minPeriod = optArg(args, "min-period");
   const retryHeld = args.includes("--retry-held");
   const fetchMissing = args.includes("--fetch-missing");
+  const reprocessMissingTreasury = args.includes("--reprocess-missing-treasury");
   if (fetchMissing) yuhoEnv.EDINET_API_KEY();
   const db = makeDb();
   const processed = await loadProcessedDocIds(db);
+  const reprocessIds = reprocessMissingTreasury
+    ? new Set((await exactRows(
+        "SELECT d.doc_id FROM yuho_issued_shares_docs d WHERE d.status = 'ok'" +
+        " AND NOT EXISTS (SELECT 1 FROM yuho_issued_shares s WHERE s.doc_id = d.doc_id AND s.metric = 'treasury')"
+      )).map((r) => String(r.doc_id)))
+    : null;
   const rows = await db
     .select({ docId: yuhoDocuments.docId, edinetCode: yuhoDocuments.edinetCode,
       docTypeCode: yuhoDocuments.docTypeCode, periodEnd: yuhoDocuments.periodEnd,
@@ -236,6 +243,7 @@ async function backfillAnnual(args: readonly string[]): Promise<0 | 1> {
     .innerJoin(stocks, eq(stocks.id, yuhoDocuments.stockId))
     .orderBy(desc(yuhoDocuments.periodEnd));
   const queued = rows.filter((r) => {
+    if (reprocessIds !== null) return reprocessIds.has(r.docId);
     if (codeFilter !== undefined && r.code !== codeFilter) return false;
     if (minPeriod !== undefined && r.periodEnd < minPeriod) return false;
     const prev = processed.get(r.docId);
