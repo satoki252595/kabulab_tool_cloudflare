@@ -211,12 +211,15 @@ _SECTOR_DATES_SQL = (
 
 # 小さな断面3表だけをPKで結合する。OHLCV全走査・R2列挙は行わない。
 # MAXが1銘柄だけ進んだ日に、残りの凍結/未登録を見逃さない。
-STOCK_COVERAGE_SQL = (
-    "SELECT COUNT(*) AS expected,"
-    " SUM(CASE WHEN f.data_date IN (?, ?) AND f.price > 0 THEN 1 ELSE 0 END) AS prices,"
-    " SUM(CASE WHEN i.latest_date IN (?, ?) AND i.latest_close > 0 THEN 1 ELSE 0 END) AS indicators,"
-    " SUM(CASE WHEN p.as_of IN (?, ?) AND p.source_max_date = p.as_of AND p.bars > 0 THEN 1 ELSE 0 END) AS momentum,"
-    " MIN(CASE WHEN f.data_date IS NULL OR f.data_date NOT IN (?, ?) OR f.price IS NULL OR f.price <= 0 THEN s.code END) AS price_sample,"
+# 判定は VWAP 日足と同じ2段: 1取引日遅れは配信遅延で翌朝に埋まるため
+# 件数のログだけ、2取引日以上の遅れ・欠落を名指しで違反にする。
+# 上場から5 JPX 営業日以内で価格行がまだ無い銘柄は猶予として分ける
+# (sector33 の新規上場猶予と同じ構造。長さは価格の日次周期に合わせる)。
+STOCK_COVERAGE_ROWS_SQL = (
+    "SELECT s.code, s.latest_listing_date,"
+    " f.data_date AS price_date, f.price,"
+    " i.latest_date AS indicator_date, i.latest_close,"
+    " p.as_of AS momentum_date, p.source_max_date, p.bars,"
     " (SELECT MAX(date) FROM swing_market_context) AS macro_date"
     " FROM core_stocks s"
     " LEFT JOIN core_stock_financials f ON f.stock_id = s.id"
@@ -224,6 +227,7 @@ STOCK_COVERAGE_SQL = (
     " LEFT JOIN p_momentum p ON p.stock_id = s.id"
     " WHERE s.is_active = 1 AND s.instrument_type = 'equity'"
 )
+NEW_LISTING_GRACE_SESSIONS = 5
 
 
 # INC-20261107-kabulab_tool_cloudflare-vwap-daily-coverage (#674)
@@ -237,7 +241,7 @@ STOCK_COVERAGE_SQL = (
 # だけを失敗にする。件数内訳は常時ログに出す。
 _VWAP_DAILY_INCIDENT = "[INC-20261107-kabulab_tool_cloudflare-vwap-daily-coverage]"
 _VWAP_DAILY_PREFIX = "daily/"
-# instrument_type は WHERE だけ (STOCK_COVERAGE_SQL と同じ述語)。
+# instrument_type は WHERE だけ (STOCK_COVERAGE_ROWS_SQL と同じ述語)。
 _VWAP_DAILY_CODES_SQL = (
     "SELECT code FROM core_stocks"
     " WHERE is_active = 1 AND instrument_type = 'equity'"
@@ -295,30 +299,103 @@ def joint_session_dates(
     return days
 
 
+def _coverage_tier(
+    value_date: object, *, fresh: set[str], previous: str
+) -> str:
+    if isinstance(value_date, str) and value_date in fresh:
+        return "fresh"
+    if value_date == previous:
+        return "lagging"
+    return "stale"
+
+
 def _check_stock_coverage(store: D1Store, problems: list[str], *, now: datetime | None = None) -> None:
     current = now or datetime.now(UTC)
     try:
-        expected_date = expected_stock_date(current).isoformat()
+        expected_day = expected_stock_date(current)
+        expected_date = expected_day.isoformat()
         # contextの保存期限は米東17:00の60分後。JPX/NYSE共通取引日だけが対象。
         macro_date = expected_macro_date(current).isoformat()
         # 期限前に既に完了した当日分も受け入れる。未来の日付は受け入れない。
         today = latest_session_date(current.astimezone(JST).date()).isoformat()
-        rows = store.query(STOCK_COVERAGE_SQL, [expected_date, today] * 4)
+        previous = latest_session_date(expected_day - timedelta(days=1)).isoformat()
+        rows = store.query(STOCK_COVERAGE_ROWS_SQL)
     except (D1Error, ValueError) as exc:
         problems.append(f"株式カバレッジを判定できない: {exc}")
         return
-    if len(rows) != 1 or rows[0].get("expected") in (None, 0):
+    if not rows:
         problems.append("株式カバレッジ: active普通株の母集団を確認できない")
         return
-    row = rows[0]
-    expected = row["expected"]
-    for feature in ("prices", "indicators", "momentum"):
-        observed = row.get(feature)
-        if observed != expected:
-            problems.append(f"株式カバレッジ {feature}: {expected_date}〜{today}={observed}/{expected}"
-                            f"（価格欠測例={row.get('price_sample')}）")
-    if row.get("macro_date") != macro_date:
-        problems.append(f"マクロ基準日: 実保存={row.get('macro_date')} 予定={macro_date}")
+    fresh_dates = {expected_date, today}
+    features: dict[str, dict[str, list[str]]] = {
+        name: {"fresh": [], "lagging": [], "stale": []}
+        for name in ("prices", "indicators", "momentum")
+    }
+    grace: list[str] = []
+    for row in rows:
+        code = row.get("code")
+        if not isinstance(code, str) or code == "":
+            problems.append("株式カバレッジ: core_stocks.code が空の行があるため母集団を確定できない")
+            return
+        price = row.get("price")
+        price_date = row.get("price_date") if isinstance(price, (int, float)) and price > 0 else None
+        # 新規上場の猶予: 上場から5 JPX 営業日以内で価格行がまだ無い銘柄は
+        # 違反に数えず、猶予中としてログと件数に出す。猶予を過ぎたら数える。
+        if price_date is None:
+            listed_raw = row.get("latest_listing_date")
+            listed: date | None = None
+            if isinstance(listed_raw, str) and listed_raw:
+                try:
+                    listed = date.fromisoformat(listed_raw)
+                except ValueError:
+                    listed = None
+            if listed is not None and _jpx_sessions_between(
+                listed - timedelta(days=1), expected_day
+            ) <= NEW_LISTING_GRACE_SESSIONS:
+                grace.append(code)
+                continue
+        close = row.get("latest_close")
+        indicator_date = (
+            row.get("indicator_date") if isinstance(close, (int, float)) and close > 0 else None
+        )
+        bars = row.get("bars")
+        momentum_date = (
+            row.get("momentum_date")
+            if row.get("source_max_date") == row.get("momentum_date")
+            and isinstance(bars, (int, float)) and bars > 0
+            else None
+        )
+        for name, value_date in (
+            ("prices", price_date),
+            ("indicators", indicator_date),
+            ("momentum", momentum_date),
+        ):
+            features[name][_coverage_tier(value_date, fresh=fresh_dates, previous=previous)].append(code)
+    total = len(rows)
+    for name, tiers in features.items():
+        logger.info(
+            "株式カバレッジ %s: 期待取引日=%s 当日=%d/%d 1取引日遅れ=%d 2取引日以上遅れ・欠落=%d 新規上場猶予=%d",
+            name, expected_date, len(tiers["fresh"]), total,
+            len(tiers["lagging"]), len(tiers["stale"]), len(grace),
+        )
+        if not tiers["fresh"] and total > len(grace):
+            problems.append(
+                f"株式カバレッジ {name}: 期待取引日 {expected_date} の更新が 0/{total} 銘柄"
+                f" (当夜の定時run不在の疑い。1取引日遅れ={len(tiers['lagging'])}"
+                f" 2取引日以上遅れ・欠落={len(tiers['stale'])})"
+            )
+        elif tiers["stale"]:
+            sample = sorted(tiers["stale"])[:10]
+            rest = len(tiers["stale"]) - len(sample)
+            suffix = f" 他{rest}件" if rest > 0 else ""
+            problems.append(
+                f"株式カバレッジ {name}: 期待取引日 {expected_date} に対し"
+                f"2取引日以上遅れ・欠落が {len(tiers['stale'])}/{total} 銘柄"
+                f" (例={','.join(sample)}{suffix} 1取引日遅れ={len(tiers['lagging'])}"
+                f" 新規上場猶予={len(grace)})"
+            )
+    if rows[0].get("macro_date") != macro_date:
+        problems.append(f"マクロ基準日: 実保存={rows[0].get('macro_date')} 予定={macro_date}")
 
 
 def _jpx_sessions_between(after: date, upto: date) -> int:

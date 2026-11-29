@@ -1557,8 +1557,11 @@ class TestStockCoverage:
         problems: list[str] = []
         ops_check._check_stock_coverage(store, problems, now=datetime(2026, 10, 13, 23, 35, tzinfo=JST))
         assert len(problems) == 3
-        assert all("1/3" in problem for problem in problems)
-        assert any("価格欠測例=7204" in problem for problem in problems)
+        # 7204 の価格は前取引日 (10-09) のため1取引日遅れ。欠落の7205だけが
+        # prices の2取引日以上遅れ・欠落として名指しされる。
+        assert any("prices" in p and "1/3" in p and "7205" in p for p in problems)
+        assert any("indicators" in p and "2/3" in p for p in problems)
+        assert any("momentum" in p and "2/3" in p for p in problems)
 
     def test_価格だけ整っても投影とマクロの停止を隠さない(self) -> None:
         store = _FakeStore()
@@ -1571,6 +1574,35 @@ class TestStockCoverage:
         assert any("momentum" in problem for problem in problems)
         assert any("マクロ基準日" in problem for problem in problems)
 
+
+    def test_1取引日遅れだけなら配信遅延として鳴らさない(self) -> None:
+        store = _FakeStore()
+        store.query("INSERT INTO core_stocks (id,code) VALUES (1,'7203'),(2,'7204')")
+        store.query("INSERT INTO core_stock_financials (stock_id,data_date,price) VALUES (1,'2026-10-13',100),(2,'2026-10-09',100)")
+        store.query("INSERT INTO swing_stock_indicators VALUES (1,'2026-10-13',100),(2,'2026-10-09',100)")
+        store.query("INSERT INTO p_momentum VALUES (1,'2026-10-13','2026-10-13',90),(2,'2026-10-09','2026-10-09',90)")
+        store.query("INSERT INTO swing_market_context VALUES ('2026-10-09')")
+        problems: list[str] = []
+        ops_check._check_stock_coverage(store, problems, now=datetime(2026, 10, 13, 23, 35, tzinfo=JST))
+        assert problems == []
+
+    def test_新規上場の猶予中は数えず猶予切れは数える(self) -> None:
+        store = _FakeStore()
+        store.query("INSERT INTO core_stocks (id,code) VALUES (1,'7203')")
+        store.query("INSERT INTO core_stock_financials (stock_id,data_date,price) VALUES (1,'2026-10-13',100)")
+        store.query("INSERT INTO swing_stock_indicators VALUES (1,'2026-10-13',100)")
+        store.query("INSERT INTO p_momentum VALUES (1,'2026-10-13','2026-10-13',90)")
+        store.query("INSERT INTO swing_market_context VALUES ('2026-10-09')")
+        # 上場 10-13 (当日) で価格行なし = 猶予中
+        store.query("INSERT INTO core_stocks (id,code,latest_listing_date) VALUES (2,'7204','2026-10-13')")
+        # 上場が古く価格行なし = 猶予切れ
+        store.query("INSERT INTO core_stocks (id,code,latest_listing_date) VALUES (3,'7205','2026-09-01')")
+        problems: list[str] = []
+        ops_check._check_stock_coverage(store, problems, now=datetime(2026, 10, 13, 23, 35, tzinfo=JST))
+        assert len(problems) == 3
+        assert all("7205" in p for p in problems)
+        assert all("7204" not in p for p in problems)
+        assert all("新規上場猶予=1" in p for p in problems)
 
     @pytest.mark.parametrize(("basis", "expected_failures"), [("2026-10-09", 0), ("2026-10-13", 0), ("2026-10-12", 3), ("2026-10-14", 3)])
     def test_期限前は更新済の当日も許容し未来日は拒否する(self, basis, expected_failures) -> None:
