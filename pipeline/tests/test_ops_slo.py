@@ -36,12 +36,17 @@ _LEGACY_DDL: tuple[str, ...] = (
     # 取得時刻の列は宣言しない。設計書にも既存コードにも出てこないので、
     # マニフェストがそれを参照していたらここで `no such column` にして落とす。
     "CREATE TABLE ir_disclosures (tdnet_id TEXT, pubdate INTEGER, notion_page_id TEXT)",
+    "CREATE TABLE ir_pdf_source_absence (tdnet_id TEXT PRIMARY KEY, first_seen_at TEXT,"
+    " last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER, resolved_at TEXT)",
+    "CREATE TABLE vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT,"
+    " source_latest_bar TEXT, first_seen_run TEXT, last_seen_run TEXT,"
+    " first_seen_at TEXT, last_seen_at TEXT, attempts INTEGER, resolved_at TEXT)",
     "CREATE TABLE swing_stock_indicators (stock_id INTEGER PRIMARY KEY, latest_date TEXT, latest_close REAL)",
     "CREATE TABLE p_momentum (stock_id INTEGER PRIMARY KEY, as_of TEXT, source_max_date TEXT, bars INTEGER)",
     "CREATE TABLE swing_market_context (date TEXT PRIMARY KEY)",
     "CREATE TABLE swing_sector_daily (date TEXT, sector TEXT)",
     "CREATE TABLE core_stocks (id INTEGER PRIMARY KEY, code TEXT, updated_at INTEGER,"
-    " is_active INTEGER DEFAULT 1, instrument_type TEXT DEFAULT 'equity')",
+    " is_active INTEGER DEFAULT 1, instrument_type TEXT DEFAULT 'equity', latest_listing_date TEXT)",
     "CREATE TABLE yutai_benefits"
     " (id INTEGER PRIMARY KEY, stock_id INTEGER, record_date TEXT, created_at INTEGER, updated_at INTEGER)",
 )
@@ -1301,6 +1306,49 @@ class TestIrPdfArchiveSlo:
         ops_check._check_ir_pdf_archive(store, problems, now_epoch=self.NOW)
         assert problems == []
 
+    def test_終端記録済みの不在は違反に数えず別行で出す(self, caplog) -> None:
+        store = _FakeStore()
+        pub = self.NOW - 20 * self.DAY
+        store.query(
+            "INSERT INTO ir_disclosures (tdnet_id, pubdate, notion_page_id) VALUES ('gone', ?, NULL)",
+            [pub],
+        )
+        # 異なる JST 日で3日・48時間以上の不在観測 = 終端
+        store.query(
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-12T12:00:00Z', '2027-01-12', 3, NULL)"
+        )
+        problems: list[str] = []
+        caplog.set_level(logging.WARNING, logger=ops_check.logger.name)
+        ops_check._check_ir_pdf_archive(store, problems, now_epoch=self.NOW)
+        assert problems == []
+        assert "原本の恒久不在として終端記録済み 1 件" in caplog.text
+        assert "gone" in caplog.text
+
+    def test_終端条件未満と解消済みは違反に数える(self) -> None:
+        pub = self.NOW - 20 * self.DAY
+        for absence in (
+            # 観測2日では終端にしない
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-12T12:00:00Z', '2027-01-12', 2, NULL)",
+            # 期間が48時間未満では終端にしない
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-11T12:00:00Z', '2027-01-11', 3, NULL)",
+            # 解消済みは終端にしない
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-12T12:00:00Z', '2027-01-12', 3, '2027-01-13T00:00:00Z')",
+        ):
+            store = _FakeStore()
+            store.query(
+                "INSERT INTO ir_disclosures (tdnet_id, pubdate, notion_page_id) VALUES ('gone', ?, NULL)",
+                [pub],
+            )
+            store.query(absence)
+            problems: list[str] = []
+            ops_check._check_ir_pdf_archive(store, problems, now_epoch=self.NOW)
+            assert len(problems) == 1
+            assert "1 件" in problems[0]
+
     def test_充足クエリの失敗は欠測を成功にしない(self) -> None:
         store = _FakeStore()
         store.fail_on_prefix = ("SELECT COUNT(*) AS N FROM IR_DISCLOSURES",)
@@ -1509,8 +1557,11 @@ class TestStockCoverage:
         problems: list[str] = []
         ops_check._check_stock_coverage(store, problems, now=datetime(2026, 10, 13, 23, 35, tzinfo=JST))
         assert len(problems) == 3
-        assert all("1/3" in problem for problem in problems)
-        assert any("価格欠測例=7204" in problem for problem in problems)
+        # 7204 の価格は前取引日 (10-09) のため1取引日遅れ。欠落の7205だけが
+        # prices の2取引日以上遅れ・欠落として名指しされる。
+        assert any("prices" in p and "1/3" in p and "7205" in p for p in problems)
+        assert any("indicators" in p and "2/3" in p for p in problems)
+        assert any("momentum" in p and "2/3" in p for p in problems)
 
     def test_価格だけ整っても投影とマクロの停止を隠さない(self) -> None:
         store = _FakeStore()
@@ -1523,6 +1574,35 @@ class TestStockCoverage:
         assert any("momentum" in problem for problem in problems)
         assert any("マクロ基準日" in problem for problem in problems)
 
+
+    def test_1取引日遅れだけなら配信遅延として鳴らさない(self) -> None:
+        store = _FakeStore()
+        store.query("INSERT INTO core_stocks (id,code) VALUES (1,'7203'),(2,'7204')")
+        store.query("INSERT INTO core_stock_financials (stock_id,data_date,price) VALUES (1,'2026-10-13',100),(2,'2026-10-09',100)")
+        store.query("INSERT INTO swing_stock_indicators VALUES (1,'2026-10-13',100),(2,'2026-10-09',100)")
+        store.query("INSERT INTO p_momentum VALUES (1,'2026-10-13','2026-10-13',90),(2,'2026-10-09','2026-10-09',90)")
+        store.query("INSERT INTO swing_market_context VALUES ('2026-10-09')")
+        problems: list[str] = []
+        ops_check._check_stock_coverage(store, problems, now=datetime(2026, 10, 13, 23, 35, tzinfo=JST))
+        assert problems == []
+
+    def test_新規上場の猶予中は数えず猶予切れは数える(self) -> None:
+        store = _FakeStore()
+        store.query("INSERT INTO core_stocks (id,code) VALUES (1,'7203')")
+        store.query("INSERT INTO core_stock_financials (stock_id,data_date,price) VALUES (1,'2026-10-13',100)")
+        store.query("INSERT INTO swing_stock_indicators VALUES (1,'2026-10-13',100)")
+        store.query("INSERT INTO p_momentum VALUES (1,'2026-10-13','2026-10-13',90)")
+        store.query("INSERT INTO swing_market_context VALUES ('2026-10-09')")
+        # 上場 10-13 (当日) で価格行なし = 猶予中
+        store.query("INSERT INTO core_stocks (id,code,latest_listing_date) VALUES (2,'7204','2026-10-13')")
+        # 上場が古く価格行なし = 猶予切れ
+        store.query("INSERT INTO core_stocks (id,code,latest_listing_date) VALUES (3,'7205','2026-09-01')")
+        problems: list[str] = []
+        ops_check._check_stock_coverage(store, problems, now=datetime(2026, 10, 13, 23, 35, tzinfo=JST))
+        assert len(problems) == 3
+        assert all("7205" in p for p in problems)
+        assert all("7204" not in p for p in problems)
+        assert all("新規上場猶予=1" in p for p in problems)
 
     @pytest.mark.parametrize(("basis", "expected_failures"), [("2026-10-09", 0), ("2026-10-13", 0), ("2026-10-12", 3), ("2026-10-14", 3)])
     def test_期限前は更新済の当日も許容し未来日は拒否する(self, basis, expected_failures) -> None:

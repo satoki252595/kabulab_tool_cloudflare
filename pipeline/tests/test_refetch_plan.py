@@ -85,7 +85,7 @@ class TestOpsCheckWiring:
     def _holds_store(self, rows):
         store = self._store()
         store.query(
-            "CREATE TABLE vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT,"
+            "CREATE TABLE IF NOT EXISTS vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT,"
             " source_latest_bar TEXT, first_seen_run TEXT, last_seen_run TEXT,"
             " first_seen_at TEXT, last_seen_at TEXT, attempts INTEGER, resolved_at TEXT)"
         )
