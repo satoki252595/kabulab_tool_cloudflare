@@ -575,7 +575,7 @@ export async function fetchOhlcvR2(
 // ---------------------------------------------------------------------------
 
 const SHARES_METRICS: ReadonlySet<string> = new Set(["issued", "treasury"]);
-const SHARES_BASIS_KINDS: ReadonlySet<string> = new Set(["period-end", "filing-date"]);
+const SHARES_BASIS_KINDS: ReadonlySet<string> = new Set(["period-end", "filing-date", "record-date"]);
 const SHARES_SCOPES: ReadonlySet<string> = new Set(["ordinary", "all-classes", "other-class"]);
 
 /** PIT 参照日。省略は許さない (未来の開示を混ぜる事故を型で防ぐ)。 */

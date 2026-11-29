@@ -142,6 +142,19 @@ describe("時点発行済株式数の抽出 (実原本)", () => {
     ]);
   });
 
+  it("自己株式の基準日が期末と異なる文書は record-date として分ける (4465)", () => {
+    const zip = load("shares-pit-annual-recorddate-4465-S100YYMP.zip");
+    const r = parseSharesPit(zip, {
+      docId: "S100YYMP", code: "4465", edinetCode: "E00890",
+      docTypeCode: "120", submitDateTime: "2026-08-26 09:01",
+    });
+    expect(r.status).toBe("ok");
+    if (r.status !== "ok") return;
+    const t = r.facts.filter((f) => f.metric === "treasury");
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ basisKind: "record-date", basisDate: "2026-06-30", shares: 14600, shareScope: "all-classes" });
+  });
+
   it("identity が食い違えば held にし、値を返さない", () => {
     const zip = load("shares-pit-halfyear-8316-S100ZK83.zip");
     const base = {
