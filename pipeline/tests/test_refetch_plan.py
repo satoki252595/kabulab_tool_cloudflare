@@ -82,6 +82,51 @@ class TestOpsCheckWiring:
         assert len(refetch) == 1
         assert refetch[0].inputs == {"target": "daily", "daily_codes": "7204,7205"}
 
+    def _holds_store(self, rows):
+        store = self._store()
+        store.query(
+            "CREATE TABLE vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT,"
+            " source_latest_bar TEXT, first_seen_run TEXT, last_seen_run TEXT,"
+            " first_seen_at TEXT, last_seen_at TEXT, attempts INTEGER, resolved_at TEXT)"
+        )
+        for code, reason, attempts, last_seen, resolved in rows:
+            store.query(
+                "INSERT INTO vwap_daily_holds VALUES (?, ?, NULL, 'r1', 'r2', ?, ?, ?, ?)",
+                [code, reason, last_seen, last_seen, attempts, resolved],
+            )
+        return store
+
+    def test_hold継続銘柄は計画から外れ内訳が出る(self) -> None:
+        store = self._holds_store([
+            ("7204", "session", 2, "2026-11-05T21:53:00Z", None),
+        ])
+        problems: list[str] = []
+        refetch: list[RefetchRequest] = []
+        r2 = _FakeDailyR2({"7203": datetime(2026, 11, 6, 18, 30, tzinfo=JST),
+                           "7204": datetime(2026, 11, 4, 18, 30, tzinfo=JST)})
+        ops_check._check_vwap_daily_coverage(store, r2, problems, now=self.NOW, refetch=refetch)
+        assert len(problems) == 1
+        assert "HOLD継続で再取得対象外=1 (session 1: 7204)" in problems[0]
+        assert len(refetch) == 1
+        assert refetch[0].inputs == {"target": "daily", "daily_codes": "7205"}
+
+    def test_hold初回観測と再確認期限後は計画に残る(self) -> None:
+        r2 = _FakeDailyR2({"7203": datetime(2026, 11, 6, 18, 30, tzinfo=JST),
+                           "7204": datetime(2026, 11, 4, 18, 30, tzinfo=JST)})
+        for rows in (
+            [("7204", "session", 1, "2026-11-05T21:53:00Z", None)],
+            [("7204", "session", 3, "2026-10-28T21:53:00Z", None)],
+            [("7204", "session", 3, "2026-11-05T21:53:00Z", "2026-11-06T00:00:00Z")],
+        ):
+            problems: list[str] = []
+            refetch: list[RefetchRequest] = []
+            ops_check._check_vwap_daily_coverage(
+                self._holds_store(rows), r2, problems, now=self.NOW, refetch=refetch
+            )
+            assert len(problems) == 1
+            assert "再取得対象外" not in problems[0]
+            assert refetch[0].inputs == {"target": "daily", "daily_codes": "7204,7205"}
+
     def test_当日書込0の系統障害は再取得しない(self) -> None:
         problems: list[str] = []
         refetch: list[RefetchRequest] = []
