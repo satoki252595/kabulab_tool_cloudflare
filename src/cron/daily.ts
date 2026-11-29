@@ -118,6 +118,7 @@ import {
 import type { DailyOhlcv } from "../shared/types.js";
 import { rootCauseMessage } from "../shared/errors.js";
 import { collectUniverseOfficialEvents } from "./universe-official-events.js";
+import { recordStockSyncFailures } from "./stock-sync-failures.js";
 import {
   ensureUniverseOverlay,
   withBasicEvidence,
@@ -1774,6 +1775,27 @@ async function runDailySyncAndRecord(
           `(対象 ${targets.length} 銘柄中 成功 ${succeeded} 件・投影仕上げが 0 行でした)`
         : null,
   });
+
+  // 失敗分類の台帳は運用メタデータ。正本は後段のバッチ JSON で、記録失敗で
+  // 同期結果は変えずログに残す (翌 run の再試行で再び観測される)。
+  // custody 待機の後に D1 write を増やさないため、完了記録の直後に書く。
+  try {
+    const recordedFailures = await recordStockSyncFailures(db, {
+      tradingDate,
+      runId: priceSyncBatchRunId(startedAt),
+      failures: failures.map((f) => ({
+        code: f.code,
+        category: categorizeSyncFailure(f.error),
+        error: f.error,
+      })),
+      nowIso: new Date().toISOString(),
+    });
+    if (recordedFailures > 0) {
+      console.info(JSON.stringify({ stockSyncFailures: recordedFailures }));
+    }
+  } catch (ledgerError) {
+    console.error("[sync-daily] 失敗分類台帳の記録に失敗しました:", ledgerError);
+  }
 
   // 主要金融write・Phase6・期限確認・完了記録の後。custody待機でquote書込窓を消費しない。
   if (sharedEnv.STOCK_SYNC_TARGET() === "scheduled-stocks") {

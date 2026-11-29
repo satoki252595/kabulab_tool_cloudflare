@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "02b6a64a-52b7-489e-8046-c7a61875c371",
+  "id": "9ddcb4d4-2627-413a-9d4d-51cd2c2faec6",
   "prevId": "cef4277d-fdac-4b06-a7d6-e2418063de10",
   "tables": {
     "ir_pdf_source_absence": {
@@ -230,6 +230,66 @@
         }
       },
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "stock_sync_failures": {
+      "name": "stock_sync_failures",
+      "columns": {
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "trading_date": {
+          "name": "trading_date",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "category": {
+          "name": "category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "run_id": {
+          "name": "run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "stock_sync_failures_code_trading_date_pk": {
+          "columns": [
+            "code",
+            "trading_date"
+          ],
+          "name": "stock_sync_failures_code_trading_date_pk"
+        }
+      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -1796,264 +1856,6 @@
         "yuho_documents_stock_id_core_stocks_id_fk": {
           "name": "yuho_documents_stock_id_core_stocks_id_fk",
           "tableFrom": "yuho_documents",
-          "tableTo": "core_stocks",
-          "columnsFrom": [
-            "stock_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "ir_buyback_pdf_archive": {
-      "name": "ir_buyback_pdf_archive",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": true
-        },
-        "disclosure_id": {
-          "name": "disclosure_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "tdnet_id": {
-          "name": "tdnet_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "stock_id": {
-          "name": "stock_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "ticker": {
-          "name": "ticker",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "company_code": {
-          "name": "company_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "company_name": {
-          "name": "company_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "title": {
-          "name": "title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "pubdate": {
-          "name": "pubdate",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "is_correction": {
-          "name": "is_correction",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "document_url": {
-          "name": "document_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "source": {
-          "name": "source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "resolved_url": {
-          "name": "resolved_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "http_status": {
-          "name": "http_status",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "r2_bucket": {
-          "name": "r2_bucket",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "r2_key": {
-          "name": "r2_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sha256": {
-          "name": "sha256",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "size_bytes": {
-          "name": "size_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "extraction_status": {
-          "name": "extraction_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "max_shares": {
-          "name": "max_shares",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "max_amount_yen": {
-          "name": "max_amount_yen",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "period_from": {
-          "name": "period_from",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "period_to": {
-          "name": "period_to",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "notion_page_id": {
-          "name": "notion_page_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "archived_at": {
-          "name": "archived_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(unixepoch())"
-        }
-      },
-      "indexes": {
-        "ir_buyback_pdf_archive_tdnet_id_unique": {
-          "name": "ir_buyback_pdf_archive_tdnet_id_unique",
-          "columns": [
-            "tdnet_id"
-          ],
-          "isUnique": true
-        },
-        "ir_buyback_pdf_pubdate_idx": {
-          "name": "ir_buyback_pdf_pubdate_idx",
-          "columns": [
-            "pubdate"
-          ],
-          "isUnique": false
-        },
-        "ir_buyback_pdf_ticker_pubdate_idx": {
-          "name": "ir_buyback_pdf_ticker_pubdate_idx",
-          "columns": [
-            "ticker",
-            "pubdate"
-          ],
-          "isUnique": false
-        },
-        "ir_buyback_pdf_kind_pubdate_idx": {
-          "name": "ir_buyback_pdf_kind_pubdate_idx",
-          "columns": [
-            "kind",
-            "pubdate"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "ir_buyback_pdf_archive_disclosure_id_ir_disclosures_id_fk": {
-          "name": "ir_buyback_pdf_archive_disclosure_id_ir_disclosures_id_fk",
-          "tableFrom": "ir_buyback_pdf_archive",
-          "tableTo": "ir_disclosures",
-          "columnsFrom": [
-            "disclosure_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "ir_buyback_pdf_archive_stock_id_core_stocks_id_fk": {
-          "name": "ir_buyback_pdf_archive_stock_id_core_stocks_id_fk",
-          "tableFrom": "ir_buyback_pdf_archive",
           "tableTo": "core_stocks",
           "columnsFrom": [
             "stock_id"
