@@ -25,7 +25,9 @@ TDnet 原本は公開から約30〜45日で消える（2026-10-08 実測: 37日�
 - 原本: R2 バケット `R2_BUCKET_RAW`（`jp-stock-raw`）の
   `kabulab-cf/tdnet-buyback-pdf/{yyyy}/{mm}/{ticker}/{tdnetId}-{sha256}.pdf`
 - 一次データ（ルール6）: Notion「一次データ｜ir-catalog」に公開日（JST）単位で
-  manifest JSON + PDF 実体を記録。キー `tdnet-buyback-pdf-YYYY-MM-DD-<manifest sha256>`
+  manifest JSON + PDF 実体を記録。キー `tdnet-buyback-pdf-YYYY-MM-DD-<manifest sha256>`。
+  Notion の Files は100件/ページが上限のため、決算ピーク日など PDF が99件を超える日は
+  `...-p{連番}of{総数}-<sha>` の複数ページに分割される（2026-11-02 は163件で2ページ）
 - 読み取り: jss-api-private `GET /v1/buyback-pdfs`（一覧・メタデータ・上限）と
   `GET /v1/buyback-pdfs/:tdnetId/pdf`（原本）。公開面には無い
 

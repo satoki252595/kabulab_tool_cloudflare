@@ -307,10 +307,43 @@ interface PendingNotionRow {
   periodTo: string | null;
 }
 
+/**
+ * Notion Files プロパティの上限は 100 ファイル/ページ (2026-11-29 実測:
+ * 決算ピーク日の 164 ファイルで validation_error)。manifest 1 件を除き
+ * PDF は 99 件までに分割する。
+ */
+export const NOTION_PDF_FILES_PER_PAGE = 99;
+
+/**
+ * 1 日ぶんの行を Notion ページ単位へ決定的に分割する純関数。
+ * archived 行だけがファイル枠を消費する。unavailable 行はファイルが
+ * 無いので現在のパートに同梱する。並びは入力順 (pubdate, tdnetId) を保つ。
+ */
+export function chunkNotionDayRows(
+  rows: readonly PendingNotionRow[]
+): PendingNotionRow[][] {
+  const parts: PendingNotionRow[][] = [];
+  let current: PendingNotionRow[] = [];
+  let currentFiles = 0;
+  for (const row of rows) {
+    const isFile = row.status === "archived";
+    if (isFile && currentFiles >= NOTION_PDF_FILES_PER_PAGE) {
+      parts.push(current);
+      current = [];
+      currentFiles = 0;
+    }
+    current.push(row);
+    if (isFile) currentFiles += 1;
+  }
+  if (current.length > 0 || parts.length === 0) parts.push(current);
+  return parts;
+}
+
 /** Notion バッチの manifest JSON (決定的な並び・決定的な内容)。 */
 export function buildBuybackManifest(
   date: string,
-  rows: readonly PendingNotionRow[]
+  rows: readonly PendingNotionRow[],
+  part?: { index: number; total: number }
 ): string {
   const items = [...rows]
     .sort(
@@ -343,7 +376,16 @@ export function buildBuybackManifest(
         periodTo: r.periodTo,
       },
     }));
-  return JSON.stringify({ schema: "tdnet-buyback-pdf-manifest-v1", date, items }, null, 2);
+  return JSON.stringify(
+    {
+      schema: "tdnet-buyback-pdf-manifest-v1",
+      date,
+      ...(part === undefined ? {} : { part }),
+      items,
+    },
+    null,
+    2
+  );
 }
 
 /**
@@ -396,77 +438,90 @@ async function flushNotionBatches(
   let days = 0;
   let doneRows = 0;
   for (const [day, rows] of [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
-      throw new Error("自社株買いPDFの Notion 記録が期限内に終わらないため停止 (記録済みは保持)");
-    }
-    const manifest = buildBuybackManifest(day, rows);
-    const files: Array<{ bytes: Uint8Array; filename: string; contentType: string }> = [
-      {
-        bytes: new TextEncoder().encode(manifest),
-        filename: `tdnet-buyback-pdf-${day}-manifest.json`,
-        contentType: "application/json",
-      },
-    ];
-    for (const row of rows) {
-      if (row.status !== "archived") continue;
-      if (row.r2Key === null || row.r2Bucket === null || row.sha256 === null) {
-        throw new Error(`archived 行に R2 所在が無いため停止 tdnetId=${row.tdnetId}`);
+    const parts = chunkNotionDayRows(rows);
+    for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+      const partRows = parts[partIndex]!;
+      const part =
+        parts.length > 1 ? { index: partIndex + 1, total: parts.length } : undefined;
+      if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+        throw new Error("自社株買いPDFの Notion 記録が期限内に終わらないため停止 (記録済みは保持)");
       }
-      const fresh = freshBytes.get(row.tdnetId);
-      let bytes: Uint8Array<ArrayBuffer>;
-      if (fresh !== undefined) {
-        bytes = fresh;
-      } else {
-        const found = await r2GetBytesVersion(row.r2Key, row.r2Bucket, {
-          singleAttempt: true,
-        });
-        if (found === null) {
-          throw new Error(`R2 原本が読めないため Notion 記録を停止 key=${row.r2Key}`);
+      const manifest = buildBuybackManifest(day, partRows, part);
+      const files: Array<{ bytes: Uint8Array; filename: string; contentType: string }> = [
+        {
+          bytes: new TextEncoder().encode(manifest),
+          filename:
+            part === undefined
+              ? `tdnet-buyback-pdf-${day}-manifest.json`
+              : `tdnet-buyback-pdf-${day}-p${part.index}-manifest.json`,
+          contentType: "application/json",
+        },
+      ];
+      for (const row of partRows) {
+        if (row.status !== "archived") continue;
+        if (row.r2Key === null || row.r2Bucket === null || row.sha256 === null) {
+          throw new Error(`archived 行に R2 所在が無いため停止 tdnetId=${row.tdnetId}`);
         }
-        bytes = exactBytes(found.body);
+        const fresh = freshBytes.get(row.tdnetId);
+        let bytes: Uint8Array<ArrayBuffer>;
+        if (fresh !== undefined) {
+          bytes = fresh;
+        } else {
+          const found = await r2GetBytesVersion(row.r2Key, row.r2Bucket, {
+            singleAttempt: true,
+          });
+          if (found === null) {
+            throw new Error(`R2 原本が読めないため Notion 記録を停止 key=${row.r2Key}`);
+          }
+          bytes = exactBytes(found.body);
+        }
+        const sha = await sha256HexBytes(bytes);
+        if (sha !== row.sha256) {
+          throw new Error(`Notion 記録前の原本 sha256 が台帳と一致しない tdnetId=${row.tdnetId}`);
+        }
+        files.push({
+          bytes,
+          filename: `${row.tdnetId}.pdf`,
+          contentType: "application/pdf",
+        });
       }
-      const sha = await sha256HexBytes(bytes);
-      if (sha !== row.sha256) {
-        throw new Error(`Notion 記録前の原本 sha256 が台帳と一致しない tdnetId=${row.tdnetId}`);
-      }
-      files.push({
-        bytes,
-        filename: `${row.tdnetId}.pdf`,
-        contentType: "application/pdf",
+      const manifestSha = await sha256Hex(manifest);
+      const key =
+        part === undefined
+          ? `tdnet-buyback-pdf-${day}-${manifestSha}`
+          : `tdnet-buyback-pdf-${day}-p${part.index}of${part.total}-${manifestSha}`;
+      const archive = await recordPrimaryData({
+        service: "ir-catalog",
+        key,
+        source: "TDnet/JPX 公式 PDF (自社株買い関連開示) 日次アーカイブ",
+        metadata: {
+          date: day,
+          ...(part === undefined ? {} : { partIndex: part.index, partTotal: part.total }),
+          count: partRows.length,
+          archived: partRows.filter((r) => r.status === "archived").length,
+          unavailable: partRows.filter((r) => r.status === "unavailable").length,
+          manifestSha256: manifestSha,
+          r2Bucket: bucket,
+          r2Prefix: BUYBACK_R2_PREFIX,
+        },
+        files,
       });
-    }
-    const manifestSha = await sha256Hex(manifest);
-    const key = `tdnet-buyback-pdf-${day}-${manifestSha}`;
-    const archive = await recordPrimaryData({
-      service: "ir-catalog",
-      key,
-      source: "TDnet/JPX 公式 PDF (自社株買い関連開示) 日次アーカイブ",
-      metadata: {
-        date: day,
-        count: rows.length,
-        archived: rows.filter((r) => r.status === "archived").length,
-        unavailable: rows.filter((r) => r.status === "unavailable").length,
-        manifestSha256: manifestSha,
-        r2Bucket: bucket,
-        r2Prefix: BUYBACK_R2_PREFIX,
-      },
-      files,
-    });
-    if (archive.fileTooLarge) {
-      throw new Error(`自社株買いPDFが Notion 容量上限で未保管のため停止 date=${day}`);
-    }
-    await verifyArchivedAttachments(archive.pageId, files, "自社株買いPDF原本");
-    for (const row of rows) {
-      await db
-        .update(buybackPdfArchive)
-        .set({ notionPageId: archive.pageId })
-        .where(eq(buybackPdfArchive.tdnetId, row.tdnetId));
+      if (archive.fileTooLarge) {
+        throw new Error(`自社株買いPDFが Notion 容量上限で未保管のため停止 date=${day}`);
+      }
+      await verifyArchivedAttachments(archive.pageId, files, "自社株買いPDF原本");
+      for (const row of partRows) {
+        await db
+          .update(buybackPdfArchive)
+          .set({ notionPageId: archive.pageId })
+          .where(eq(buybackPdfArchive.tdnetId, row.tdnetId));
+      }
+      doneRows += partRows.length;
+      console.info(
+        `[tdnet-buyback-archive] Notion記録 date=${day}${part === undefined ? "" : ` part=${part.index}/${part.total}`} rows=${partRows.length} files=${files.length} outcome=${archive.outcome}`
+      );
     }
     days += 1;
-    doneRows += rows.length;
-    console.info(
-      `[tdnet-buyback-archive] Notion記録 date=${day} rows=${rows.length} files=${files.length} outcome=${archive.outcome}`
-    );
   }
   return { days, rows: doneRows };
 }

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  NOTION_PDF_FILES_PER_PAGE,
   buildBuybackManifest,
   buybackR2Key,
+  chunkNotionDayRows,
   defaultBuybackWindow,
   jstDayOf,
   selectBuybackCandidates,
@@ -99,5 +101,70 @@ describe("buildBuybackManifest", () => {
       { ...base, tdnetId: "1", pubdate: new Date("2026-11-27T06:00:00Z"), status: "unavailable", source: null, resolvedUrl: null, httpStatus: 404, r2Bucket: null, r2Key: null, sha256: null, sizeBytes: null, extractionStatus: "not_attempted", maxShares: null, maxAmountYen: null, periodFrom: null, periodTo: null },
       { ...base, tdnetId: "2", pubdate: new Date("2026-11-27T07:00:00Z"), status: "archived" },
     ])).toBe(manifest);
+  });
+
+  it("分割時は part を含み、単一パートの形は変えない", () => {
+    const base = {
+      ticker: "7203", companyCode: "72030", companyName: "トヨタ自動車",
+      title: "自己株式の取得状況に関するお知らせ", kind: "status",
+      isCorrection: 0, source: "catalog", resolvedUrl: null, httpStatus: null,
+      r2Bucket: "jp-stock-raw", r2Key: "k", sha256: "aa", sizeBytes: 1,
+      extractionStatus: "not_found", maxShares: null, maxAmountYen: null,
+      periodFrom: null, periodTo: null,
+    };
+    const rows = [{ ...base, tdnetId: "1", pubdate: new Date("2026-11-02T00:00:00Z"), status: "archived" }];
+    const single = JSON.parse(buildBuybackManifest("2026-11-02", rows)) as Record<string, unknown>;
+    expect(single.part).toBeUndefined();
+    const parted = JSON.parse(
+      buildBuybackManifest("2026-11-02", rows, { index: 2, total: 3 })
+    ) as { part?: { index: number; total: number } };
+    expect(parted.part).toEqual({ index: 2, total: 3 });
+  });
+});
+
+describe("chunkNotionDayRows (Notion 100ファイル上限の分割)", () => {
+  function pendingRow(tdnetId: string, status: string) {
+    return {
+      tdnetId, ticker: "7203", companyCode: "72030", companyName: "トヨタ自動車",
+      title: "自己株式の取得状況に関するお知らせ",
+      pubdate: new Date("2026-11-02T00:00:00Z"), kind: "status",
+      isCorrection: 0, status, source: null, resolvedUrl: null, httpStatus: null,
+      r2Bucket: null, r2Key: null, sha256: null, sizeBytes: null,
+      extractionStatus: "not_attempted", maxShares: null, maxAmountYen: null,
+      periodFrom: null, periodTo: null,
+    };
+  }
+
+  it("上限以下は1パート、上限超は99件ごとに分かれる", () => {
+    const few = Array.from({ length: 5 }, (_, i) => pendingRow(String(i + 1), "archived"));
+    expect(chunkNotionDayRows(few)).toHaveLength(1);
+
+    // 2026-11-02 の実績 (163件) を模す
+    const many = Array.from({ length: 163 }, (_, i) => pendingRow(String(i + 1), "archived"));
+    const parts = chunkNotionDayRows(many);
+    expect(parts.map((p) => p.length)).toEqual([
+      NOTION_PDF_FILES_PER_PAGE,
+      163 - NOTION_PDF_FILES_PER_PAGE,
+    ]);
+    // 欠落・重複・順序崩れなし
+    expect(parts.flat().map((r) => r.tdnetId)).toEqual(many.map((r) => r.tdnetId));
+  });
+
+  it("unavailable 行はファイル枠を消費せず同梱される", () => {
+    const rows = [
+      ...Array.from({ length: NOTION_PDF_FILES_PER_PAGE }, (_, i) =>
+        pendingRow(String(i + 1), "archived")
+      ),
+      pendingRow("u1", "unavailable"),
+      pendingRow("a-next", "archived"),
+    ];
+    const parts = chunkNotionDayRows(rows);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]?.at(-1)?.tdnetId).toBe("u1");
+    expect(parts[1]?.map((r) => r.tdnetId)).toEqual(["a-next"]);
+  });
+
+  it("空入力でも1パート (空) を返し、呼び出し側の形を崩さない", () => {
+    expect(chunkNotionDayRows([])).toEqual([[]]);
   });
 });
