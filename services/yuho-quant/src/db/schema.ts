@@ -294,3 +294,92 @@ export const textSections = sqliteTable(
     ),
   ]
 );
+
+/**
+ * 時点発行済株式数 (point-in-time shares) = EDINET 有報・四半期報告書・
+ * 半期報告書 (各訂正含む) の【発行済株式】表と【自己株式等】表の原文値。
+ * 1 行 = 1 文書 × metric × basis × 株式クラス。
+ *
+ * - 株数は分割調整なしの原文実数 (基準日時点の実株数)。調整は読む側の責務で、
+ *   ここへ調整値を書かない (ルール1)。
+ * - `disclosed_at` は EDINET 一覧の submitDateTime (JST) を真の UTC epoch 秒へ
+ *   変換したもの。point-in-time 参照は「disclosed_at <= 基準日 (JST) の終端」
+ *   で未来の開示を混ぜない。原文文字列は `submit_date_time` に保持する。
+ * - `class_key` は次元メンバーの QName (次元なしは空文字列)。`share_scope` は
+ *   その分類 (ordinary=普通株 / all-classes=次元なし総数 / other-class=その他
+ *   種類株式)。自己株式は【自己株式等】の次元なし合計だけを保存し、holder 行
+ *   (SequentialNumbersAxis) は内訳として保存しない。
+ * - writer は EDINET 株式数ジョブ (scripts/sync/edinet-shares.ts)、reader は
+ *   jss-api 内部面の PIT 読み取り口。EDINET 由来のため license_tag は
+ *   jss_financials の EDINET 行と同じ 'commercial-ok'。
+ */
+export const issuedShares = sqliteTable(
+  "yuho_issued_shares",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    /** 銘柄コード4文字 (core_stocks.code と同値。jss_financials と同じ持ち方) */
+    code: text("code").notNull(),
+    /** EDINET 書類 ID (例 S100ZK83) */
+    docId: text("doc_id").notNull(),
+    /** 120/130=有報(訂正含む) / 140/150=四半期 / 160/170=半期 */
+    docTypeCode: text("doc_type_code").notNull(),
+    /** 様式コード。一覧メタがある経路だけ入る (旧保存メタに無い文書は NULL) */
+    formCode: text("form_code"),
+    /** 基準期間末 (事業年度末 / 四半期末 / 中間期末) 'YYYY-MM-DD' */
+    periodEnd: text("period_end").notNull(),
+    /** period-end=期末現在 / filing-date=提出日現在 (【発行済株式】表の列) */
+    basisKind: text("basis_kind").notNull(),
+    /** 株数の基準日。period-end は period_end と同日、filing-date は原文の FilingDateInstant */
+    basisDate: text("basis_date").notNull(),
+    /** issued=発行済株式総数 / treasury=自己株式等合計 */
+    metric: text("metric").notNull(),
+    /** ordinary | all-classes | other-class */
+    shareScope: text("share_scope").notNull(),
+    /** 次元メンバー QName。次元なしは空文字列 */
+    classKey: text("class_key").notNull(),
+    /** 株数 (原文実数、株単位) */
+    shares: integer("shares", { mode: "number" }).notNull(),
+    /** 開示日時 (submitDateTime JST → UTC epoch 秒) */
+    disclosedAt: integer("disclosed_at").notNull(),
+    /** 開示日時の原文 'YYYY-MM-DD HH:MM' (JST) */
+    submitDateTime: text("submit_date_time").notNull(),
+    /** 抽出元 type1 ZIP の SHA-256 */
+    sourceZipSha256: text("source_zip_sha256").notNull(),
+    /** Notion 一次データ保管の type1 行 ID (保管経路で確定したときのみ) */
+    archivePageId: text("archive_page_id"),
+    licenseTag: text("license_tag").notNull(),
+    fetchedAt: integer("fetched_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("yuho_issued_shares_doc_fact_uq").on(
+      t.docId,
+      t.metric,
+      t.basisKind,
+      t.classKey
+    ),
+    index("yuho_issued_shares_code_disclosed_idx").on(t.code, t.disclosedAt),
+    index("yuho_issued_shares_code_period_idx").on(t.code, t.periodEnd),
+  ]
+);
+
+/**
+ * 株式数抽出の文書単位の処理台帳 (バックフィルの再開・保留の可視化)。
+ * status: ok=1件以上の資格化factを保存 / not-observed=対象要素なし /
+ * held=資格を確定できず保留 (reason が必須)。数値を捏造せず、未処理と
+ * 保留を区別するために処理した文書は必ず1行残す。
+ */
+export const issuedSharesDocs = sqliteTable(
+  "yuho_issued_shares_docs",
+  {
+    docId: text("doc_id").primaryKey(),
+    code: text("code").notNull(),
+    docTypeCode: text("doc_type_code").notNull(),
+    periodEnd: text("period_end").notNull(),
+    status: text("status").notNull(),
+    reason: text("reason"),
+    factCount: integer("fact_count").notNull(),
+    sourceZipSha256: text("source_zip_sha256"),
+    processedAt: integer("processed_at").notNull(),
+  },
+  (t) => [index("yuho_issued_shares_docs_code_period_idx").on(t.code, t.periodEnd)]
+);

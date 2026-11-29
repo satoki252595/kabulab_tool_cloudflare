@@ -1,0 +1,9 @@
+{
+  "source": { "docId": "S100ZK83", "stockCode": "8316", "edinetCode": "E03614", "docTypeCode": "160", "formCode": "043A00", "submitDateTime": "2026-11-27 15:37" },
+  "description": "EDINET API type1 原ZIPを Notion 一次データ保管へ記録した実体そのもの (半期報告書)。本文・数値・XML・ZIP bytes を変更していない。",
+  "zipBytes": 438904,
+  "zipSha256": "0fc5f1be215ed4c31aea002b2a2d1a9b183d464520ba1fc18ad6e39a793f5315",
+  "archivePageId": "427d74ff-84cd-8148-b070-f6f9920ac35a",
+  "instance": "XBRL/PublicDoc/jpcrp040300-ssr-001_E03614-000_2026-09-30_01_2026-11-27.xbrl",
+  "scope": "半期報告書の発行済株式 (中間期末/提出日) と自己株式等合計の抽出回帰用。提出日現在は分割後の実株数。"
+}

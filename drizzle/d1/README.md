@@ -16,6 +16,20 @@ Cloudflare D1 (`kabulab-cf`) 用のスキーマ生成物。生成は
 
 ## 適用先が 2 系統あることに注意
 
+### 0035 — 時点発行済株式数（2026-11-29 本番適用済み）
+
+`0035_normal_baron_strucker.sql` は `yuho_issued_shares`（19列・索引3本）と
+`yuho_issued_shares_docs`（9列・索引1本）の CREATE だけ。既存表は変更しない。
+writer は `scripts/sync/edinet-shares.ts`（EDINET 株式数専用ジョブ）、reader は
+jss-api 内部面 `/v1/shares/:code`。株数は分割調整なしの原文実数を保存する。
+適用は生成 SQL を読んでから D1 REST `/query` で1回だけ実行し（適用時点で
+wrangler OAuth 失効のため REST を使用。SQL 1,425B、SHA
+`8330b91e6a1ba25b4d11c2e47d8691aace5cc83a729e35f063b798884bd2b5c4`）、
+適用前に対象表0件・適用後に新2表+索引4本・0行を確認した。rollback 時も
+蓄積した株式数行を失わないため表は DROP しない。
+容量見積り: 全量でも約30万行（数十MB）。本番 D1 は約0.79GB 使用で、
+Workers Paid の 10GB/DB 枠内に十分収まる。
+
 ### 0033 — Yahooプロキシの共有停止期限（2026-10-19 本番適用済み）
 
 `0033_yahoo_proxy_cooldown.sql`は運用用3列・1主キーの表をCREATEし、

@@ -1,0 +1,66 @@
+# 時点発行済株式数 (yuho_issued_shares) の日次キャッチアップ。
+# EDINET 有報・四半期報告書・半期報告書の発行済株式総数と自己株式等合計を
+# 抽出して D1 へ書く。既存の catchup (受注/海外/本文) とは独立の別ジョブ。
+# 平日 21:30 JST (EDINET の当日提出が出揃った後)。直近3日分の一覧を見て
+# 台帳に無い文書だけ処理するため、遅配・再実行でも取りこぼさない。
+name: edinet_shares
+
+on:
+  schedule:
+    - cron: "30 21 * * 1-5"
+      timezone: "Asia/Tokyo"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "遡る日数"
+        required: false
+        default: "3"
+      limit:
+        description: "1回の処理上限 (通)"
+        required: false
+        default: "60"
+
+concurrency:
+  group: edinet_shares
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+  issues: write  # 失敗時に Issue を立てるため
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+      NOTION_ARCHIVE_PAGE_ID: ${{ secrets.NOTION_ARCHIVE_PAGE_ID }}
+      EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
+      DAYS: ${{ inputs.days || '3' }}
+      LIMIT: ${{ inputs.limit || '60' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: EDINET 時点株式数 catchup
+        run: |
+          set -euo pipefail
+          [[ "$DAYS" =~ ^[0-9]+$ ]] || { echo "::error::days は整数で指定する"; exit 1; }
+          [[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo "::error::limit は整数で指定する"; exit 1; }
+          pnpm ingest:edinet-shares catchup --days="$DAYS" --limit="$LIMIT"
+      - name: 失敗したら Issue を立てる
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          title: "[ジョブ失敗] ${{ github.workflow }}"
+          summary: "${{ github.workflow }} が失敗しました。"

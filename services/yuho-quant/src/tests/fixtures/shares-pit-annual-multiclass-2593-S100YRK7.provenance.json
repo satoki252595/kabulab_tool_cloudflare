@@ -1,0 +1,9 @@
+{
+  "source": { "docId": "S100YRK7", "stockCode": "2593", "edinetCode": "E00414", "docTypeCode": "120", "submitDateTime": "2026-07-21 16:20" },
+  "description": "既保管 EDINET API type1 原ZIP (普通株+第1種優先株の複数種類)。本文・数値・XML・ZIP bytes を変更していない。",
+  "zipBytes": 1590058,
+  "zipSha256": "42ede489745e9cca0d9b0b63ee91a70dfceb0666a58dd69ab53862726c0e912f",
+  "archivePageId": "3fcd74ff-84cd-81ab-9a67-e89c28bd6a86",
+  "instance": "XBRL/PublicDoc/jpcrp030000-asr-001_E00414-000_2026-04-30_01_2026-07-21.xbrl",
+  "scope": "会社拡張メンバーの種類株を ordinary と区別し、総数=種類別合計を照合する回帰用。"
+}
