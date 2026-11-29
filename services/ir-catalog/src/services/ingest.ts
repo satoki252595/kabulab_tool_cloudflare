@@ -39,6 +39,7 @@ import { sha256HexBytes } from "../../../../src/shared/sha256.js";
 import { classify, notionTagOptions, buffettCodeUrl } from "./classify.js";
 import { companyCodeToTicker, type TdnetItemRaw } from "./tdnet/types.js";
 import { classifyPdfSentimentWithText } from "./pdf-sentiment/index.js";
+import { recordIrPdfAbsences } from "./ir-pdf-absence.js";
 
 export interface IngestOptions {
   /** Notion 一次データの冪等キー (例 "tdnet-2024-04" / "tdnet-daily-2026-05-18") */
@@ -878,6 +879,7 @@ async function archiveDisclosuresByStock(
           : Date.now() + opts.notionByStockBudgetMs
         : opts.notionByStockDeadlineMs;
     let failure: unknown;
+    let unavailableKeys: string[] = [];
     try {
       const r = await upsertDisclosuresByStock({
         service: "ir-catalog",
@@ -904,6 +906,7 @@ async function archiveDisclosuresByStock(
         recoverPdfTextPages,
         pendingPdfTextKeys,
       });
+      unavailableKeys = r.unavailableKeys;
       notionByStock = {
         stocksTouched: r.stocksTouched,
         created: r.created,
@@ -929,6 +932,20 @@ async function archiveDisclosuresByStock(
       }
     }
     if (failure !== undefined) throw failure;
+    // 原本不在の観測台帳は運用メタデータ。記録失敗で取込結果は変えず、
+    // 失敗をログに残す (翌日の再試行で再び観測される)。
+    try {
+      const absence = await recordIrPdfAbsences(
+        db, unavailableKeys, [...pageIdMap.keys()], Date.now()
+      );
+      if (absence.recorded > 0) {
+        console.info(JSON.stringify({ irPdfAbsence: absence }));
+      }
+    } catch (absenceError) {
+      console.warn(
+        `[ir-pdf-absence] 台帳記録失敗: ${absenceError instanceof Error ? absenceError.message : String(absenceError)}`
+      );
+    }
   } else if (opts.notionByStock) {
     notionByStock = { ...EMPTY_NOTION_BY_STOCK };
   }

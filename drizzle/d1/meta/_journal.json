@@ -253,6 +253,13 @@
       "when": 1795927139279,
       "tag": "0035_vwap_daily_holds",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1795928134987,
+      "tag": "0036_ir_pdf_source_absence",
+      "breakpoints": true
     }
   ]
 }
