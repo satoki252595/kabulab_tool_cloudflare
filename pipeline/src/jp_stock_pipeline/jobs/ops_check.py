@@ -119,8 +119,13 @@ CAPACITY_SQL = "SELECT bytes FROM jss_dataset_freshness WHERE dataset = ?"
 # TDNET_PDF_RETAIN_DAYS と同じ値（確定 purge の 41 日の手前）。
 # SLO は「公開から 8 日（catchup 窓 7 日 + 起動が翌早朝へずれる分）を超え、
 # 40 日以内なのに notion_page_id が空」。40 日より古い NULL は purge 済みで
-# 戻せない（終端列は今回作らない）。そこまで数えると毎日赤になり、
-# このファイル冒頭が避ける「必ず鳴る判定」になる。
+# 戻せない。そこまで数えると毎日赤になり、このファイル冒頭が避ける
+# 「必ず鳴る判定」になる。
+#
+# 原本の恒久不在（差替・取り下げで両経路 404）は、writer が台帳
+# `ir_pdf_source_absence` に観測を残す。異なる JST 日で3日以上・48時間以上
+# にわたって不在が続いた文書は「終端」として未保管の違反から分け、
+# 毎日 warning で出し続ける（黙らせない）。終端までは従来どおり違反。
 IR_PDF_SLO_MIN_AGE_DAYS = 8
 IR_PDF_RETAIN_DAYS = 40
 _DAY_SECONDS = 86_400
@@ -129,10 +134,32 @@ _IR_PDF_GAP_WHERE = (
     " WHERE (notion_page_id IS NULL OR notion_page_id = '')"
     " AND pubdate >= ? AND pubdate <= ?"
 )
-IR_PDF_GAP_COUNT_SQL = "SELECT COUNT(*) AS n FROM ir_disclosures" + _IR_PDF_GAP_WHERE
+_IR_PDF_TERMINAL_EXISTS = (
+    "EXISTS (SELECT 1 FROM ir_pdf_source_absence a"
+    " WHERE a.tdnet_id = ir_disclosures.tdnet_id"
+    " AND a.resolved_at IS NULL AND a.observed_days >= 3"
+    " AND (julianday(a.last_seen_at) - julianday(a.first_seen_at)) * 86400 >= 172800)"
+)
+IR_PDF_GAP_COUNT_SQL = (
+    "SELECT COUNT(*) AS n FROM ir_disclosures"
+    + _IR_PDF_GAP_WHERE
+    + f" AND NOT {_IR_PDF_TERMINAL_EXISTS}"
+)
 IR_PDF_GAP_SAMPLE_SQL = (
     "SELECT tdnet_id FROM ir_disclosures"
     + _IR_PDF_GAP_WHERE
+    + f" AND NOT {_IR_PDF_TERMINAL_EXISTS}"
+    + " ORDER BY pubdate ASC, tdnet_id ASC LIMIT 30"
+)
+IR_PDF_TERMINAL_COUNT_SQL = (
+    "SELECT COUNT(*) AS n FROM ir_disclosures"
+    + _IR_PDF_GAP_WHERE
+    + f" AND {_IR_PDF_TERMINAL_EXISTS}"
+)
+IR_PDF_TERMINAL_SAMPLE_SQL = (
+    "SELECT tdnet_id FROM ir_disclosures"
+    + _IR_PDF_GAP_WHERE
+    + f" AND {_IR_PDF_TERMINAL_EXISTS}"
     + " ORDER BY pubdate ASC, tdnet_id ASC LIMIT 30"
 )
 
@@ -712,6 +739,30 @@ def _check_capacity(store: D1Store, problems: list[str]) -> None:
     logger.info("D1 容量 %.1fGB/10GB", gb)
 
 
+def _log_ir_pdf_terminal(store: D1Store, bounds: list[int]) -> None:
+    """終端（原本の恒久不在）を違反とは別に毎日 warning で出す。"""
+    try:
+        counted = store.query(IR_PDF_TERMINAL_COUNT_SQL, bounds)
+    except D1Error as exc:
+        logger.warning("%s 原本不在の終端件数を読めない: %s", _IR_PDF_INCIDENT, exc)
+        return
+    raw_n = counted[0].get("n") if counted else None
+    if not isinstance(raw_n, int) or isinstance(raw_n, bool) or raw_n == 0:
+        return
+    try:
+        sample = store.query(IR_PDF_TERMINAL_SAMPLE_SQL, bounds)
+    except D1Error as exc:
+        logger.warning("%s 原本不在の終端 %d 件の tdnetId を読めない: %s", _IR_PDF_INCIDENT, raw_n, exc)
+        return
+    ids = [str(row.get("tdnet_id")) for row in sample]
+    rest = raw_n - len(ids)
+    suffix = f" 他{rest}件" if rest > 0 else ""
+    logger.warning(
+        "%s 原本の恒久不在として終端記録済み %d 件 (tdnetId=%s%s)",
+        _IR_PDF_INCIDENT, raw_n, ",".join(ids), suffix,
+    )
+
+
 def _check_ir_pdf_archive(
     store: D1Store, problems: list[str], *, now_epoch: int | None = None
 ) -> None:
@@ -737,6 +788,7 @@ def _check_ir_pdf_archive(
             IR_PDF_SLO_MIN_AGE_DAYS,
             IR_PDF_RETAIN_DAYS,
         )
+        _log_ir_pdf_terminal(store, bounds)
         return
     try:
         sample = store.query(IR_PDF_GAP_SAMPLE_SQL, bounds)
@@ -761,6 +813,7 @@ def _check_ir_pdf_archive(
         f"{IR_PDF_RETAIN_DAYS}日以内で notion_page_id が NULL の適時開示が"
         f" {raw_n} 件 (tdnetId={','.join(ids)}{suffix})"
     )
+    _log_ir_pdf_terminal(store, bounds)
 
 
 def _unwrap_tdnet_item(item: object) -> dict | None:

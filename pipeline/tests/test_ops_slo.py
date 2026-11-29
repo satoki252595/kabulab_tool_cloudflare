@@ -36,12 +36,17 @@ _LEGACY_DDL: tuple[str, ...] = (
     # 取得時刻の列は宣言しない。設計書にも既存コードにも出てこないので、
     # マニフェストがそれを参照していたらここで `no such column` にして落とす。
     "CREATE TABLE ir_disclosures (tdnet_id TEXT, pubdate INTEGER, notion_page_id TEXT)",
+    "CREATE TABLE ir_pdf_source_absence (tdnet_id TEXT PRIMARY KEY, first_seen_at TEXT,"
+    " last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER, resolved_at TEXT)",
+    "CREATE TABLE vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT,"
+    " source_latest_bar TEXT, first_seen_run TEXT, last_seen_run TEXT,"
+    " first_seen_at TEXT, last_seen_at TEXT, attempts INTEGER, resolved_at TEXT)",
     "CREATE TABLE swing_stock_indicators (stock_id INTEGER PRIMARY KEY, latest_date TEXT, latest_close REAL)",
     "CREATE TABLE p_momentum (stock_id INTEGER PRIMARY KEY, as_of TEXT, source_max_date TEXT, bars INTEGER)",
     "CREATE TABLE swing_market_context (date TEXT PRIMARY KEY)",
     "CREATE TABLE swing_sector_daily (date TEXT, sector TEXT)",
     "CREATE TABLE core_stocks (id INTEGER PRIMARY KEY, code TEXT, updated_at INTEGER,"
-    " is_active INTEGER DEFAULT 1, instrument_type TEXT DEFAULT 'equity')",
+    " is_active INTEGER DEFAULT 1, instrument_type TEXT DEFAULT 'equity', latest_listing_date TEXT)",
     "CREATE TABLE yutai_benefits"
     " (id INTEGER PRIMARY KEY, stock_id INTEGER, record_date TEXT, created_at INTEGER, updated_at INTEGER)",
 )
@@ -1300,6 +1305,49 @@ class TestIrPdfArchiveSlo:
         problems: list[str] = []
         ops_check._check_ir_pdf_archive(store, problems, now_epoch=self.NOW)
         assert problems == []
+
+    def test_終端記録済みの不在は違反に数えず別行で出す(self, caplog) -> None:
+        store = _FakeStore()
+        pub = self.NOW - 20 * self.DAY
+        store.query(
+            "INSERT INTO ir_disclosures (tdnet_id, pubdate, notion_page_id) VALUES ('gone', ?, NULL)",
+            [pub],
+        )
+        # 異なる JST 日で3日・48時間以上の不在観測 = 終端
+        store.query(
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-12T12:00:00Z', '2027-01-12', 3, NULL)"
+        )
+        problems: list[str] = []
+        caplog.set_level(logging.WARNING, logger=ops_check.logger.name)
+        ops_check._check_ir_pdf_archive(store, problems, now_epoch=self.NOW)
+        assert problems == []
+        assert "原本の恒久不在として終端記録済み 1 件" in caplog.text
+        assert "gone" in caplog.text
+
+    def test_終端条件未満と解消済みは違反に数える(self) -> None:
+        pub = self.NOW - 20 * self.DAY
+        for absence in (
+            # 観測2日では終端にしない
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-12T12:00:00Z', '2027-01-12', 2, NULL)",
+            # 期間が48時間未満では終端にしない
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-11T12:00:00Z', '2027-01-11', 3, NULL)",
+            # 解消済みは終端にしない
+            "INSERT INTO ir_pdf_source_absence VALUES ('gone', '2027-01-10T00:00:00Z',"
+            " '2027-01-12T12:00:00Z', '2027-01-12', 3, '2027-01-13T00:00:00Z')",
+        ):
+            store = _FakeStore()
+            store.query(
+                "INSERT INTO ir_disclosures (tdnet_id, pubdate, notion_page_id) VALUES ('gone', ?, NULL)",
+                [pub],
+            )
+            store.query(absence)
+            problems: list[str] = []
+            ops_check._check_ir_pdf_archive(store, problems, now_epoch=self.NOW)
+            assert len(problems) == 1
+            assert "1 件" in problems[0]
 
     def test_充足クエリの失敗は欠測を成功にしない(self) -> None:
         store = _FakeStore()
