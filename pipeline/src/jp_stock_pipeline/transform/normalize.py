@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import date, datetime
 
 import pandas as pd
@@ -484,6 +485,88 @@ def derive_disclosure_type(tidy: pd.DataFrame) -> str | None:
     if text in ("1", "2", "3"):  # jpdei QuarterlyPeriodDEI は四半期番号
         return f"{text}Q"
     return None
+
+
+_DPS_HISTORY_CONTEXT = re.compile(
+    r"^(?:CurrentYearDuration|Prior([1-4])YearDuration)(?:_|$)"
+)
+
+
+def _shift_years(day: date, years: int) -> date:
+    try:
+        return day.replace(year=day.year - years)
+    except ValueError:
+        # 2月29日期末の前年は2月28日とする (暦日の決定的な寄せ)。
+        return day.replace(year=day.year - years, day=28)
+
+
+def extract_dps_history(
+    tidy: pd.DataFrame, *, fiscal_period_end: date
+) -> list[dict]:
+    """有報「主要な経営指標等の推移」から年次1株配当の系列を抽出する (#703)。
+
+    当期 (CurrentYearDuration) と Prior1〜4 の文脈だけを対象にし、期は
+    書類自身の決算期末から年単位で寄せて確定させる (CSV の期間列は空)。
+    既存の会社全体・単位の資格 (`_company_wide` / `_unit_allowed`) を守り、
+    同じ (期・連結区分) に複数の異なる数値があればその期は採らない。
+    連結区分を確定できない行 ("" 等) は混ぜない。推定・補間はしない。
+    """
+    if tidy.empty:
+        return []
+    candidates = ELEMENT_CANDIDATES["dps"]
+    df = tidy[tidy["element"].map(_local_name).isin(candidates)]
+    if df.empty:
+        return []
+    company = df.apply(lambda row: _company_wide(row, "dps"), axis=1)
+    unit = df["unit"].map(lambda u: _unit_allowed(u, "dps"))
+    df = df[company & unit]
+    if df.empty:
+        return []
+    grouped: dict[tuple[int, str], list[pd.Series]] = {}
+    for _, row in df.iterrows():
+        context_ref = str(row["context_ref"])
+        if _is_forecast(context_ref):
+            continue
+        matched = _DPS_HISTORY_CONTEXT.match(context_ref)
+        if matched is None:
+            continue
+        offset = int(matched.group(1)) if matched.group(1) else 0
+        consolidated = row["consolidated"]
+        if consolidated not in ("連結", "単体"):
+            continue
+        grouped.setdefault((offset, consolidated), []).append(row)
+    history: list[dict] = []
+    for (offset, consolidated), rows in sorted(grouped.items()):
+        picked: tuple[float, str, list[str]] | None = None
+        for cand in candidates:
+            selected = [r for r in rows if _local_name(str(r["element"])) == cand]
+            if not selected:
+                continue
+            numbers = {parse_numeric(r["value"]) for r in selected}
+            numbers.discard(None)
+            if len(numbers) == 1:
+                picked = (
+                    float(numbers.pop()),
+                    cand,
+                    sorted({str(r["context_ref"]) for r in selected}),
+                )
+                break
+            if len(numbers) > 1:
+                break
+        if picked is None:
+            continue
+        value, element, context_refs = picked
+        history.append(
+            {
+                "fiscal_period_end": _shift_years(fiscal_period_end, offset),
+                "consolidated": consolidated,
+                "value": value,
+                "element": element,
+                "context_refs": context_refs,
+                "source_context_kind": "current" if offset == 0 else "prior_restated",
+            }
+        )
+    return history
 
 
 def derive_accounting_standard(tidy: pd.DataFrame) -> str | None:
