@@ -9,7 +9,11 @@ from __future__ import annotations
 from datetime import date
 
 from jp_stock_pipeline.cloud_store import per_share_facts
-from jp_stock_pipeline.jobs.edinet_dps_history import _apply_history, _fact_rows
+from jp_stock_pipeline.jobs.edinet_dps_history import (
+    _apply_history,
+    _fact_rows,
+    _prioritize_by_company,
+)
 from test_ops_slo import _FakeStore
 
 TARGET = {
@@ -75,3 +79,18 @@ class TestApplyHistory:
             ("2026-03-31", None),
         ]
         assert all(f["diagnostic_reason"] == "dps_history_backfill" for f in facts)
+
+
+class TestPrioritizeByCompany:
+    def test_各社の最古が先にそろい同順位は提出順を保つ(self) -> None:
+        day = date(2023, 6, 1)
+        # disclosed_at 昇順の入力: A(2023), A(2024), B(2024), B(2025), A(2025)
+        valid = [
+            (day, {"code": "1001", "doc_id": "a1"}),
+            (day, {"code": "1001", "doc_id": "a2"}),
+            (day, {"code": "2002", "doc_id": "b1"}),
+            (day, {"code": "2002", "doc_id": "b2"}),
+            (day, {"code": "1001", "doc_id": "a3"}),
+        ]
+        ordered = [target["doc_id"] for _, target in _prioritize_by_company(valid)]
+        assert ordered == ["a1", "b1", "a2", "b2", "a3"]

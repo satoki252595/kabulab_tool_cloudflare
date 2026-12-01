@@ -12,6 +12,9 @@
 - 処理済みの印は fact の diagnostic_reason='dps_history_backfill'。
   再実行は未処理の書類だけを対象にする (再開可能)。
 - 既定の上限は1回100書類。全件は --limit を明示して段階的に回す。
+- 処理順は会社ごとの最古書類を先に回す。1通で過去4期が伸びるのは最古の
+  書類で、中間の書類はほぼ重複するため、同じ実行回数で届く会社数と
+  系列の深さが最大になる。
 """
 
 from __future__ import annotations
@@ -68,6 +71,22 @@ _INSERT_SQL = (
     " data_date, fetched_at, quality, raw_page_id)"
     " VALUES (?, ?, '本決算', ?, ?, ?, ?, ?, ?, 'EDINET', ?, ?, ?, '正常', ?)"
 )
+
+
+def _prioritize_by_company(valid: list[tuple[date, dict]]) -> list[tuple[date, dict]]:
+    """会社ごとの提出順位で並べ替える (最古が全社分そろってから2番目へ)。
+
+    入力は disclosed_at 昇順前提。同順位内は入力順 (提出の古い順) を保つ。
+    """
+    seen: dict[str, int] = {}
+    ranked: list[tuple[int, tuple[date, dict]]] = []
+    for item in valid:
+        code = str(item[1].get("code"))
+        rank = seen.get(code, 0)
+        seen[code] = rank + 1
+        ranked.append((rank, item))
+    ranked.sort(key=lambda pair: pair[0])
+    return [item for _, item in ranked]
 
 
 def _submit_date(disclosed_at: object) -> date | None:
@@ -208,7 +227,7 @@ def execute(ctx: JobContext) -> None:
             ctx.add_failure(str(target.get("doc_id")), "disclosed_at が無いため提出日を確定できない")
             continue
         valid.append((submit_day, target))
-    selected = valid[:limit]
+    selected = _prioritize_by_company(valid)[:limit]
     logger.info("対象書類 %d / 未処理 %d 件 (上限 %d)", len(selected), len(valid), limit)
     by_day: dict[date, list[dict]] = defaultdict(list)
     for submit_day, target in selected:
