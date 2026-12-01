@@ -20,6 +20,7 @@ from jp_stock_pipeline.transform import normalize as normalize_mod
 from jp_stock_pipeline.transform.normalize import (
     derive_disclosure_type,
     derive_fiscal_period_end,
+    extract_dps_history,
     parse_numeric,
     tidy_to_financial_record,
 )
@@ -507,3 +508,46 @@ class TestInterimDisclosureType:
         ])
         record = tidy_to_financial_record(tidy, "7203", prov(), disclosure_type="本決算")
         assert record.disclosure_type == "本決算"
+
+
+class TestExtractDpsHistory:
+    ELEMENT = "jpcrp_cor:DividendPaidPerShareSummaryOfBusinessResults"
+
+    def _row(self, context: str, value: str, consolidated: str = "単体") -> dict:
+        return {
+            "element": self.ELEMENT,
+            "context_ref": context,
+            "consolidated": consolidated,
+            "value": value,
+        }
+
+    def test_当期と過去4期を期末から寄せて抽出する(self):
+        tidy = tidy_frame([
+            self._row("CurrentYearDuration_NonConsolidatedMember", "24"),
+            self._row("Prior1YearDuration_NonConsolidatedMember", "22"),
+            self._row("Prior2YearDuration_NonConsolidatedMember", "20"),
+            self._row("Prior3YearDuration_NonConsolidatedMember", "20"),
+            self._row("Prior4YearDuration_NonConsolidatedMember", "18"),
+        ])
+        history = extract_dps_history(tidy, fiscal_period_end=date(2026, 3, 31))
+        assert [(h["fiscal_period_end"].isoformat(), h["value"], h["source_context_kind"]) for h in history] == [
+            ("2026-03-31", 24.0, "current"),
+            ("2025-03-31", 22.0, "prior_restated"),
+            ("2024-03-31", 20.0, "prior_restated"),
+            ("2023-03-31", 20.0, "prior_restated"),
+            ("2022-03-31", 18.0, "prior_restated"),
+        ]
+
+    def test_多値と区分不明と予想は採らない(self):
+        tidy = tidy_frame([
+            self._row("CurrentYearDuration_NonConsolidatedMember", "24"),
+            self._row("CurrentYearDuration_NonConsolidatedMember", "25"),
+            self._row("Prior1YearDuration", "22", consolidated=""),
+            self._row("Prior2YearDuration_ForecastMember", "99"),
+        ])
+        assert extract_dps_history(tidy, fiscal_period_end=date(2026, 3, 31)) == []
+
+    def test_2月29日期末は前年を2月28日に寄せる(self):
+        tidy = tidy_frame([self._row("Prior1YearDuration_NonConsolidatedMember", "10")])
+        history = extract_dps_history(tidy, fiscal_period_end=date(2024, 2, 29))
+        assert history[0]["fiscal_period_end"] == date(2023, 2, 28)
