@@ -1261,6 +1261,57 @@ class TestD1Capacity:
         assert problems == []
 
 
+class TestForecastGap:
+    NOW = datetime(2026, 12, 1, 23, 35, tzinfo=JST)
+    EPOCH = int(NOW.timestamp())
+
+    def _store(self):
+        store = _FakeStore()
+        # 7203 は予想履歴あり (古い doc の予想行がある)
+        store.query(
+            "INSERT INTO jss_financial_forecasts (code, doc_id, forecast_scope, consolidated,"
+            " source_period_end, source_disclosure_type, source, license_tag, fetched_at)"
+            " VALUES ('7203','doc-old','通期','連結','2026-03-31','本決算','TDnet','factual-cite',1)"
+        )
+        store.query(
+            "INSERT INTO jss_financial_forecasts (code, doc_id, forecast_scope, consolidated,"
+            " source_period_end, source_disclosure_type, source, license_tag, fetched_at)"
+            " VALUES ('7204','doc-old4','通期','連結','2026-03-31','本決算','TDnet','factual-cite',1)"
+        )
+        return store
+
+    def _financial(self, store, code: str, doc_id: str, days_ago: int,
+                   period: str = "2026-09-30") -> None:
+        store.query(
+            "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated,"
+            " disclosed_at, doc_id, source, license_tag, fetched_at, quality)"
+            " VALUES (?, ?, '2Q', '連結', ?, ?, 'TDnet', 'factual-cite', 1, '正常')",
+            [code, period, self.EPOCH - days_ago * 86_400, doc_id],
+        )
+
+    def test_履歴のある会社の連続欠けだけを違反にする(self) -> None:
+        store = self._store()
+        # 7203: 直近2書類とも予想行なし = 違反。7204: 1書類だけ = ログのみ。
+        self._financial(store, "7203", "doc-a", 20, period="2026-06-30")
+        self._financial(store, "7203", "doc-b", 5)
+        self._financial(store, "7204", "doc-c", 5)
+        # 7205 は予想履歴なし → 対象外
+        self._financial(store, "7205", "doc-d", 5, period="2026-06-30")
+        self._financial(store, "7205", "doc-e", 3)
+        problems: list[str] = []
+        ops_check._check_forecast_gap(store, problems, now=self.NOW)
+        assert len(problems) == 1
+        assert "7203" in problems[0]
+        assert "7204" not in problems[0]
+
+    def test_欠けが無ければ鳴らさない(self) -> None:
+        store = self._store()
+        self._financial(store, "7203", "doc-old", 5)
+        problems: list[str] = []
+        ops_check._check_forecast_gap(store, problems, now=self.NOW)
+        assert problems == []
+
+
 class TestIrPdfArchiveSlo:
     """公開から 8〜40 日で notion_page_id が空の適時開示は SLO 違反。"""
 

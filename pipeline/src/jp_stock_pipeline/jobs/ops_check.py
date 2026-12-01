@@ -229,6 +229,20 @@ STOCK_COVERAGE_ROWS_SQL = (
 )
 NEW_LISTING_GRACE_SESSIONS = 5
 
+# 会社予想の取りこぼし検知 (#704)。予想履歴がある会社で、直近の TDnet
+# 財務開示に対応する予想行が無い書類を見る。1件だけなら予想未開示
+# (未定) の可能性があるため件数のログに留め、2書類連続で欠けたら
+# 取込経路の異常として違反にする。
+_FORECAST_GAP_SQL = (
+    "SELECT f.code, f.doc_id, f.disclosed_at FROM jss_financials f"
+    " WHERE f.source = 'TDnet' AND f.doc_id IS NOT NULL AND f.doc_id <> ''"
+    " AND f.disclosed_at >= ?"
+    " AND EXISTS (SELECT 1 FROM jss_financial_forecasts g WHERE g.code = f.code)"
+    " AND NOT EXISTS (SELECT 1 FROM jss_financial_forecasts g2 WHERE g2.doc_id = f.doc_id)"
+    " ORDER BY f.code, f.disclosed_at DESC"
+)
+FORECAST_GAP_WINDOW_DAYS = 45
+
 
 # INC-20261107-kabulab_tool_cloudflare-vwap-daily-coverage (#674)
 # VWAP 保存日足 (R2 vwap-data の daily/{code}.json) は D1 に断面が無く、
@@ -1024,6 +1038,39 @@ def load_existing_tdnet_ids(store: D1Store, since_epoch: int) -> set[str]:
     return ids
 
 
+def _check_forecast_gap(store: D1Store, problems: list[str], *, now: datetime | None = None) -> None:
+    """予想履歴のある会社で、直近の財務開示に対応する予想行が無い状態を見る。"""
+    current = now or datetime.now(UTC)
+    since_epoch = int(current.timestamp()) - FORECAST_GAP_WINDOW_DAYS * _DAY_SECONDS
+    try:
+        rows = store.query(_FORECAST_GAP_SQL, [since_epoch])
+    except D1Error as exc:
+        problems.append(f"会社予想の欠けを判定できない: {exc}")
+        return
+    by_code: dict[str, list[str]] = {}
+    for row in rows:
+        code = row.get("code")
+        doc_id = row.get("doc_id")
+        if not isinstance(code, str) or not isinstance(doc_id, str):
+            problems.append("会社予想の欠け: code/doc_id が不正な行があるため確定できない")
+            return
+        by_code.setdefault(code, []).append(doc_id)
+    repeated = sorted(code for code, docs in by_code.items() if len(docs) >= 2)
+    single = len(by_code) - len(repeated)
+    logger.info(
+        "会社予想の欠け: 直近%d日で予想行が無い財務開示は %d 社 (連続欠け %d 社・単発 %d 社)",
+        FORECAST_GAP_WINDOW_DAYS, len(by_code), len(repeated), single,
+    )
+    if repeated:
+        sample = repeated[:10]
+        rest = len(repeated) - len(sample)
+        suffix = f" 他{rest}件" if rest > 0 else ""
+        problems.append(
+            f"会社予想: 予想履歴がある会社で直近の財務開示に対応する予想行が"
+            f"2書類連続で無い {len(repeated)} 社 (例={','.join(sample)}{suffix})"
+        )
+
+
 def _check_ir_universe_gap(
     store: D1Store,
     problems: list[str],
@@ -1109,6 +1156,7 @@ def execute(ctx: JobContext) -> None:
     _check_idle_runs(store, problems)
     _check_capacity(store, problems)
     _check_stock_coverage(store, problems)
+    _check_forecast_gap(store, problems)
     _check_vwap_daily_coverage(store, _vwap_daily_r2(settings), problems, refetch=refetch)
     _check_macro_context_gaps(store, problems)
     _check_sector_daily_gaps(store, problems)
