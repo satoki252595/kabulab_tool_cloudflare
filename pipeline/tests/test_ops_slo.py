@@ -38,6 +38,9 @@ _LEGACY_DDL: tuple[str, ...] = (
     "CREATE TABLE ir_disclosures (tdnet_id TEXT, pubdate INTEGER, notion_page_id TEXT)",
     "CREATE TABLE ir_pdf_source_absence (tdnet_id TEXT PRIMARY KEY, first_seen_at TEXT,"
     " last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER, resolved_at TEXT)",
+    "CREATE TABLE edinet_dps_source_absence (doc_id TEXT PRIMARY KEY, code TEXT,"
+    " first_seen_at TEXT, last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER,"
+    " resolved_at TEXT)",
     "CREATE TABLE vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT,"
     " source_latest_bar TEXT, first_seen_run TEXT, last_seen_run TEXT,"
     " first_seen_at TEXT, last_seen_at TEXT, attempts INTEGER, resolved_at TEXT)",
