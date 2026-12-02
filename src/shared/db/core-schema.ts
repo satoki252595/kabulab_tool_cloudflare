@@ -52,6 +52,24 @@ export const irPdfSourceAbsence = sqliteTable("ir_pdf_source_absence", {
 });
 
 /**
+ * EDINET 有報の原本不在の観測台帳 (配当履歴バックフィル用)。writer
+ * (edinet_dps_history) が書類本文の取得で 404 を観測した書類を記録する。
+ * 異なる JST 日で3日以上・48時間以上にわたり不在が続いた書類は「原本の
+ * 恒久不在」として対象から分け、ログに件数と doc_id を出し続ける
+ * (黙らせない)。取得できたら resolved_at を立てる。判定基準は
+ * ir_pdf_source_absence と同じ。
+ */
+export const edinetDpsSourceAbsence = sqliteTable("edinet_dps_source_absence", {
+  docId: text("doc_id").primaryKey(),
+  code: text("code").notNull(),
+  firstSeenAt: text("first_seen_at").notNull(),
+  lastSeenAt: text("last_seen_at").notNull(),
+  lastSeenDate: text("last_seen_date").notNull(),
+  observedDays: integer("observed_days").notNull(),
+  resolvedAt: text("resolved_at"),
+});
+
+/**
  * VWAP 日足の HOLD 継続台帳。writer (ingest-daily) が銘柄ごとの HOLD を
  * upsert し、書込成功で resolved_at を立てる。ops_check は読み取りのみで、
  * 前進していない HOLD を自動再取得の計画から外すために使う。原本ではなく

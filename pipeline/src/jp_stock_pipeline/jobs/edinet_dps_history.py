@@ -15,6 +15,10 @@
 - 処理順は会社ごとの最古書類を先に回す。1通で過去4期が伸びるのは最古の
   書類で、中間の書類はほぼ重複するため、同じ実行回数で届く会社数と
   系列の深さが最大になる。
+- 本文取得で EDINET が 404 を返した書類は台帳 `edinet_dps_source_absence`
+  に観測を残す。異なる JST 日で3日以上・48時間以上にわたり不在なら
+  「原本の恒久不在」として対象から分け、件数と doc_id をログに出し続ける
+  (ir_pdf_source_absence と同じ基準)。単一観測では終端にしない。
 """
 
 from __future__ import annotations
@@ -40,6 +44,13 @@ JOB_NAME = "edinet_dps_history"
 MARKER_REASON = "dps_history_backfill"
 DEFAULT_LIMIT = 100
 
+_ABSENCE_TERMINAL_EXISTS = (
+    "EXISTS (SELECT 1 FROM edinet_dps_source_absence a"
+    " WHERE a.doc_id = jss_financials.doc_id"
+    " AND a.resolved_at IS NULL AND a.observed_days >= 3"
+    " AND (julianday(a.last_seen_at) - julianday(a.first_seen_at)) * 86400 >= 172800)"
+)
+
 _TARGETS_SQL = (
     "SELECT doc_id, code, fiscal_period_end, consolidated, disclosed_at,"
     " license_tag, stock_id, data_date, raw_page_id"
@@ -49,7 +60,32 @@ _TARGETS_SQL = (
     " AND NOT EXISTS (SELECT 1 FROM jss_per_share_facts f"
     "   WHERE f.doc_id = jss_financials.doc_id AND f.metric = 'dps_actual'"
     f"   AND f.diagnostic_reason = '{MARKER_REASON}')"
+    f" AND NOT {_ABSENCE_TERMINAL_EXISTS}"
     " GROUP BY doc_id ORDER BY disclosed_at ASC"
+)
+
+_TERMINAL_ABSENT_SQL = (
+    "SELECT doc_id FROM edinet_dps_source_absence"
+    " WHERE resolved_at IS NULL AND observed_days >= 3"
+    " AND (julianday(last_seen_at) - julianday(first_seen_at)) * 86400 >= 172800"
+    " ORDER BY doc_id"
+)
+
+_RECORD_ABSENCE_SQL = (
+    "INSERT INTO edinet_dps_source_absence"
+    " (doc_id, code, first_seen_at, last_seen_at, last_seen_date, observed_days, resolved_at)"
+    " VALUES (?, ?, ?, ?, ?, 1, NULL)"
+    " ON CONFLICT(doc_id) DO UPDATE SET"
+    " observed_days = observed_days"
+    " + CASE WHEN last_seen_date <> excluded.last_seen_date THEN 1 ELSE 0 END,"
+    " last_seen_at = excluded.last_seen_at,"
+    " last_seen_date = excluded.last_seen_date,"
+    " resolved_at = NULL"
+)
+
+_RESOLVE_ABSENCE_SQL = (
+    "UPDATE edinet_dps_source_absence SET resolved_at = ?"
+    " WHERE doc_id = ? AND resolved_at IS NULL"
 )
 
 _EXISTING_SQL = (
@@ -71,6 +107,38 @@ _INSERT_SQL = (
     " data_date, fetched_at, quality, raw_page_id)"
     " VALUES (?, ?, '本決算', ?, ?, ?, ?, ?, ?, 'EDINET', ?, ?, ?, '正常', ?)"
 )
+
+
+def _is_source_not_found(exc: Exception) -> bool:
+    """EDINET 書類本文取得が 404 Not Found を返した失敗か。
+
+    collectors.edinet.fetch_document はエラー JSON を本文ごと FetchError に
+    含める。404 以外 (通信失敗・形式不正) は不在とみなさない。
+    """
+    text = str(exc)
+    return "書類取得エラーレスポンス" in text and (
+        '"status": "404"' in text or '"status":"404"' in text
+    )
+
+
+def _record_absence(store: D1Store, target: dict, *, now: datetime) -> None:
+    """本文404の観測を台帳へ残す。記録失敗はログのみで本処理を変えない。"""
+    try:
+        store.query(_RECORD_ABSENCE_SQL, [
+            target["doc_id"], target["code"],
+            now.astimezone(UTC).isoformat(), now.astimezone(UTC).isoformat(),
+            now.date().isoformat(),
+        ])
+    except Exception:  # noqa: BLE001 - 台帳は運用メタデータ
+        logger.exception("原本不在の台帳記録に失敗: doc_id=%s", target["doc_id"])
+
+
+def _resolve_absence(store: D1Store, doc_id: str, *, now: datetime) -> None:
+    """取得できた書類の不在観測を解消済みにする。失敗はログのみ。"""
+    try:
+        store.query(_RESOLVE_ABSENCE_SQL, [now.astimezone(UTC).isoformat(), doc_id])
+    except Exception:  # noqa: BLE001 - 台帳は運用メタデータ
+        logger.exception("原本不在の解消記録に失敗: doc_id=%s", doc_id)
 
 
 def _prioritize_by_company(valid: list[tuple[date, dict]]) -> list[tuple[date, dict]]:
@@ -218,6 +286,13 @@ def execute(ctx: JobContext) -> None:
         logger.info("dry-run: 取得・書込は行わない")
         return
     store = D1Store(ctx.settings.cloud_store, writer=JOB_NAME)
+    terminal_absent = store.query(_TERMINAL_ABSENT_SQL)
+    if terminal_absent:
+        logger.warning(
+            "原本の恒久不在として対象から分離: %d 件 (%s)",
+            len(terminal_absent),
+            ", ".join(str(row["doc_id"]) for row in terminal_absent[:10]),
+        )
     targets = store.query(_TARGETS_SQL)
     limit = ctx.args.limit if ctx.args.limit is not None else DEFAULT_LIMIT
     valid: list[tuple[date, dict]] = []
@@ -251,7 +326,10 @@ def execute(ctx: JobContext) -> None:
                 continue
             try:
                 _process_target(ctx, store, target, doc, sha_map=sha_map, submit_day=submit_day)
+                _resolve_absence(store, target["doc_id"], now=now_jst())
             except (FetchError, D1Error, ValueError) as exc:
+                if isinstance(exc, FetchError) and _is_source_not_found(exc):
+                    _record_absence(store, target, now=now_jst())
                 ctx.add_failure(target["doc_id"], str(exc))
 
 

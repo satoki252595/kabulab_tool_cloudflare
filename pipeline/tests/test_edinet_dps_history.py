@@ -9,10 +9,15 @@ from __future__ import annotations
 from datetime import date
 
 from jp_stock_pipeline.cloud_store import per_share_facts
+from jp_stock_pipeline.http import FetchError
 from jp_stock_pipeline.jobs.edinet_dps_history import (
+    _TARGETS_SQL,
     _apply_history,
     _fact_rows,
+    _is_source_not_found,
     _prioritize_by_company,
+    _record_absence,
+    _resolve_absence,
 )
 from test_ops_slo import _FakeStore
 
@@ -94,3 +99,63 @@ class TestPrioritizeByCompany:
         ]
         ordered = [target["doc_id"] for _, target in _prioritize_by_company(valid)]
         assert ordered == ["a1", "b1", "a2", "b2", "a3"]
+
+
+class TestSourceAbsence:
+    """本文404の観測台帳 (#708)。終端条件は ir_pdf_source_absence と同じ。"""
+
+    NOT_FOUND = FetchError(
+        "EDINET 書類取得エラーレスポンス: docID=S100TEST type=1 "
+        "body=b'{\\r\\n  \"metadata\": {\\r\\n    \"status\": \"404\","
+        "\\r\\n    \"message\": \"Not Found\"\\r\\n  }\\r\\n}'"
+    )
+
+    def test_404だけを原本不在と判定する(self) -> None:
+        assert _is_source_not_found(self.NOT_FOUND)
+        assert not _is_source_not_found(FetchError("EDINET 書類一覧 HTTP 状態不正"))
+        assert not _is_source_not_found(FetchError("tidy 変換失敗のため抽出できない"))
+
+    def _financial(self, store) -> None:
+        store.query(
+            "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type,"
+            " stock_id, consolidated, disclosed_at, doc_id, source, license_tag,"
+            " fetched_at, quality)"
+            " VALUES ('7203','2026-03-31','本決算',42,'単体',1796000000,'S100TEST',"
+            " 'EDINET','commercial-ok',1,'正常')"
+        )
+
+    def test_3日かつ48時間を満たすまで対象に残り終端で外れる(self) -> None:
+        from datetime import datetime, timedelta
+
+        store = _FakeStore()
+        self._financial(store)
+        target = {"doc_id": "S100TEST", "code": "7203"}
+        from jp_stock_pipeline.models import JST
+
+        day1 = datetime(2026, 12, 2, 12, 0, tzinfo=JST)
+        _record_absence(store, target, now=day1)
+        _record_absence(store, target, now=day1 + timedelta(hours=2))
+        rows = store.query("SELECT observed_days FROM edinet_dps_source_absence")
+        assert rows[0]["observed_days"] == 1  # 同日は1日として数える
+        assert [r["doc_id"] for r in store.query(_TARGETS_SQL)] == ["S100TEST"]
+
+        _record_absence(store, target, now=day1 + timedelta(days=1))
+        _record_absence(store, target, now=day1 + timedelta(days=2, hours=1))
+        rows = store.query("SELECT observed_days FROM edinet_dps_source_absence")
+        assert rows[0]["observed_days"] == 3
+        assert store.query(_TARGETS_SQL) == []  # 終端: 対象から外れる
+
+    def test_取得できたら解消され対象に戻る(self) -> None:
+        from datetime import datetime, timedelta
+
+        from jp_stock_pipeline.models import JST
+
+        store = _FakeStore()
+        self._financial(store)
+        target = {"doc_id": "S100TEST", "code": "7203"}
+        day1 = datetime(2026, 12, 2, 12, 0, tzinfo=JST)
+        for offset in (0, 1, 2):
+            _record_absence(store, target, now=day1 + timedelta(days=offset, hours=offset))
+        assert store.query(_TARGETS_SQL) == []
+        _resolve_absence(store, "S100TEST", now=day1 + timedelta(days=3))
+        assert [r["doc_id"] for r in store.query(_TARGETS_SQL)] == ["S100TEST"]
