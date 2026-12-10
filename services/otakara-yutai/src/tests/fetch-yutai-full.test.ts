@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { ScheduledSourceDeadlineError } from "../../../../src/shared/scheduled-admission.js";
+// classifyYutaiFetchFailure のラップ済み例外テストでも使う。
 import { createD1HttpDb } from "../../../../src/shared/db/d1-http-client.js";
 import { notionRequest } from "../../../../src/shared/notion-archive/client.js";
 import { inputFingerprint } from "../../../../src/shared/notion-archive/archive.js";
@@ -523,6 +524,21 @@ describe("classifyYutaiFetchFailure は秘密情報を出さず失敗種別だ�
     });
     expect(JSON.stringify(diagnostic)).not.toContain("secret");
     expect(JSON.stringify(diagnostic)).not.toContain("minkabu.jp");
+  });
+
+  it("一覧取得でラップされたHTTP statusも抽出する", () => {
+    const message = "検索ページの取得に失敗したため中断します (page=1。部分リストを完成扱い・キャッシュしません): HTTP 403: https://minkabu.jp/yutai/search?token=secret";
+    const diagnostic = classifyYutaiFetchFailure(new Error(message, { cause: new Error("HTTP 403: https://minkabu.jp/yutai/search?token=secret") }));
+    expect(diagnostic).toEqual({
+      name: "Error", kind: "http_status", httpStatus: 403, msgSha: sha(message),
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("secret");
+  });
+
+  it("取得期限と中断をHTTP・既知コードと分ける", () => {
+    expect(classifyYutaiFetchFailure(new ScheduledSourceDeadlineError("期限"))).toMatchObject({ kind: "deadline" });
+    expect(classifyYutaiFetchFailure(new DOMException("This operation was aborted", "AbortError"))).toMatchObject({ name: "AbortError", kind: "network" });
+    expect(classifyYutaiFetchFailure(new Error("検索ページの取得に失敗したため中断します: fetch failed"))).toMatchObject({ kind: "network" });
   });
 
   it("既知の固定コードは code として残す", () => {
