@@ -1675,6 +1675,74 @@ export async function resumePendingShareholdingsPrices(args: {
   return result;
 }
 
+export interface PriceReadbackRow {
+  originalVerified: boolean;
+  priceVerified: boolean;
+  price: number | null;
+  value: number | null;
+}
+
+/**
+ * 価格未確定の読戻し判定 (純関数)。全行が原本照合済で、各行が
+ * 「価格照合済かつ株価・保有時価が有限数」か「未照合かつ両方null」の
+ * どちらかでなければ破損として止める。件数が原表の行数と一致しない
+ * 場合も止める。
+ */
+export function classifyPriceReadback(
+  rows: readonly PriceReadbackRow[],
+  expectedCount: number
+): { priced: number; unpriced: number } {
+  assert.equal(rows.length, expectedCount, "価格読戻しの行数が原表の明細数と一致しません");
+  let priced = 0;
+  for (const row of rows) {
+    assert.equal(row.originalVerified, true, "価格読戻しに原本未照合の行があります");
+    if (row.priceVerified) {
+      assert.ok(typeof row.price === "number" && Number.isFinite(row.price), "価格照合済の行に株価がありません");
+      assert.ok(typeof row.value === "number" && Number.isFinite(row.value), "価格照合済の行に保有時価がありません");
+      priced++;
+    } else {
+      assert.equal(row.price, null, "価格未照合の行に株価だけ書かれています");
+      assert.equal(row.value, null, "価格未照合の行に保有時価だけ書かれています");
+    }
+  }
+  return { priced, unpriced: rows.length - priced };
+}
+
+/**
+ * 保有価格が「実行中（結果未確定）」のsourceを、明細行の読戻し照合が
+ * 済んだ場合だけ「再開待ち」へ戻す明示CLI専用の遷移。価格の再計算や
+ * 明細行への書込はしない。再開後の価格passは照合済行を保持して残りだけ
+ * 進める (publishVerifiedShareholdings の価格phaseの契約)。
+ */
+export async function reopenUnknownPriceSource(args: {
+  archivePageId: string;
+}): Promise<{ archivePageId: string; docId: string; priced: number; unpriced: number }> {
+  notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
+  const dbId = await recoveryDatabase();
+  const before = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  assert.equal(before.properties["保有明細状態"]?.select?.name, "明細原本照合済",
+    "明細原本が未確定のsourceは価格だけ再開できません");
+  assert.equal(before.properties["保有価格状態"]?.select?.name, "実行中（結果未確定）",
+    "保有価格が結果未確定でないsourceは再開対象ではありません");
+  const info = JSON.parse(richValue(before.properties["保有価格再開情報"])) as RecoveryInfo;
+  assert.equal(info.priceQueueVersion, 1, "価格queue versionが未対応です");
+  assert.equal(info.previousPricePass, undefined, "前回価格passがあるsourceはこの遷移の対象外です");
+  assert.ok(Number.isSafeInteger(info.nextHoldingOffset) && info.nextHoldingOffset! >= 0);
+  qualifyRecoveryPage(before, args.archivePageId, dbId, info.source);
+  const rows = await readHoldingPeriodRows(notionEnv.NOTION_STOCK_HOLDINGS_DB_ID(), info.source);
+  const target = rows.filter((page) => richValue(page.properties["出典文書ID"]) === info.source.docId);
+  const { priced, unpriced } = classifyPriceReadback(target.map((page) => ({
+    originalVerified: page.properties["原本照合済"]?.checkbox === true,
+    priceVerified: page.properties["価格照合済"]?.checkbox === true,
+    price: typeof page.properties["株価"]?.number === "number" ? page.properties["株価"].number : null,
+    value: typeof page.properties["保有時価"]?.number === "number" ? page.properties["保有時価"].number : null,
+  })), info.parsed);
+  await recordRecoveryInfo(args.archivePageId, info, "再開待ち",
+    `価格列の読戻し照合済み (照合済${priced}件・未価格${unpriced}件)。未確定を解消して再開待ちへ戻す`,
+    true, info.nextHoldingOffset);
+  return { archivePageId: args.archivePageId, docId: info.source.docId, priced, unpriced };
+}
+
 export interface UnknownHoldingsSource {
   archivePageId: string; source: ShareholdingsSource; sourcePageSha256: string;
   reasonCode: "unknown_source_isolated"; reason: string;
