@@ -1549,8 +1549,14 @@ async function runDailySyncAndRecord(
   );
   // 429/503は新GETを止める。保管・物理照合済みの正常原本は既存flushで保存し、
   // 元の取得停止を再throwする。全量完了の集計・掃除・後続jobへは進まない。
+  // 唯一の例外は当日90%以上更新済みの場合のセクター集計だけ (guard内蔵)。
   if (sourceStop !== null) {
     console.info(`[sync-daily] 取得停止前の保管済み当日更新: ${succeeded} / 未着手: ${queue.length}`);
+    try {
+      await runPhase5SectorAggregate(db, assertStockDeadline, targetDate);
+    } catch (sectorError) {
+      console.warn(`[sync-daily] source停止時のセクター集計に失敗: ${String(sectorError)}`);
+    }
     throw sourceStop;
   }
 
@@ -1725,18 +1731,7 @@ async function runDailySyncAndRecord(
   // -----------------------------------------------------------------
   // Phase 5: セクター集計 (当日更新済 indicators から・90% カバレッジ guard)
   // -----------------------------------------------------------------
-  console.info("[sync-daily] Phase 5: セクター集計");
-  // 行キーは実データの取引日 (MAX(latest_date))。実行日キーだと再実行・
-  // 休場日に重複 snapshot が増える (F-06)。曜日の推測もカレンダーも使わない。
-  const sectorTradingDate = await loadIndicatorsMaxLatestDate(db);
-  if (sectorTradingDate === null) {
-    console.warn(
-      "[sync-daily]   セクター集計スキップ: indicators が空です。" +
-        "sector_daily は前回値を保持します。"
-    );
-  } else {
-    await aggregateSectorDaily(db, sectorTradingDate, createD1HttpBatchSender(), assertStockDeadline);
-  }
+  await runPhase5SectorAggregate(db, assertStockDeadline);
 
   // -----------------------------------------------------------------
   // Phase 6: L2 投影 (p_momentum) の仕上げ
@@ -1965,6 +1960,34 @@ export async function loadIndicatorsMaxLatestDate(db: Db): Promise<string | null
     .select({ maxDate: sql<string | null>`MAX(${swingSchema.stockIndicators.latestDate})` })
     .from(swingSchema.stockIndicators);
   return rows[0]?.maxDate ?? null;
+}
+
+/**
+ * Phase 5 の入口。通常完了時と source 停止時の両方から使う。
+ * `requiredTradingDate` がある場合は、その取引日に一致したときだけ書く
+ * (当日更新ゼロで MAX が前営業日を指すときに前回 snapshot を書き直さない)。
+ */
+async function runPhase5SectorAggregate(
+  db: Db,
+  assertStockDeadline: () => void,
+  requiredTradingDate?: string
+): Promise<void> {
+  console.info("[sync-daily] Phase 5: セクター集計");
+  const sectorTradingDate = await loadIndicatorsMaxLatestDate(db);
+  if (sectorTradingDate === null) {
+    console.warn(
+      "[sync-daily]   セクター集計スキップ: indicators が空です。" +
+        "sector_daily は前回値を保持します。"
+    );
+    return;
+  }
+  if (requiredTradingDate !== undefined && sectorTradingDate !== requiredTradingDate) {
+    console.warn(
+      `[sync-daily]   セクター集計スキップ: 実データ最新日 ${sectorTradingDate} が対象日 ${requiredTradingDate} と一致しません。`
+    );
+    return;
+  }
+  await aggregateSectorDaily(db, sectorTradingDate, createD1HttpBatchSender(), assertStockDeadline);
 }
 
 /**
