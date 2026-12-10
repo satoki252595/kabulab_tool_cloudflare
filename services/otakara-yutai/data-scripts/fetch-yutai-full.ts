@@ -59,21 +59,41 @@ type CapturePage = (page: RawPage) => void;
 
 export interface YutaiFetchFailureDiagnostic {
   name: string;
-  kind: "http_status" | "known_code" | "network" | "other";
+  kind: "deadline" | "http_status" | "known_code" | "network" | "other";
   httpStatus?: number;
   code?: string;
   msgSha: string;
 }
 
+function diagnosticName(error: unknown): string {
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(name) ? name : typeof error;
+}
+
+function diagnosticMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === "string" ? message : "";
+}
+
 /** 例外本文やURLを出さず、Actions側で遮断種別を判定できる最小診断だけを残す。 */
 export function classifyYutaiFetchFailure(error: unknown): YutaiFetchFailureDiagnostic {
-  const name = error instanceof Error ? error.name : typeof error;
-  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const name = diagnosticName(error);
+  const message = diagnosticMessage(error);
   const msgSha = createHash("sha256").update(message).digest("hex").slice(0, 12);
-  const httpStatus = /^HTTP (\d{3}):/.exec(message)?.[1];
+  if (error instanceof ScheduledSourceDeadlineError ||
+      message === "定時処理の原本閉鎖期限です（未完・再送なし）" ||
+      message === "優待の新規取得期限です（未完・取込なし）") {
+    return { name, kind: "deadline", msgSha };
+  }
+  const httpStatus = /(?:^|: )HTTP ([1-5]\d\d)(?::|\b)/.exec(message)?.[1];
   if (httpStatus !== undefined) return { name, kind: "http_status", httpStatus: Number(httpStatus), msgSha };
   if (/^[a-z][a-z0-9_]*$/.test(message)) return { name, kind: "known_code", code: message, msgSha };
-  if (error instanceof TypeError) return { name, kind: "network", msgSha };
+  if (error instanceof TypeError || name === "AbortError" || name === "TimeoutError" ||
+      /(?:^|: )(?:fetch failed|terminated|socket hang up|other side closed|Connect Timeout Error|UND_ERR_[A-Z_]+|EAI_AGAIN|ECONNRESET|ETIMEDOUT)\b/.test(message)) {
+    return { name, kind: "network", msgSha };
+  }
   return { name, kind: "other", msgSha };
 }
 type SavedOfficialPage = { page: RawPage; path: string; filename: string; contentType: string };
