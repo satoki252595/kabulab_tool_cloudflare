@@ -7,6 +7,7 @@
  *          母集団外の銘柄の優待には触らない。D1 への書き込みと、削除の前に止める
  *          条件は yutai-full-import.ts (値のテストは src/tests/yutai-full-import.test.ts)
  */
+import { createHash } from "node:crypto";
 import { createD1HttpBatchSender, createD1HttpDb } from "../../../src/shared/db/d1-http-client.js";
 import { log } from "../../../src/shared/log.js";
 import * as schema from "../src/db/schema.js";
@@ -55,6 +56,26 @@ type RawPage = {
   byteLength: number; bodyBase64: string;
 };
 type CapturePage = (page: RawPage) => void;
+
+export interface YutaiFetchFailureDiagnostic {
+  name: string;
+  kind: "http_status" | "known_code" | "network" | "other";
+  httpStatus?: number;
+  code?: string;
+  msgSha: string;
+}
+
+/** 例外本文やURLを出さず、Actions側で遮断種別を判定できる最小診断だけを残す。 */
+export function classifyYutaiFetchFailure(error: unknown): YutaiFetchFailureDiagnostic {
+  const name = error instanceof Error ? error.name : typeof error;
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const msgSha = createHash("sha256").update(message).digest("hex").slice(0, 12);
+  const httpStatus = /^HTTP (\d{3}):/.exec(message)?.[1];
+  if (httpStatus !== undefined) return { name, kind: "http_status", httpStatus: Number(httpStatus), msgSha };
+  if (/^[a-z][a-z0-9_]*$/.test(message)) return { name, kind: "known_code", code: message, msgSha };
+  if (error instanceof TypeError) return { name, kind: "network", msgSha };
+  return { name, kind: "other", msgSha };
+}
 type SavedOfficialPage = { page: RawPage; path: string; filename: string; contentType: string };
 
 function saveOfficialSourcePage(page: RawPage, runId: string, dir: string, code: "8336" | "5243" | "3045" | "9842" = "8336"): SavedOfficialPage {
@@ -915,5 +936,9 @@ async function importCollectedYutaiDataOwned(allData: StockYutaiData[], runId: s
 
 // CLI として直接実行されたときだけ動かす (限定 READ 再利用のため import 可能にする)。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2)).catch(() => { console.error("優待取得・原本保管・取込のいずれかが失敗しました。取込開始後は更新済み銘柄があり得ます。原本と更新前スナップショットを保持してSTOP。再実行しないでください。"); process.exit(process.argv.length > 2 ? 2 : 1); });
+  main(process.argv.slice(2)).catch((error: unknown) => {
+    console.error(JSON.stringify({ event: "YUTAI_FETCH_FAILURE", diagnostic: classifyYutaiFetchFailure(error) }));
+    console.error("優待取得・原本保管・取込のいずれかが失敗しました。取込開始後は更新済み銘柄があり得ます。原本と更新前スナップショットを保持してSTOP。再実行しないでください。");
+    process.exit(process.argv.length > 2 ? 2 : 1);
+  });
 }

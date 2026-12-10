@@ -30,6 +30,7 @@ import { notionRequest } from "../../../../src/shared/notion-archive/client.js";
 import { inputFingerprint } from "../../../../src/shared/notion-archive/archive.js";
 import { recordPrimaryData, verifyArchivedAttachments } from "../../../../src/shared/notion-archive/index.js";
 import {
+  classifyYutaiFetchFailure,
   collectAllStockCodes,
   collectStockDetails,
   fetchStockDetail,
@@ -508,6 +509,36 @@ describe("collectStockDetails は unknown を import の前に止める", () => 
       expect(fetched).not.toHaveBeenCalled();
       expect(capture).not.toHaveBeenCalled();
     } finally { fetched.mockRestore(); }
+  });
+});
+
+describe("classifyYutaiFetchFailure は秘密情報を出さず失敗種別だけを残す", () => {
+  const sha = (message: string) => createHash("sha256").update(message).digest("hex").slice(0, 12);
+
+  it("HTTP status は数値だけを残しURLを含めない", () => {
+    const message = "HTTP 403: https://minkabu.jp/yutai/search?token=secret";
+    const diagnostic = classifyYutaiFetchFailure(new Error(message));
+    expect(diagnostic).toEqual({
+      name: "Error", kind: "http_status", httpStatus: 403, msgSha: sha(message),
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("secret");
+    expect(JSON.stringify(diagnostic)).not.toContain("minkabu.jp");
+  });
+
+  it("既知の固定コードは code として残す", () => {
+    const message = "official_response_type_changed";
+    expect(classifyYutaiFetchFailure(new Error(message))).toEqual({
+      name: "Error", kind: "known_code", code: message, msgSha: sha(message),
+    });
+  });
+
+  it("ネットワーク失敗と任意例外は本文を出さない", () => {
+    const typeError = new TypeError("fetch failed https://example.invalid/?key=secret");
+    expect(classifyYutaiFetchFailure(typeError)).toMatchObject({ name: "TypeError", kind: "network" });
+    const arbitrary = classifyYutaiFetchFailure(new Error("任意の秘密 secret-value"));
+    expect(arbitrary).toMatchObject({ name: "Error", kind: "other" });
+    expect(JSON.stringify(arbitrary)).not.toContain("secret-value");
+    expect(classifyYutaiFetchFailure("secret-value")).toMatchObject({ name: "string", kind: "other" });
   });
 });
 
