@@ -216,7 +216,11 @@ _SECTOR_DATES_SQL = (
 # 上場から5 JPX 営業日以内で価格行がまだ無い銘柄は猶予として分ける
 # (sector33 の新規上場猶予と同じ構造。長さは価格の日次周期に合わせる)。
 STOCK_COVERAGE_ROWS_SQL = (
-    "SELECT s.code, s.latest_listing_date,"
+    # 上場日は core_stocks の列ではない (本番に無い列を引いて 400 になった)。
+    # codelist_identity と同じく公式イベントの最新 listing episode から引く。
+    "SELECT s.code,"
+    " (SELECT MAX(e.effective_date) FROM universe_official_events e"
+    "  WHERE e.code = s.code AND e.kind = 'listing') AS latest_listing_date,"
     " f.data_date AS price_date, f.price,"
     " i.latest_date AS indicator_date, i.latest_close,"
     " p.as_of AS momentum_date, p.source_max_date, p.bars,"

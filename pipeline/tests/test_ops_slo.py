@@ -49,7 +49,8 @@ _LEGACY_DDL: tuple[str, ...] = (
     "CREATE TABLE swing_market_context (date TEXT PRIMARY KEY)",
     "CREATE TABLE swing_sector_daily (date TEXT, sector TEXT)",
     "CREATE TABLE core_stocks (id INTEGER PRIMARY KEY, code TEXT, updated_at INTEGER,"
-    " is_active INTEGER DEFAULT 1, instrument_type TEXT DEFAULT 'equity', latest_listing_date TEXT)",
+    " is_active INTEGER DEFAULT 1, instrument_type TEXT DEFAULT 'equity')",
+    "CREATE TABLE universe_official_events (code TEXT, kind TEXT, effective_date TEXT)",
     "CREATE TABLE yutai_benefits"
     " (id INTEGER PRIMARY KEY, stock_id INTEGER, record_date TEXT, created_at INTEGER, updated_at INTEGER)",
 )
@@ -1648,9 +1649,9 @@ class TestStockCoverage:
         store.query("INSERT INTO p_momentum VALUES (1,'2026-10-13','2026-10-13',90)")
         store.query("INSERT INTO swing_market_context VALUES ('2026-10-09')")
         # 上場 10-13 (当日) で価格行なし = 猶予中
-        store.query("INSERT INTO core_stocks (id,code,latest_listing_date) VALUES (2,'7204','2026-10-13')")
-        # 上場が古く価格行なし = 猶予切れ
-        store.query("INSERT INTO core_stocks (id,code,latest_listing_date) VALUES (3,'7205','2026-09-01')")
+        store.query("INSERT INTO core_stocks (id,code) VALUES (2,'7204'),(3,'7205')")
+        store.query("INSERT INTO universe_official_events (code,kind,effective_date)"
+                    " VALUES ('7204','listing','2026-10-13'),('7205','listing','2026-09-01')")
         problems: list[str] = []
         ops_check._check_stock_coverage(store, problems, now=datetime(2026, 10, 13, 23, 35, tzinfo=JST))
         assert len(problems) == 3
