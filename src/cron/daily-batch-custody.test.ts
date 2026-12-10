@@ -729,6 +729,54 @@ describe("runDailySync 配線: 保管してから return/throw", () => {
     expect(collectOfficialRightsCustody).not.toHaveBeenCalled();
   });
 
+  it("source停止でも当日90%更新済みならセクターだけ書き、元例外を返す", async () => {
+    vi.mocked(fetchChart).mockImplementation(chartWithRaw(sessionChart("2026-09-28")));
+    const sourceError = new YahooSharedCooldownError();
+    for (let i = 0; i < 9; i++) {
+      vi.mocked(fetchStockRawData).mockImplementationOnce(stockWithRaw(stockRaw(260, "2026-09-28")));
+    }
+    vi.mocked(fetchStockRawData).mockRejectedValueOnce(sourceError);
+    const db = freshDb();
+    for (let id = 1; id <= 10; id++) seedTarget(id, `130${id % 10}`);
+    await expect(runDailySync(db, { stocksOnly: true, collectOverlay: fakeCollect,
+      sendOverlayBatch: makeTxBatchSender(sqlite, { sends: 0 }) })).rejects.toBe(sourceError);
+    expect(fetchStockRawData).toHaveBeenCalledTimes(10);
+    expect(sqlite.prepare("SELECT count(*) AS n FROM swing_stock_indicators").get()).toEqual({ n: 9 });
+    expect(sqlite.prepare("SELECT date, sector, stock_count AS stockCount FROM swing_sector_daily").all()).toEqual([
+      { date: "2026-09-28", sector: "未分類", stockCount: 9 },
+    ]);
+    expect(collectOfficialRightsCustody).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("source停止で当日更新が無ければ前回セクター日を書き直さない", async () => {
+    vi.mocked(fetchChart).mockImplementation(chartWithRaw(sessionChart("2026-09-28")));
+    const sourceError = new YahooSharedCooldownError();
+    vi.mocked(fetchStockRawData).mockRejectedValueOnce(sourceError);
+    const db = freshDb(); seedTarget(1, "1301");
+    sqlite.prepare("INSERT INTO swing_stock_indicators (stock_id, latest_date, pct_change_1d) VALUES (1, '2026-09-25', 1)").run();
+    sqlite.prepare("INSERT INTO swing_sector_daily (date, sector, pct_1d, stock_count, rank_1d) VALUES ('2026-09-25', '番兵', 0.5, 1, 1)").run();
+    await expect(runDailySync(db, { stocksOnly: true, collectOverlay: fakeCollect,
+      sendOverlayBatch: makeTxBatchSender(sqlite, { sends: 0 }) })).rejects.toBe(sourceError);
+    expect(sqlite.prepare("SELECT date, sector, pct_1d AS pct1d, stock_count AS stockCount FROM swing_sector_daily").all()).toEqual([
+      { date: "2026-09-25", sector: "番兵", pct1d: 0.5, stockCount: 1 },
+    ]);
+  });
+
+  it("source停止時のセクター書込失敗でも元のsource例外を返す", async () => {
+    vi.mocked(fetchChart).mockImplementation(chartWithRaw(sessionChart("2026-09-28")));
+    const sourceError = new YahooSharedCooldownError();
+    for (let i = 0; i < 9; i++) {
+      vi.mocked(fetchStockRawData).mockImplementationOnce(stockWithRaw(stockRaw(260, "2026-09-28")));
+    }
+    vi.mocked(fetchStockRawData).mockRejectedValueOnce(sourceError);
+    const db = freshDb();
+    vi.mocked(createD1HttpBatchSender).mockImplementation(() => async () => { throw new Error("sector sender failed"); });
+    for (let id = 1; id <= 10; id++) seedTarget(id, `130${id % 10}`);
+    await expect(runDailySync(db, { stocksOnly: true, collectOverlay: fakeCollect,
+      sendOverlayBatch: makeTxBatchSender(sqlite, { sends: 0 }) })).rejects.toBe(sourceError);
+    expect(sqlite.prepare("SELECT count(*) AS n FROM swing_sector_daily").get()).toEqual({ n: 0 });
+  }, 15_000);
+
   it.each(["scheduled", "manual"])("%sのsource停止でも実8303原本を閉鎖して正常金融writeを保存し、次銘柄は未取得のまま失敗する", async (mode) => {
     const db = freshDb(); seedTarget(1, "8303"); seedTarget(2, "1332");
     const date = "2026-10-14";
