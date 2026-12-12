@@ -377,9 +377,14 @@ function splitCells(segment: string): string[] {
 
 /**
  * 株数行の中央部 (銘柄名+種別+市場) を右から切り分ける。
- * 市場は必須、種別は allowlist 一致のみ・なければ `（` 終端 (14900 の原文欠落) の
- * ときだけ null、それ以外は throw (未知種別の黙殺防止)。
+ * 市場は必須、種別は allowlist 一致のみ。
+ * JPX PDF の銘柄名列幅クリップにより銘柄種別が原文から押し出されて欠落している場合
+ * (1) 従来確認済みの `（` 終端 (14900)、または
+ * (2) 市場区分の直前に空白が無く銘柄名が 17 文字以上で切れている形 (2026-12 実測: 13050/50765/92025 等 146 銘柄)
+ * のときだけ null とし、それ以外 (空白区切りの未知種別など) は throw する (ルール2)。
  */
+const TRUNCATED_NAME_MIN_LEN = 17;
+
 function splitNameSectypeMarket(mid: string, where: string): { name: string; sectype: string | null; market: string } {
   let market: string | null = null;
   let marketIdx = -1;
@@ -391,7 +396,8 @@ function splitNameSectypeMarket(mid: string, where: string): { name: string; sec
     }
   }
   if (market === null || marketIdx < 0) fail(`${where} の市場区分が不明です: ${mid.slice(-60)}`);
-  const rest = mid.slice(0, marketIdx).replace(/\s+$/, "");
+  const rawBeforeMarket = mid.slice(0, marketIdx);
+  const rest = rawBeforeMarket.replace(/\s+$/, "");
   let sectype: string | null = null;
   let name = rest;
   for (const cand of SECTYPES) {
@@ -401,7 +407,9 @@ function splitNameSectypeMarket(mid: string, where: string): { name: string; sec
       break;
     }
   }
-  if (sectype === null && !name.endsWith("（")) {
+  const isGluedTruncation =
+    rawBeforeMarket.length > 0 && !/\s$/.test(rawBeforeMarket) && rest.length >= TRUNCATED_NAME_MIN_LEN;
+  if (sectype === null && !name.endsWith("（") && !isGluedTruncation) {
     fail(`${where} の銘柄種別が不明です (allowlist 外・欠落形でもない): ${rest.slice(-60)}`);
   }
   if (name.length === 0) fail(`${where} の銘柄名が空です`);

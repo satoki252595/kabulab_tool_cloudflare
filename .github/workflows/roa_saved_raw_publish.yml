@@ -28,7 +28,7 @@ jobs:
         with:
           use-flakehub: false
       - name: Sync the existing locked Python environment
-        run: nix develop -c uv sync --project pipeline --frozen
+        run: nix develop -c UV_HTTP_TIMEOUT=180 uv sync --project pipeline --frozen
       - name: Publish only the fixed already archived type1 originals
         env:
           APPROVED_MANIFEST_SHA: ${{ inputs.manifest_sha }}

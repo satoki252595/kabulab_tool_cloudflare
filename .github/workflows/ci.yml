@@ -113,7 +113,7 @@ jobs:
         with:
           use-flakehub: false
       - name: Sync dependencies
-        run: nix develop -c bash -c 'cd pipeline && uv sync --frozen'
+        run: nix develop -c bash -c 'cd pipeline && UV_HTTP_TIMEOUT=180 uv sync --frozen'
       - name: Lint (ruff)
         run: nix develop -c bash -c 'cd pipeline && uv run ruff check src tests scripts'
       - name: Test
