@@ -15,12 +15,17 @@ from typing import TYPE_CHECKING
 from ..config import CloudStoreSettings
 from . import financial_forecasts, financials, keys, per_share_facts
 from .d1 import D1Error, D1Store
+from .pcloud import PCloudError, PCloudStore
 from .r2 import R2Error, R2Store
 
 if TYPE_CHECKING:
     from ..models import FinancialSummaryRecord, RawArtifact
 
 logger = logging.getLogger(__name__)
+
+# pCloud へ退避する書類・ファイル系ソース (R2 容量超過を防ぐため)。
+# 株価データ (yfinance 等) や日証金 (raw-required.ts が R2 を参照) は R2 に残す。
+PCLOUD_RAW_SOURCES = frozenset({"edinet", "tdnet"})
 
 # jss_raw_files の列。R2 キーと1対1で対応する索引なので、本体データは持たない。
 _RAW_COLUMNS = (
@@ -68,6 +73,7 @@ class CloudSink:
         self.writer = writer
         self.dry_run = dry_run
         self._raw_bucket: R2Store | None = None
+        self._pcloud: PCloudStore | None = None
         self._d1: D1Store | None = None
         # 1 ジョブ実行内の core_stocks.code -> id の解決結果。同じ銘柄が同日に
         # 複数の書類を出すのは普通なので、同じ SELECT を繰り返さない。
@@ -84,6 +90,18 @@ class CloudSink:
                 self.settings, self.settings.bucket_raw, writer=self.writer
             )
         return self._raw_bucket
+
+    @property
+    def pcloud(self) -> PCloudStore:
+        if self._pcloud is None:
+            self._pcloud = PCloudStore(self.settings, writer=self.writer)
+        return self._pcloud
+
+    def _use_pcloud_for(self, artifact: "RawArtifact") -> bool:
+        return (
+            self.settings.pcloud_enabled()
+            and str(artifact.source).strip().lower() in PCLOUD_RAW_SOURCES
+        )
 
     @property
     def d1(self) -> D1Store:
@@ -107,8 +125,11 @@ class CloudSink:
         """
         if not self.enabled:
             return None
-        if not self.settings.r2_enabled():
+        use_pcloud = self._use_pcloud_for(artifact)
+        if not use_pcloud and not self.settings.r2_enabled():
             return None
+        store = self.pcloud if use_pcloud else self.raw_bucket
+        bucket_label = self.pcloud.bucket_label if use_pcloud else self.settings.bucket_raw
         try:
             data_date = artifact.data_date
             ext = artifact.local_path.suffix.lstrip(".") or "bin"
@@ -121,9 +142,14 @@ class CloudSink:
                 ext=ext,
                 doc_id=artifact.doc_id,
             )
-            if not self.raw_bucket.exists(key):
+            if not store.exists(key):
                 legacy_key = None
-                if artifact.doc_id and data_date is not None and data_date <= LEGACY_KEY_UNTIL:
+                if (
+                    not use_pcloud
+                    and artifact.doc_id
+                    and data_date is not None
+                    and data_date <= LEGACY_KEY_UNTIL
+                ):
                     legacy_key = keys.raw_key(
                         source=str(artifact.source),
                         datatype=artifact.datatype,
@@ -133,11 +159,11 @@ class CloudSink:
                         ext=ext,
                         doc_id=None,
                     )
-                if legacy_key is not None and self.raw_bucket.exists(legacy_key):
+                if legacy_key is not None and store.exists(legacy_key):
                     # (b) 旧キー救済: 実在するので PUT せず、以後は旧キーを正とする。
                     key = legacy_key
                 else:
-                    self.raw_bucket.put_bytes(
+                    store.put_bytes(
                         key,
                         artifact.local_path.read_bytes(),
                         content_type=_content_type(artifact.local_path),
@@ -146,19 +172,20 @@ class CloudSink:
             for converted in artifact.converted_paths:
                 suffix = converted.suffix.lstrip(".")
                 dkey = keys.derived_key(key, suffix=suffix)
-                if not self.raw_bucket.exists(dkey):
-                    self.raw_bucket.put_bytes(
+                if not store.exists(dkey):
+                    store.put_bytes(
                         dkey, converted.read_bytes(), content_type=_content_type(converted)
                     )
                 # 索引に載せるのは代表1件（複数変換版がある場合は最初のもの）。
                 if derived_key is None:
                     derived_key, derived_ext = dkey, suffix
-        except (R2Error, OSError) as exc:
-            logger.warning("R2 ⑤原本の保存に失敗: %s: %s", artifact.filename, exc)
+        except (R2Error, PCloudError, OSError) as exc:
+            dest = "pCloud" if use_pcloud else "R2"
+            logger.warning("%s ⑤原本の保存に失敗: %s: %s", dest, artifact.filename, exc)
             return False
 
         if not self.settings.d1_enabled():
-            # R2 には残った。索引だけ後から作れるので False にはしない。
+            # 原本ストレージには残った。索引だけ後から作れるので False にはしない。
             logger.info("D1 未設定のため jss_raw_files の索引は作らない: %s", key)
             return True
         epoch = int(artifact.fetched_at.timestamp())
@@ -167,7 +194,7 @@ class CloudSink:
                 "jss_raw_files",
                 list(_RAW_COLUMNS),
                 [[
-                    artifact.sha256, self.settings.bucket_raw, key, derived_key, derived_ext,
+                    artifact.sha256, bucket_label, key, derived_key, derived_ext,
                     str(artifact.source), artifact.datatype, artifact.scope,
                     artifact.doc_id,
                     artifact.scope if artifact.scope != "ALL" else None,

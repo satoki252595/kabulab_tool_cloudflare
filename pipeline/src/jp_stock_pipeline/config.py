@@ -139,6 +139,7 @@ def _load_local_store(env: dict[str, str]) -> LocalStoreSettings:
 DEFAULT_R2_BUCKET_TIMESERIES = "vwap-data"      # 既存・公開Workerがバインド
 DEFAULT_R2_BUCKET_RAW = "jp-stock-raw"          # 新規・⑤原本と派生とエクスポート
 DEFAULT_R2_BUCKET_SUPPLY = "jp-stock-supply"    # 新規・需給(personal-only)
+DEFAULT_PCLOUD_ARCHIVE_ROOT = "/kabulab-archive"  # 書類・ファイル系原本の pCloud 保存先ルート
 
 
 @dataclass
@@ -159,6 +160,9 @@ class CloudStoreSettings:
     bucket_raw: str = DEFAULT_R2_BUCKET_RAW
     bucket_supply: str = DEFAULT_R2_BUCKET_SUPPLY
     local_job_accepted_revision: str | None = None
+    pcloud_api_host: str | None = None
+    pcloud_access_token: str | None = None
+    pcloud_archive_root: str = DEFAULT_PCLOUD_ARCHIVE_ROOT
 
     @property
     def r2_endpoint(self) -> str | None:
@@ -176,8 +180,12 @@ class CloudStoreSettings:
         """D1 への書き込みに必要な3点が揃っているか。"""
         return bool(self.cf_account_id and self.cf_api_token and self.d1_database_id)
 
+    def pcloud_enabled(self) -> bool:
+        """pCloud へのファイル原本アーカイブに必要な2点が揃っているか。"""
+        return bool(self.pcloud_api_host and self.pcloud_access_token)
+
     def enabled(self) -> bool:
-        return self.r2_enabled() or self.d1_enabled()
+        return self.r2_enabled() or self.d1_enabled() or self.pcloud_enabled()
 
     def require_complete(self) -> None:
         """本番ジョブはD1/R2の両方が必須。秘密値をエラーへ出さない。"""
@@ -202,6 +210,13 @@ def _cloud_env_alias(env: dict[str, str], canonical: str, legacy: str) -> str | 
 
 
 def _load_cloud_store(env: dict[str, str]) -> CloudStoreSettings:
+    pcloud_host = (env.get("PCLOUD_API_HOST") or "").strip() or None
+    pcloud_token = (env.get("PCLOUD_ACCESS_TOKEN") or "").strip() or None
+    if bool(pcloud_host) != bool(pcloud_token):
+        raise ConfigError(
+            "pCloud設定が不完全です: PCLOUD_API_HOST と PCLOUD_ACCESS_TOKEN の両方を設定してください"
+        )
+    pcloud_root = (env.get("PCLOUD_ARCHIVE_ROOT") or "").strip() or DEFAULT_PCLOUD_ARCHIVE_ROOT
     return CloudStoreSettings(
         cf_account_id=_cloud_env_alias(env, "CLOUDFLARE_ACCOUNT_ID", "CF_ACCOUNT_ID"),
         r2_access_key_id=env.get("R2_ACCESS_KEY_ID") or None,
@@ -212,6 +227,9 @@ def _load_cloud_store(env: dict[str, str]) -> CloudStoreSettings:
         bucket_raw=env.get("R2_BUCKET_RAW") or DEFAULT_R2_BUCKET_RAW,
         bucket_supply=env.get("R2_BUCKET_SUPPLY") or DEFAULT_R2_BUCKET_SUPPLY,
         local_job_accepted_revision=env.get("BIZTAG_LOCAL_ACCEPTED_REVISION") or None,
+        pcloud_api_host=pcloud_host,
+        pcloud_access_token=pcloud_token,
+        pcloud_archive_root=pcloud_root,
     )
 
 
