@@ -29,7 +29,7 @@ jobs:
         with:
           use-flakehub: false
       - name: Sync dependencies
-        run: nix develop -c bash -c 'cd pipeline && uv sync --frozen'
+        run: nix develop -c bash -c 'cd pipeline && UV_HTTP_TIMEOUT=180 uv sync --frozen'
       - name: Run master_sync
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}

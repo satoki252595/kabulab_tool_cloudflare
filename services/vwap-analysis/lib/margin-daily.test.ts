@@ -180,6 +180,24 @@ describe("parseDailyMarginText", () => {
     expect(() => parseDailyMarginText(badLetter, PROV)).toThrow(/売買単位字母/);
     const badSectype = FIXTURE.replace("合成食品 普通株式 プライム", "合成食品 優先株式 プライム");
     expect(() => parseDailyMarginText(badSectype, PROV)).toThrow(/銘柄種別/);
+    // 17文字以上でも市場区分の直前に空白がある未知種別は切り詰め扱いせず throw する
+    const spacedUnknown = FIXTURE.replace(
+      "合成食品 普通株式 プライム",
+      "長い合成銘柄名テストテスト 未知種別 プライム"
+    );
+    expect(() => parseDailyMarginText(spacedUnknown, PROV)).toThrow(/銘柄種別/);
+  });
+
+  it("列幅クリップで市場区分に直結した17文字以上の銘柄名は種別欠落 (null) として受理する", () => {
+    const glued = FIXTURE.replace(
+      "合成食品 普通株式 プライム",
+      "ｉＦｒｅｅＥＴＦ ＴＯＰＩＸ（年１プライム"
+    );
+    const snap = parseDailyMarginText(glued, PROV);
+    const row = snap.rows.find((r) => r.sourceCode === "99990")!;
+    expect(row.name).toBe("ｉＦｒｅｅＥＴＦ ＴＯＰＩＸ（年１");
+    expect(row.sectype).toBeNull();
+    expect(row.market).toBe("プライム");
   });
 
   it("合計・明細どちらの文法にも一致しないマーカー行は黙殺せず throw する", () => {

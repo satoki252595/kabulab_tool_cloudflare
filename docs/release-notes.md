@@ -9,7 +9,8 @@ kabulab-cf の変更履歴。**新しい順**。PR をマージしたら、そ�
 
 ## 2026-12-12
 
-- EDINET・TDnet の書類・ZIP・派生ファイルの保存先を Cloudflare R2 から pCloud (`/kabulab-archive/`) へ切り替え、R2 容量超過を防ぐようにした。株価データや日証金原本は引き続き R2 に保持する。
+- EDINET・TDnet の書類・ZIP・派生ファイルの保存先を Cloudflare R2 から pCloud (`/kabulab-archive/`) へ切り替え、R2 容量超過を防ぐようにした。株価データや日証金原本は引き続き R2 に保持する。 #717
+- JPX 日次信用残 PDF (`mtall.pdf`) で長い銘柄名（17文字以上）が列幅クリップされ市場区分に直結して銘柄種別が欠落する行（`13050` 等 146 銘柄）を原文欠落 (`sectype: null`) として受理するようにし、`vwap-ingest` の連日失敗を解消した。あわせて Python 系ワークフローの `uv sync` に `UV_HTTP_TIMEOUT=180` を設定し、`tdnet_hourly` 等の wheel 取得タイムアウト失敗を防いだ。
 
 ## 2026-12-10
 
