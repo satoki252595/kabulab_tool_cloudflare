@@ -6,7 +6,7 @@ import { constants, existsSync, readFileSync, unlinkSync, writeFileSync, openSyn
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseShareholdingsData } from "../../services/yuho-quant/src/services/edinet/shareholdings.js";
-import { applyHoldingsSchema, buildHoldingsSchemaPatch, inspectHoldingPatch, publishSavedShareholdings, replaceUnknownHoldingPatch, qualifyHoldingPatchJournal, quarantineSavedHoldingSource, reopenUnknownPriceSource, resumePendingShareholdingsPrices } from "../../src/shared/notion-archive/shareholdings.js";
+import { applyHoldingsSchema, buildHoldingsSchemaPatch, inspectHoldingPatch, publishSavedShareholdings, replaceUnknownHoldingPatch, qualifyHoldingPatchJournal, quarantineSavedHoldingSource, reopenUnknownPriceSource, rebindUnknownSourceToArchived, resumePendingShareholdingsPrices } from "../../src/shared/notion-archive/shareholdings.js";
 import { NotionConfigError, notionEnv } from "../../src/shared/notion-archive/env.js";
 import { sharedEnv } from "../../src/shared/env.js";
 
@@ -315,6 +315,11 @@ async function main() {
     const result = await guardedHoldingsMutation(resolve(args[1]), mode, () =>
       reopenUnknownPriceSource({ archivePageId: args[0] }));
     console.info(JSON.stringify(result));
+  } else if (mode === "rebind-unknown-source") {
+    assert.equal(args.length, 2);
+    const result = await guardedHoldingsMutation(resolve(args[1]), mode, () =>
+      rebindUnknownSourceToArchived({ archivePageId: args[0] }));
+    console.info(JSON.stringify(result));
   } else if (mode === "resume-prices") {
     assert.equal(args.length, 1);
     process.exitCode = await resumeHoldingPrices(resolve(args[0]));
@@ -322,7 +327,7 @@ async function main() {
     assert.equal(args.length, mode === "apply-schema" ? 2 : 3);
     await guardedHoldingsMutation<unknown>(args[args.length - 1], mode, () => mode === "apply-schema" ? applyHoldingsSchema(read(args[0]))
       : publishSavedShareholdings(publishInput(args[0], args[1])));
-  } else throw new Error("diagnose / schema-plan / parse-saved / inspect-pending-patch / resolve-pending-patch / quarantine-saved-source / reopen-price-unknown / resume-prices / apply-schema / publish-saved を指定してください");
+  } else throw new Error("diagnose / schema-plan / parse-saved / inspect-pending-patch / resolve-pending-patch / quarantine-saved-source / reopen-price-unknown / rebind-unknown-source / resume-prices / apply-schema / publish-saved を指定してください");
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
