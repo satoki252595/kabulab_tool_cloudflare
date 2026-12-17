@@ -5,7 +5,10 @@ pCloud の専用ルート (既定: ``/kabulab-archive``) 配下へ保存する�
 
 ルール2 (フォールバック禁止):
 - 認証失敗・予期せぬ API エラー・ネットワーク障害は黙って握りつぶさず `PCloudError` を送出する。
-- `exists()` は pCloud の明示的な not-found コード (2005 / 2055) のみ `False` を返す。
+- `exists()` は pCloud の明示的な not-found コード (2002 / 2005 / 2055) のみ `False` を返す。
+  2002 は「親ディレクトリの構成要素が存在しない」で、親が無い以上ファイルも
+  存在しないことが確定するため not-found と同義 (2026-12-14〜17 に新規日付
+  フォルダ配下の stat が全件このコードで失敗し TDnet/EDINET 原本保存が止まった)。
 """
 
 from __future__ import annotations
@@ -24,7 +27,9 @@ logger = logging.getLogger(__name__)
 
 # pCloud API の「ファイル/ディレクトリが存在しない」エラーコード
 # https://docs.pcloud.com/errors/
-_PCLOUD_NOT_FOUND_CODES = frozenset({2005, 2055})
+# 2002: A component of parent directory does not exist (親が無いので対象も無い)
+# 2005: Directory does not exist / 2055: File not found 相当
+_PCLOUD_NOT_FOUND_CODES = frozenset({2002, 2005, 2055})
 
 # 一時障害としてリトライする HTTP ステータス
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})

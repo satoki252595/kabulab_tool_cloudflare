@@ -126,6 +126,12 @@ class TestPCloudStore:
             _FakeResponse(200, {"result": 0, "metadata": {"fileid": 1}}),
             _FakeResponse(200, {"result": 2005, "error": "Directory does not exist."}),
             _FakeResponse(200, {"result": 2055, "error": "File not found."}),
+            # 2002: 親ディレクトリ未作成 (新規日付フォルダ配下の stat)。親が
+            # 無い以上ファイルも無いので False。2026-12-14〜17 の全件失敗の再現。
+            _FakeResponse(
+                200,
+                {"result": 2002, "error": "A component of parent directory does not exist."},
+            ),
             _FakeResponse(200, {"result": 2000, "error": "Log in failed."}),
         ])
         session = _FakeSession(lambda _call: next(responses))
@@ -134,8 +140,32 @@ class TestPCloudStore:
         assert store.exists("raw/edinet/a.pdf") is True
         assert store.exists("raw/edinet/b.pdf") is False
         assert store.exists("raw/edinet/c.pdf") is False
+        assert store.exists("raw/edinet/2026/2026-12-17/d.pdf") is False
         with pytest.raises(PCloudError):
-            store.exists("raw/edinet/d.pdf")
+            store.exists("raw/edinet/e.pdf")
+
+    def test_exists_then_put_on_fresh_nested_path(self) -> None:
+        """新規フォルダ配下: exists が 2002 で False → put がフォルダを作って保存できる。"""
+        def handler(call: dict[str, Any]) -> _FakeResponse:
+            if call["url"].endswith("/stat"):
+                return _FakeResponse(
+                    200,
+                    {"result": 2002, "error": "A component of parent directory does not exist."},
+                )
+            if call["url"].endswith("/createfolderifnotexists"):
+                return _FakeResponse(200, {"result": 0, "metadata": {"folderid": 10}})
+            if call["url"].endswith("/uploadfile"):
+                return _FakeResponse(200, {"result": 0, "metadata": [{"fileid": 99}]})
+            raise AssertionError(f"unexpected call: {call}")
+
+        session = _FakeSession(handler)
+        store = PCloudStore(_settings(), writer="test", session=session)  # type: ignore[arg-type]
+
+        key = "raw/tdnet/tdnet_official_list/2026/2026-12-17/p001/x.html"
+        assert store.exists(key) is False
+        store.put_bytes(key, b"hello", content_type="text/html")
+        uploads = [c for c in session.calls if c["url"].endswith("/uploadfile")]
+        assert len(uploads) == 1
 
     def test_put_bytes_creates_folders_once_and_uploads(self) -> None:
         def handler(call: dict[str, Any]) -> _FakeResponse:
