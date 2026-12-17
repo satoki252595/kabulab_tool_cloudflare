@@ -1,6 +1,14 @@
 /**
- * AWS SigV4 の query params (Notion hosted 署名 URL の rotation 部分)。
- * これだけを除去し、非署名 query (versionId 等) は残して厳密比較する。
+ * 署名 URL の rotation query params (Notion hosted 署名 URL の読取毎に
+ * 変わる部分)。これだけを除去し、非署名 query (versionId 等) は残して
+ * 厳密比較する。
+ * - `X-Amz-*`: AWS SigV4 形式。
+ * - `x-notion-signing-id`: Notion 署名プロキシ形式
+ *   (`?x-amz-checksum-mode=..&x-id=GetObject&x-notion-signing-id=..&x-notion-source=api`)。
+ *   同一ファイルでも GET 毎に値が変わるため、除去しないと同一ページの
+ *   再読比較が常時不一致になる (2026-12-11〜17 の catchup 停止の根本原因)。
+ *   同形式の他 param (x-amz-checksum-mode / x-id / x-notion-source) は
+ *   読取間で不変だった実測に基づき残し、厳密比較を維持する。
  */
 const NOTION_SIGNED_URL_PARAMS: ReadonlySet<string> = new Set([
   "X-Amz-Algorithm",
@@ -11,6 +19,7 @@ const NOTION_SIGNED_URL_PARAMS: ReadonlySet<string> = new Set([
   "X-Amz-Security-Token",
   "X-Amz-Signature",
   "X-Amz-SignedHeaders",
+  "x-notion-signing-id",
 ]);
 
 /**
