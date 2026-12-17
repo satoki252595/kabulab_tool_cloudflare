@@ -1360,8 +1360,11 @@ function qualifyRecoveryPage(page: HoldingPage, archivePageId: string, dbId: str
   assert.equal(key.title.map(part => { assert.equal(part.type, "text"); assert.equal(part.plain_text, part.text?.content); return part.plain_text; }).join(""), `${source.docId}:type1`);
 }
 
-async function recordRecoveryInfo(archivePageId: string, info: RecoveryInfo, status: string, reason: string, price: boolean, previousOffset?: number, sourceExpected?: HoldingPage, pricePreflight = false, priceRestartFrom?: HoldingPage): Promise<HoldingPage> {
+async function recordRecoveryInfo(archivePageId: string, info: RecoveryInfo, status: string, reason: string, price: boolean, previousOffset?: number, sourceExpected?: HoldingPage, pricePreflight = false, priceRestartFrom?: HoldingPage,
+  rebindFrom?: { zipSha256: string; zipBytes: number }): Promise<HoldingPage> {
   if (pricePreflight) assert.ok(price && (status === "再開待ち" || status === "要確認") && previousOffset === undefined);
+  // 明示rebindは結果未確定sourceの再開待ち戻しだけ。cursor・queue版数は動かさない。
+  if (rebindFrom !== undefined) assert.ok(!price && sourceExpected !== undefined && status === "再開待ち" && previousOffset === undefined && !pricePreflight && priceRestartFrom === undefined);
   const dbId = await recoveryDatabase();
   const before = await notionRequest<HoldingPage>("GET", `/pages/${archivePageId}`);
   qualifyRecoveryPage(before, archivePageId, dbId, info.source);
@@ -1393,7 +1396,18 @@ async function recordRecoveryInfo(archivePageId: string, info: RecoveryInfo, sta
     if (status === "明細原本照合済") assert.equal(info.sourceNextHoldingOffset, info.parsed);
     if (sourceExpected.properties["保有明細状態"]?.select?.name === "実行中（結果未確定）") {
       const prior = JSON.parse(richValue(sourceExpected.properties["保有明細再開情報"])) as RecoveryInfo;
-      for (const name of ["source", "ownerName", "zipBytes", "zipSha256", "parsed", "factsSha256"] as const) assert.deepEqual(prior[name], info[name]);
+      for (const name of ["source", "ownerName", "parsed", "factsSha256"] as const) assert.deepEqual(prior[name], info[name]);
+      if (rebindFrom === undefined) {
+        assert.deepEqual(prior.zipBytes, info.zipBytes); assert.deepEqual(prior.zipSha256, info.zipSha256);
+      } else {
+        // 別取得SHA束縛の明示rebindだけ prior の生SHA/長さと新infoの差を許す。
+        // 等価性 (保管原本の再解析facts・書込済み行の読戻し) の証明は呼出側の責務。
+        assert.equal(prior.zipSha256, rebindFrom.zipSha256); assert.equal(prior.zipBytes, rebindFrom.zipBytes);
+        assert.match(info.zipSha256, /^[a-f0-9]{64}$/); assert.ok(Number.isSafeInteger(info.zipBytes) && info.zipBytes > 0);
+        assert.equal(info.sourceQueueVersion, prior.sourceQueueVersion);
+        assert.equal(info.sourceNextHoldingOffset, prior.sourceNextHoldingOffset);
+        assert.equal(prior.patchResolution, undefined); assert.equal(info.patchResolution, undefined);
+      }
       if (prior.sourceQueueVersion !== info.sourceQueueVersion) {
         assert.equal(prior.sourceQueueVersion, 1); assert.equal(info.sourceQueueVersion, 2); assert.equal(prior.patchResolution, undefined);
         assert.equal(status, "再開待ち"); assert.equal(prior.sourceNextHoldingOffset, 0); assert.equal(info.sourceNextHoldingOffset, 0);
@@ -1741,6 +1755,55 @@ export async function reopenUnknownPriceSource(args: {
     `価格列の読戻し照合済み (照合済${priced}件・未価格${unpriced}件)。未確定を解消して再開待ちへ戻す`,
     true, info.nextHoldingOffset);
   return { archivePageId: args.archivePageId, docId: info.source.docId, priced, unpriced };
+}
+
+/**
+ * 保有明細が「実行中（結果未確定）」で、再開情報が保管済み原本とは別取得の
+ * 生SHAを束縛している source を、読戻し照合が済んだ場合だけ保管済み原本の
+ * 束縛へ付け替えて「再開待ち」へ戻す明示CLI専用の遷移。明細行への書込・
+ * 原本の再取得はしない。証明は (1) 保管済み原本 (manifest束縛) の再解析が
+ * 再開情報の全factsを再現すること、(2) 書込済み全行が旧束縛SHAのまま
+ * その再解析と完全一致することの両方を要求する。部分書込・不一致は停止し、
+ * 未確定を保持する。再開後の通常publishが保管済み原本を正本として進める。
+ */
+export async function rebindUnknownSourceToArchived(args: {
+  archivePageId: string;
+}): Promise<{ archivePageId: string; docId: string; rows: number; fromZipSha256: string; toZipSha256: string }> {
+  notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
+  const dbId = await recoveryDatabase();
+  const before = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  assert.equal(before.properties["保有明細状態"]?.select?.name, "実行中（結果未確定）",
+    "保有明細が結果未確定でないsourceはrebind対象ではありません");
+  const info = JSON.parse(richValue(before.properties["保有明細再開情報"])) as RecoveryInfo;
+  qualifyRecoveryPage(before, args.archivePageId, dbId, info.source);
+  // 同定・等価性を含む資格を満たさない未知sourceはここで止まる (隔離判定と同一基準)。
+  await qualifyUnknownHoldingsSource(before, dbId);
+  const metadata = edinetArchiveNativeMetadata(JSON.parse(richValue(before.properties["Metadata"]))) as HoldingsArchiveMetadata;
+  assert.equal(metadata._fileManifest?.version, 1); assert.equal(metadata._fileManifest?.files.length, 1);
+  const file = metadata._fileManifest!.files[0];
+  assert.equal(file.originalFilename, edinetArchiveFilename(info.source.docId, 1));
+  if (file.sha256 === info.zipSha256 && file.byteLength === info.zipBytes) {
+    throw new Error("再開情報は既に保管済み原本のSHAを束縛しています。通常の未確定解決を使ってください");
+  }
+  const files = await listPageFiles(before.id, "Files");
+  assert.equal(files.length, 1); assert.equal(files[0].kind, "file"); assert.equal(files[0].name, file.originalFilename);
+  const archived = Buffer.from(await downloadArchivedFile(files[0], "rebind対象の保管原本", { maxBytes: HOLDINGS_ZIP_MAX_BYTES }));
+  assert.equal(createHash("sha256").update(archived).digest("hex"), file.sha256, "保管原本の実bytesがmanifestと不一致です");
+  assert.equal(archived.length, file.byteLength);
+  const parsed = parseShareholdingsData(archived, info.source, { qualifySource: entries => verifyHoldingsSourceEntries(entries, info.source) });
+  assert.equal(parsed.status, "ok", "保管原本の再解析で保有明細を再現できません");
+  assert.equal(parsed.holderScope, "filer_only");
+  assert.equal(parsed.holdings.length, info.parsed, "保管原本の再解析件数が再開情報と不一致です");
+  assert.equal(holdingsFactsSha256(parsed.holdings), info.factsSha256, "保管原本の再解析factsが再開情報と不一致です");
+  const rows = await readHoldingPeriodRows(notionEnv.NOTION_STOCK_HOLDINGS_DB_ID(), info.source);
+  const verified = verifyCompletedHoldingsSource(info.source, info.ownerName, parsed, info.zipSha256, rows);
+  assert.equal(verified.status, "verified", `書込済み全行の読戻しが未成立です。${verified.status === "held" ? verified.reason : ""}`);
+  const rebound: RecoveryInfo = { ...info, zipSha256: file.sha256, zipBytes: file.byteLength };
+  await recordRecoveryInfo(args.archivePageId, rebound, "再開待ち",
+    `別取得ZIPのSHA束縛を保管済み原本へ付け替え (保管原本の再解析facts・書込済み${info.parsed}行の読戻し照合済み)。未確定を解消して再開待ちへ戻す`,
+    false, undefined, before, false, undefined, { zipSha256: info.zipSha256, zipBytes: info.zipBytes });
+  return { archivePageId: args.archivePageId, docId: info.source.docId, rows: info.parsed,
+    fromZipSha256: info.zipSha256, toZipSha256: file.sha256 };
 }
 
 export interface UnknownHoldingsSource {

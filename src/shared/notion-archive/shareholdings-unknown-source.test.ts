@@ -4,7 +4,7 @@ const sourceDb = createReportedSourceTestDb().db;
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HOLDINGS_DESCRIPTION, resumePendingShareholdings, publishVerifiedShareholdings } from "./shareholdings.js";
+import { HOLDINGS_DESCRIPTION, resumePendingShareholdings, publishVerifiedShareholdings, rebindUnknownSourceToArchived } from "./shareholdings.js";
 import { notionRequest } from "./client.js";
 import { queryUniqueRow, recordPrimaryData } from "./archive.js";
 import { listPageFiles } from "./page-file.js";
@@ -177,6 +177,53 @@ describe("normal unknown source isolation", () => {
       expect(result).toMatchObject({ usedRows: 0, resumed: 0, held: 1, pending: true,
         unknownSources: [{ archivePageId: unknown.id, reasonCode: "unknown_source_isolated" }] });
       expect(mutations).toEqual([]); expect(listPageFiles).toHaveBeenCalledTimes(1);
+    } finally { native.mockRestore(); }
+  });
+  it("rebind: variant-SHA unknown with fully written rows rebinds to archived SHA and returns to 再開待ち", async () => {
+    // 1897完了sourceを「別取得SHAで束縛された結果未確定」へ投影する明示mutation。
+    const variantSha = "f".repeat(64);
+    healthy.properties["保有明細状態"].select.name = "実行中（結果未確定）";
+    const checkpoint = info(healthy); checkpoint.zipSha256 = variantSha; checkpoint.sourceNextHoldingOffset = 0;
+    healthy.properties["保有明細再開情報"].rich_text = rt(JSON.stringify(checkpoint));
+    vi.mocked(listPageFiles).mockImplementation(async () =>
+      [{ name: "S100XT0W_xbrl.zip", kind: "file", url: healthy.properties.Files.files[0].file.url }]);
+    const original = vi.mocked(notionRequest).getMockImplementation()!;
+    vi.mocked(notionRequest).mockImplementation(async (method, path, body, requestOptions) => {
+      const response = await original(method, path, body, requestOptions);
+      if (method === "POST" && path.endsWith("/query") && sameId(path.split("/")[2], schema.id)) {
+        const cloned = structuredClone(response) as { results: Array<{ properties: Record<string, { rich_text?: Array<{ plain_text: string; text: { content: string } }> }> }> };
+        for (const row of cloned.results) {
+          const stamp = row.properties["出典原本SHA256"]?.rich_text;
+          if (Array.isArray(stamp)) for (const part of stamp) { part.plain_text = variantSha; part.text.content = variantSha; }
+        }
+        return cloned as never;
+      }
+      return response;
+    });
+    const native = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(Uint8Array.from(bytes("1897-S100XT0W.zip"))));
+    try {
+      const result = await rebindUnknownSourceToArchived({ archivePageId: healthy.id });
+      expect(result).toMatchObject({ docId: "S100XT0W", rows: 8, fromZipSha256: variantSha,
+        toZipSha256: "270f9135134788be8d380060a04dc546f982fcee1ff1954cd97b51c1b2e48c0f" });
+      expect(healthy.properties["保有明細状態"].select.name).toBe("再開待ち");
+      expect(info(healthy).zipSha256).toBe(result.toZipSha256);
+      expect(info(healthy).sourceNextHoldingOffset).toBe(0);
+      expect(mutations).toHaveLength(1);
+    } finally { native.mockRestore(); }
+  });
+  it("rebind: rows not verified under the variant SHA stops without mutation", async () => {
+    const variantSha = "f".repeat(64);
+    healthy.properties["保有明細状態"].select.name = "実行中（結果未確定）";
+    const checkpoint = info(healthy); checkpoint.zipSha256 = variantSha; checkpoint.sourceNextHoldingOffset = 0;
+    healthy.properties["保有明細再開情報"].rich_text = rt(JSON.stringify(checkpoint));
+    vi.mocked(listPageFiles).mockImplementation(async () =>
+      [{ name: "S100XT0W_xbrl.zip", kind: "file", url: healthy.properties.Files.files[0].file.url }]);
+    const native = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(Uint8Array.from(bytes("1897-S100XT0W.zip"))));
+    try {
+      // 行側の出典SHAは保管SHA (270f…) のまま = 旧束縛SHAでは全行照合が成立しない。
+      await expect(rebindUnknownSourceToArchived({ archivePageId: healthy.id })).rejects.toThrow("読戻しが未成立");
+      expect(mutations).toEqual([]);
+      expect(healthy.properties["保有明細状態"].select.name).toBe("実行中（結果未確定）");
     } finally { native.mockRestore(); }
   });
   it("full unknown-source POST drift stops even if healthy work already completed", async () => {
