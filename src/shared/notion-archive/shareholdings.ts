@@ -1806,6 +1806,87 @@ export async function rebindUnknownSourceToArchived(args: {
     fromZipSha256: info.zipSha256, toZipSha256: file.sha256 };
 }
 
+/**
+ * rebind済み (再開情報は保管済み原本のSHA束縛) だが明細行の出典SHAだけが
+ * 別取得のSHAのままで「要確認」に留まる source の明示修復。保管済み原本の
+ * 再解析と全行 (出典SHA以外) の完全一致を証明できた場合だけ、各行の
+ * 出典原本SHA256 1プロパティを保管済み原本のSHAへ付け替え、全行の読戻し
+ * 照合後に「再開待ち」へ戻す。他のプロパティ・行の追加削除・原本の再取得は
+ * しない。1行でも証明できなければ停止し、既に付け替えた行も含めて状態は
+ * 要確認のまま保持する (付け替え自体は出典SHA以外を変更しないため安全に
+ * 再実行できる)。
+ */
+export async function restampReboundSourceRows(args: {
+  archivePageId: string;
+}): Promise<{ archivePageId: string; docId: string; restamped: number; zipSha256: string }> {
+  notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
+  const dbId = await recoveryDatabase();
+  const before = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  assert.equal(before.properties["保有明細状態"]?.select?.name, "要確認",
+    "要確認でないsourceはrestamp対象ではありません");
+  const info = JSON.parse(richValue(before.properties["保有明細再開情報"])) as RecoveryInfo;
+  qualifyRecoveryPage(before, args.archivePageId, dbId, info.source);
+  const metadata = edinetArchiveNativeMetadata(JSON.parse(richValue(before.properties["Metadata"]))) as HoldingsArchiveMetadata;
+  assert.equal(metadata._fileManifest?.version, 1); assert.equal(metadata._fileManifest?.files.length, 1);
+  const file = metadata._fileManifest!.files[0];
+  assert.equal(file.originalFilename, edinetArchiveFilename(info.source.docId, 1));
+  assert.equal(info.zipSha256, file.sha256, "再開情報が保管済み原本のSHAを束縛していません。先に rebind-unknown-source を使ってください");
+  assert.equal(info.zipBytes, file.byteLength);
+  const files = await listPageFiles(before.id, "Files");
+  assert.equal(files.length, 1); assert.equal(files[0].kind, "file"); assert.equal(files[0].name, file.originalFilename);
+  const archived = Buffer.from(await downloadArchivedFile(files[0], "restamp対象の保管原本", { maxBytes: HOLDINGS_ZIP_MAX_BYTES }));
+  assert.equal(createHash("sha256").update(archived).digest("hex"), file.sha256, "保管原本の実bytesがmanifestと不一致です");
+  assert.equal(archived.length, file.byteLength);
+  const parsed = parseShareholdingsData(archived, info.source, { qualifySource: entries => verifyHoldingsSourceEntries(entries, info.source) });
+  assert.equal(parsed.status, "ok", "保管原本の再解析で保有明細を再現できません");
+  assert.equal(parsed.holderScope, "filer_only");
+  assert.equal(parsed.holdings.length, info.parsed, "保管原本の再解析件数が再開情報と不一致です");
+  assert.equal(holdingsFactsSha256(parsed.holdings), info.factsSha256, "保管原本の再解析factsが再開情報と不一致です");
+  const holdingsDbId = notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
+  const rows = await readHoldingPeriodRows(holdingsDbId, info.source);
+  const resolved = resolveHoldingRows(info.source, info.ownerName, parsed.holdings, parsed.holdings, rows);
+  assert.equal(resolved.status, "ready", "明細行の対応付けが成立しません");
+  let restamped = 0;
+  for (const [index, choice] of resolved.selected.entries()) {
+    const existing = choice.existing;
+    assert.ok(existing !== null && !choice.migrateLegacy, "全明細の既存照合済み行が揃っていません");
+    assert.equal(existing.properties["原本照合済"]?.checkbox, true, "原本照合済みでない行があります");
+    const holding = parsed.holdings[index];
+    const expected = { ...holdingProperties(info.source, info.ownerName, holding), ...sourceProperties(parsed, holding, info.zipSha256) };
+    const expectedChecked = Object.fromEntries(Object.entries(expected).filter(([name]) => !VALUATION_COLUMNS.has(name)));
+    const actualStamp = richValue(existing.properties["出典原本SHA256"]);
+    if (actualStamp === info.zipSha256) {
+      assertProperties(existing.properties, expectedChecked);
+      continue;
+    }
+    assert.match(actualStamp, /^[a-f0-9]{64}$/, "既存行の出典原本SHA256が不正です");
+    const { "出典原本SHA256": _stamp, ...expectedExceptStamp } = expectedChecked;
+    void _stamp;
+    assertProperties(existing.properties, expectedExceptStamp);
+    const fresh = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
+    assertSameHoldingPage(fresh, existing);
+    const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${existing.id}`,
+      { properties: { "出典原本SHA256": rt(info.zipSha256) } }, { singleAttempt: true });
+    assert.equal(ack.object, "page"); assert.equal(ack.id.replaceAll("-", ""), existing.id.replaceAll("-", ""), "出典SHA付け替えPATCH ACKが別行です");
+    const readback = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
+    assertProperties(readback.properties, expectedChecked);
+    for (const [name, value] of Object.entries(existing.properties)) {
+      if (name === "出典原本SHA256") continue;
+      assert.deepEqual(stableProperty(readback.properties[name]), stableProperty(value), "出典SHA付け替えで他propsを変更しません");
+    }
+    restamped++;
+  }
+  const freshRows = await readHoldingPeriodRows(holdingsDbId, info.source);
+  const verified = verifyCompletedHoldingsSource(info.source, info.ownerName, parsed, info.zipSha256, freshRows);
+  assert.ok(verified.status === "verified", `付け替え後の全行読戻しが未成立です。${verified.status === "held" ? verified.reason : ""}`);
+  const sourceBefore = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  assertSameHoldingPage(sourceBefore, before);
+  await recordRecoveryInfo(args.archivePageId, info, "再開待ち",
+    `明細行の出典原本SHA256を保管済み原本へ付け替え (対象${restamped}行・保管原本の再解析と全行読戻し照合済み)。通常publishの再開待ちへ戻す`,
+    false, undefined, sourceBefore);
+  return { archivePageId: args.archivePageId, docId: info.source.docId, restamped, zipSha256: info.zipSha256 };
+}
+
 export interface UnknownHoldingsSource {
   archivePageId: string; source: ShareholdingsSource; sourcePageSha256: string;
   reasonCode: "unknown_source_isolated"; reason: string;

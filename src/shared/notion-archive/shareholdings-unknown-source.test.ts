@@ -4,7 +4,7 @@ const sourceDb = createReportedSourceTestDb().db;
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HOLDINGS_DESCRIPTION, resumePendingShareholdings, publishVerifiedShareholdings, rebindUnknownSourceToArchived } from "./shareholdings.js";
+import { HOLDINGS_DESCRIPTION, resumePendingShareholdings, publishVerifiedShareholdings, rebindUnknownSourceToArchived, restampReboundSourceRows } from "./shareholdings.js";
 import { notionRequest } from "./client.js";
 import { queryUniqueRow, recordPrimaryData } from "./archive.js";
 import { listPageFiles } from "./page-file.js";
@@ -224,6 +224,73 @@ describe("normal unknown source isolation", () => {
       await expect(rebindUnknownSourceToArchived({ archivePageId: healthy.id })).rejects.toThrow("読戻しが未成立");
       expect(mutations).toEqual([]);
       expect(healthy.properties["保有明細状態"].select.name).toBe("実行中（結果未確定）");
+    } finally { native.mockRestore(); }
+  });
+  it("restamp: rebound source rows stamped with the variant SHA are restamped to the archived SHA", async () => {
+    const variantSha = "f".repeat(64);
+    const canonicalSha = "270f9135134788be8d380060a04dc546f982fcee1ff1954cd97b51c1b2e48c0f";
+    healthy.properties["保有明細状態"].select.name = "要確認";
+    const checkpoint = info(healthy); checkpoint.sourceNextHoldingOffset = 0;
+    healthy.properties["保有明細再開情報"].rich_text = rt(JSON.stringify(checkpoint));
+    type RowPage = { id: string; properties: Record<string, { rich_text?: Array<{ plain_text: string; text: { content: string } }> }> };
+    const store = structuredClone(read("1897-period-complete.json").rows) as RowPage[];
+    for (const row of store) {
+      const stamp = row.properties["出典原本SHA256"]?.rich_text;
+      if (Array.isArray(stamp)) for (const part of stamp) { part.plain_text = variantSha; part.text.content = variantSha; }
+    }
+    let rowPatches = 0;
+    const original = vi.mocked(notionRequest).getMockImplementation()!;
+    vi.mocked(notionRequest).mockImplementation(async (method, path, body, requestOptions) => {
+      const rowId = store.find(row => sameId(path.split("/").at(-1)!, row.id))?.id;
+      if (method === "POST" && path.endsWith("/query") && sameId(path.split("/")[2], schema.id)) {
+        return { object: "list", results: structuredClone(store), has_more: false, next_cursor: null } as never;
+      }
+      if (rowId !== undefined && method === "GET") return structuredClone(store.find(row => row.id === rowId)) as never;
+      if (rowId !== undefined && method === "PATCH") {
+        rowPatches++;
+        const row = store.find(r => r.id === rowId)!;
+        const stamp = (body as { properties: Record<string, { rich_text: Array<{ text: { content: string } }> }> }).properties["出典原本SHA256"].rich_text;
+        row.properties["出典原本SHA256"].rich_text = stamp.map(p => ({ type: "text", text: { content: p.text.content }, plain_text: p.text.content })) as never;
+        return { object: "page", id: rowId } as never;
+      }
+      return original(method, path, body, requestOptions);
+    });
+    vi.mocked(listPageFiles).mockImplementation(async () =>
+      [{ name: "S100XT0W_xbrl.zip", kind: "file", url: healthy.properties.Files.files[0].file.url }]);
+    const native = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(Uint8Array.from(bytes("1897-S100XT0W.zip"))));
+    try {
+      const result = await restampReboundSourceRows({ archivePageId: healthy.id });
+      expect(result).toMatchObject({ docId: "S100XT0W", restamped: 8, zipSha256: canonicalSha });
+      expect(rowPatches).toBe(8);
+      expect(healthy.properties["保有明細状態"].select.name).toBe("再開待ち");
+      for (const row of store) {
+        const stamp = row.properties["出典原本SHA256"]?.rich_text?.map(p => p.plain_text).join("");
+        if (stamp !== undefined && stamp !== "") expect([canonicalSha, variantSha]).toContain(stamp);
+      }
+    } finally { native.mockRestore(); }
+  });
+  it("restamp: a missing row stops without any row or source mutation", async () => {
+    healthy.properties["保有明細状態"].select.name = "要確認";
+    const checkpoint = info(healthy); checkpoint.sourceNextHoldingOffset = 0;
+    healthy.properties["保有明細再開情報"].rich_text = rt(JSON.stringify(checkpoint));
+    type RowPage = { id: string; properties: Record<string, unknown> };
+    const store = (structuredClone(read("1897-period-complete.json").rows) as RowPage[]).slice(1);
+    let rowPatches = 0;
+    const original = vi.mocked(notionRequest).getMockImplementation()!;
+    vi.mocked(notionRequest).mockImplementation(async (method, path, body, requestOptions) => {
+      if (method === "POST" && path.endsWith("/query") && sameId(path.split("/")[2], schema.id)) {
+        return { object: "list", results: structuredClone(store), has_more: false, next_cursor: null } as never;
+      }
+      if (method === "PATCH" && store.some(row => sameId(path.split("/").at(-1)!, row.id))) { rowPatches++; return { object: "page", id: path.split("/").at(-1) } as never; }
+      return original(method, path, body, requestOptions);
+    });
+    vi.mocked(listPageFiles).mockImplementation(async () =>
+      [{ name: "S100XT0W_xbrl.zip", kind: "file", url: healthy.properties.Files.files[0].file.url }]);
+    const native = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(Uint8Array.from(bytes("1897-S100XT0W.zip"))));
+    try {
+      await expect(restampReboundSourceRows({ archivePageId: healthy.id })).rejects.toThrow();
+      expect(rowPatches).toBe(0); expect(mutations).toEqual([]);
+      expect(healthy.properties["保有明細状態"].select.name).toBe("要確認");
     } finally { native.mockRestore(); }
   });
   it("full unknown-source POST drift stops even if healthy work already completed", async () => {
