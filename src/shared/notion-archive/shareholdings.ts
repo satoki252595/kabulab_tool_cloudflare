@@ -1748,8 +1748,14 @@ export interface UnknownHoldingsSource {
   reasonCode: "unknown_source_isolated"; reason: string;
 }
 
-/** 未知sourceを同定して隔離する。原本bytes/holding行は読まず、旧markerを変更しない。 */
-function qualifyUnknownHoldingsSource(page: HoldingPage, dbId: string): UnknownHoldingsSource {
+/**
+ * 未知sourceを同定して隔離する。通常は原本bytes/holding行は読まず、旧markerを
+ * 変更しない。例外: manifest と再開情報の生SHAが食い違う場合は、保管済み
+ * 原本を読み戻して再解析し、全facts束縛の一致で中身同一を証明できたときだけ
+ * 資格を認める (EDINET type1 ZIP は再取得毎にコンテナのタイムスタンプが
+ * 変わり生バイト列が一致しないため、再開情報が別取得のSHAを束縛しうる)。
+ */
+async function qualifyUnknownHoldingsSource(page: HoldingPage, dbId: string): Promise<UnknownHoldingsSource> {
   assert.ok(page.properties?.["保有明細再開情報"], "結果未確定sourceの再開情報が欠けています");
   const info = JSON.parse(richValue(page.properties["保有明細再開情報"])) as RecoveryInfo;
   assert.match(info.source.docId, /^S[0-9A-Z]{7}$/); assert.match(info.source.stockCode, /^[0-9]{3}[0-9A-Z]$/);
@@ -1775,13 +1781,29 @@ function qualifyUnknownHoldingsSource(page: HoldingPage, dbId: string): UnknownH
   assert.equal(metadata._fileManifest?.version, 1); assert.equal(metadata._fileManifest?.files.length, 1);
   const file = metadata._fileManifest!.files[0];
   assert.equal(file.originalFilename, edinetArchiveFilename(info.source.docId, 1));
-  assert.equal(file.sha256, info.zipSha256); assert.equal(file.byteLength, info.zipBytes);
+  if (file.sha256 !== info.zipSha256 || file.byteLength !== info.zipBytes) {
+    // 生SHA不一致は即不適格にせず、保管済み原本 (manifest 束縛) の再解析が
+    // 再開情報の全facts束縛を再現する場合だけ中身同一の別バイト列として
+    // 資格を認める。再現できなければ不一致として停止する (黙って同一視しない)。
+    const files = await listPageFiles(page.id, "Files");
+    assert.equal(files.length, 1); assert.equal(files[0].kind, "file"); assert.equal(files[0].name, file.originalFilename);
+    const archived = Buffer.from(await downloadArchivedFile(files[0], "結果未確定sourceの保管原本", { maxBytes: HOLDINGS_ZIP_MAX_BYTES }));
+    assert.equal(createHash("sha256").update(archived).digest("hex"), file.sha256, "保管原本の実bytesがmanifestと不一致です");
+    assert.equal(archived.length, file.byteLength);
+    const reparsed = parseShareholdingsData(archived, info.source, { qualifySource: entries => verifyHoldingsSourceEntries(entries, info.source) });
+    assert.equal(reparsed.status, "ok", "保管原本の再解析で保有明細を再現できません");
+    assert.equal(reparsed.holderScope, "filer_only");
+    assert.equal(reparsed.holdings.length, info.parsed, "保管原本の再解析件数が再開情報と不一致です");
+    assert.equal(holdingsFactsSha256(reparsed.holdings), info.factsSha256, "保管原本の再解析factsが再開情報と不一致です");
+  }
   const attachments = page.properties["Files"] as { type?: unknown; files?: Array<{ name?: unknown; type?: unknown }> };
   assert.equal(attachments.type, "files"); assert.ok(Array.isArray(attachments.files)); assert.equal(attachments.files.length, 1);
   assert.equal(attachments.files[0].type, "file"); assert.equal(attachments.files[0].name, file.originalFilename);
   const fetchedAt = page.properties["Fetched At"]?.date?.start;
   assert.ok(typeof fetchedAt === "string" && Number.isFinite(Date.parse(fetchedAt)));
-  if (metadata.sourceSha256 !== undefined) assert.equal(metadata.sourceSha256, info.zipSha256);
+  // sourceSha256 は保管時点の原本SHA (manifest と同値が正本)。再開情報が
+  // 別取得のSHAを束縛している場合は上の再解析証明を経た場合だけここへ来る。
+  if (metadata.sourceSha256 !== undefined) assert.equal(metadata.sourceSha256, file.sha256);
   return { archivePageId: page.id, source: info.source,
     sourcePageSha256: createHash("sha256").update(JSON.stringify({ id: page.id, parent: page.parent, created_time: page.created_time,
       last_edited_time: page.last_edited_time, properties: stableProperties(page.properties) })).digest("hex"),
@@ -1796,12 +1818,14 @@ async function readUnknownHoldingsSources(dbId: string): Promise<Array<{ page: H
   assert.equal(unknown.has_more, false, "結果未確定sourceの全体を有限枠内で識別できません");
   assert.equal(unknown.next_cursor, null); assert.ok(unknown.results.length <= 5, "結果未確定sourceの隔離枠5通を超えています");
   const identities = new Set<string>(), ids = new Set<string>(), docs = new Set<string>();
-  return unknown.results.map(page => {
-    const hold = qualifyUnknownHoldingsSource(page, dbId), key = JSON.stringify([hold.source.stockCode, hold.source.fiscalYearEnd]), id = page.id.replaceAll("-", "");
+  const qualified: Array<{ page: HoldingPage; hold: UnknownHoldingsSource }> = [];
+  for (const page of unknown.results) {
+    const hold = await qualifyUnknownHoldingsSource(page, dbId), key = JSON.stringify([hold.source.stockCode, hold.source.fiscalYearEnd]), id = page.id.replaceAll("-", "");
     assert(!identities.has(key) && !ids.has(id) && !docs.has(hold.source.docId), "結果未確定sourceのID/文書/提出者・期末が重複しています");
     identities.add(key); ids.add(id); docs.add(hold.source.docId);
-    return { page, hold };
-  });
+    qualified.push({ page, hold });
+  }
+  return qualified;
 }
 
 async function assertNoUnknownHoldingPeriod(source: ShareholdingsSource, archivePageId: string): Promise<void> {

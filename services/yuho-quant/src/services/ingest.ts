@@ -38,9 +38,11 @@ import { downloadDocument, EdinetNotFoundError, EdinetDocumentFetchError } from 
 import {
   assertNoMetadataOnly,
   checkDocCustody,
+  readSavedEdinetZip,
   recordEdinetZip,
   type DocCustody,
 } from "./edinet/archive.js";
+import { zipContentsEqual } from "./edinet/zip.js";
 import { edinetArchiveMetadata } from "./edinet/archive-metadata.js";
 import type { IssuedShareObservation } from "./edinet/issued-shares.js";
 import { parseEdinetCsvZip } from "./edinet/csv.js";
@@ -544,15 +546,36 @@ export async function ingestDocument(
         metadata,
         force,
       });
+      // EDINET type1 ZIP は再取得毎にコンテナのタイムスタンプが変わり生
+      // バイト列が一致しない。既保管 (skipped_existing) の場合は保管済み
+      // 原本の bytes を正本として保有明細 publish・省略証拠の SHA 束縛に
+      // 使う。今回取得分とは中身 (全エントリの名前+展開後バイト列) の
+      // 完全一致を証明できた場合だけ切り替え、証明できなければ停止する
+      // (publishVerifiedShareholdings の「同一bytes」契約を、保管済み
+      // 原本が正本のケースでも満たすため)。新規保管の場合は
+      // recordEdinetZip が full-bytes SHA 照合済みの今回取得分が正本。
+      let holdingsZip: Buffer = xbrlZip;
+      if (archivedType1.outcome === "skipped_existing") {
+        const saved = await readSavedEdinetZip(doc.docID, 1);
+        if (saved.pageId.replaceAll("-", "") !== archivedType1.pageId.replaceAll("-", "")) {
+          throw new Error(`[ingest] 保管済みtype1原本のpageIdが記録結果と不一致のため停止: docID=${doc.docID}`);
+        }
+        if (saved.sha256 !== (await sha256HexBytes(new Uint8Array(xbrlZip)))) {
+          if (!zipContentsEqual(saved.bytes, xbrlZip)) {
+            throw new Error(`[ingest] 保管済みtype1原本と今回取得ZIPの中身が不一致のため停止: docID=${doc.docID}`);
+          }
+          holdingsZip = saved.bytes;
+        }
+      }
       if (overseasOmission !== undefined) {
         overseasOmissionJson = serializeOverseasOmission({ docId: doc.docID, edinetCode: doc.edinetCode, periodEnd,
           archivePageId: archivedType1.pageId,
           archiveManifest: archivedType1.manifestMatch === "unknown" ? "unknown" : "known",
-          zipSha256: await sha256HexBytes(new Uint8Array(xbrlZip)),
+          zipSha256: await sha256HexBytes(new Uint8Array(holdingsZip)),
           omission: overseasOmission });
       }
       const holdings = await publishVerifiedShareholdings({ sourceDb: db, source: { docId: doc.docID, stockCode,
-        edinetCode: doc.edinetCode, fiscalYearEnd: periodEnd }, ownerName: doc.filerName, zip: xbrlZip,
+        edinetCode: doc.edinetCode, fiscalYearEnd: periodEnd }, ownerName: doc.filerName, zip: holdingsZip,
         archivePageId: archivedType1.pageId, maxRows: 100, budget: args.holdingsBudget,
         observeIssuedShares: args.observeIssuedShares,
         issuedSharesFilingDateEvidence: { rawSubmitDateTime: doc.submitDateTime, provenance: "same-edinet-document" } });

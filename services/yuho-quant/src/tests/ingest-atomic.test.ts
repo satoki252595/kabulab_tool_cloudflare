@@ -67,6 +67,7 @@ import {
   validateOverseasSaveSet,
 } from "../services/overseas-parser.js";
 import { extractTextSections } from "../services/edinet/text-sections.js";
+import { readSavedEdinetZip } from "../services/edinet/archive.js";
 import type { EdinetDoc } from "../services/edinet/types.js";
 import { retireStockTextRow } from "../../../../src/shared/notion-archive/index.js";
 import { publishVerifiedShareholdings } from "../../../../src/shared/notion-archive/shareholdings.js";
@@ -88,6 +89,11 @@ vi.mock("../services/edinet/order-parser.js", async (importOriginal) => {
 vi.mock("../services/overseas-parser.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../services/overseas-parser.js")>();
   return { ...mod, parseOverseasData: vi.fn() };
+});
+vi.mock("../services/edinet/archive.js", async (importOriginal) => {
+  const mod =
+    await importOriginal<typeof import("../services/edinet/archive.js")>();
+  return { ...mod, readSavedEdinetZip: vi.fn() };
 });
 vi.mock("../services/edinet/text-sections.js", async (importOriginal) => {
   const mod =
@@ -254,6 +260,19 @@ function resetNotion(): void {
         .map((k) => ({ key: k, fileCount: 1, status: "recorded", metadata: {} }))
   );
   vi.mocked(verifyArchivedAttachments).mockResolvedValue(undefined);
+  // skipped_existing 時は保管済み原本が正本。downloadDocument と同じ bytes を返す。
+  vi.mocked(readSavedEdinetZip).mockReset();
+  vi.mocked(readSavedEdinetZip).mockImplementation(async (docID: string, type: 1 | 5) => {
+    const bytes = Buffer.from("unused-by-parser-mocks");
+    const { createHash } = await import("node:crypto");
+    return {
+      pageId: `page-${docID}:type${type}`,
+      bytes,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      metadata: {},
+      originalManifest: "known" as const,
+    };
+  });
 }
 
 /** 指定 docID の T5+T1 を保管済みとして事前 seed する (custody 完備の再現)。 */

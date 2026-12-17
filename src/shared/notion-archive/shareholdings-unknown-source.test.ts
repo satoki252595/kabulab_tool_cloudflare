@@ -141,13 +141,43 @@ describe("normal unknown source isolation", () => {
     }
     if (change === "missing-facts") { const value = info(unknown); delete value.factsSha256; unknown.properties["保有明細再開情報"].rich_text = rt(JSON.stringify(value)); }
     if (change === "wrong-key") unknown.properties.Key.title = rt("S100XT0W:type1");
+    if (change === "wrong-manifest") {
+      // manifest 自体が誤り (実bytesと不一致) のケースは、保管原本の読戻し
+      // 証明でも救済されず従来どおり停止する。読戻し自体は中身同一の別
+      // バイト列 (再取得でSHAだけ変わる) と区別するために行う。
+      vi.mocked(listPageFiles).mockImplementation(async () =>
+        [{ name: "S100Y1XP_xbrl.zip", kind: "file", url: unknown.properties.Files.files[0].file.url }]);
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(Uint8Array.from(
+        readFileSync(new URL("../../../services/yuho-quant/src/tests/fixtures/holdings-pending1911/1911-S100Y1XP.zip", import.meta.url)))));
+    }
     if (change === "duplicate") unknownPages.push(structuredClone(unknown));
     if (change === "too-many") unknownPages = Array.from({ length: 6 }, () => structuredClone(unknown));
     if (change === "collision") { const value = info(healthy); value.source = info(unknown).source; healthy.properties["保有明細再開情報"].rich_text = rt(JSON.stringify(value)); }
     if (change === "invalid-doc" || change === "invalid-code") await expect(resumePendingShareholdings(options)).rejects.toThrow("regular expression");
     else await expect(resumePendingShareholdings(options)).rejects.toThrow();
-    expect(mutations).toEqual([]); expect(listPageFiles).not.toHaveBeenCalled(); expect(recordPrimaryData).not.toHaveBeenCalled();
+    expect(mutations).toEqual([]); expect(recordPrimaryData).not.toHaveBeenCalled();
+    // wrong-manifest だけは中身同一の別バイト列と区別するため保管原本を
+    // 1回読み戻す (証明できず停止する)。他の不適格は原本を読まない。
+    if (change === "wrong-manifest") expect(listPageFiles).toHaveBeenCalledTimes(1);
+    else expect(listPageFiles).not.toHaveBeenCalled();
     if (change === "network") expect(unknownGets).toBe(1);
+  });
+  it("info bound to another download's SHA (same contents) still isolates by archived-bytes facts proof", async () => {
+    // EDINET type1 ZIP は再取得毎に生バイト列が変わる。再開情報が別取得の
+    // SHAを束縛していても、保管済み原本の再解析が全factsを再現すれば隔離できる。
+    queued = false;
+    const value = info(unknown); value.zipSha256 = "f".repeat(64);
+    unknown.properties["保有明細再開情報"].rich_text = rt(JSON.stringify(value));
+    vi.mocked(listPageFiles).mockImplementation(async () =>
+      [{ name: "S100Y1XP_xbrl.zip", kind: "file", url: unknown.properties.Files.files[0].file.url }]);
+    const native = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(Uint8Array.from(
+      readFileSync(new URL("../../../services/yuho-quant/src/tests/fixtures/holdings-pending1911/1911-S100Y1XP.zip", import.meta.url)))));
+    try {
+      const result = await resumePendingShareholdings(options);
+      expect(result).toMatchObject({ usedRows: 0, resumed: 0, held: 1, pending: true,
+        unknownSources: [{ archivePageId: unknown.id, reasonCode: "unknown_source_isolated" }] });
+      expect(mutations).toEqual([]); expect(listPageFiles).toHaveBeenCalledTimes(1);
+    } finally { native.mockRestore(); }
   });
   it("full unknown-source POST drift stops even if healthy work already completed", async () => {
     queued = false; fault = "drift";
