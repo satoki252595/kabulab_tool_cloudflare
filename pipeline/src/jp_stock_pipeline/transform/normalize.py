@@ -92,6 +92,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "OperatingIncomeIFRS",
         "OperatingProfitIFRS",
         "OperatingProfitLossIFRS",
+        "OperatingIncomeLossUSGAAPSummaryOfBusinessResults",
+        "OperatingProfitLossIFRSKeyFinancialData",
     ),
     "ordinary_income": (
         # 税引前利益は経常利益と同義ではない。IFRSの実績/予想も代用しない。
@@ -128,6 +130,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "BasicEarningsLossPerShareSummaryOfBusinessResults",
         "BasicEarningsLossPerShareIFRSSummaryOfBusinessResults",
         "BasicEarningsLossPerShareIFRS",
+        "BasicEarningsLossPerShareUSGAAPSummaryOfBusinessResults",
+        "NetIncomePerUnitREIT",  # 1口当たり当期純利益
     ),
     "bps": (
         "NetAssetsPerShare",
@@ -138,6 +142,9 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         # 名称にRatioがあるが、EDINET原本は「1株当たり親会社所有者帰属持分」
         # (JPYPerShares)。自己資本比率の要素ではない。
         "EquityToAssetRatioIFRSSummaryOfBusinessResults",
+        "EquityAttributableToOwnersOfParentPerShareUSGAAPSummaryOfBusinessResults",
+        "ShareholdersEquityPerShareUS",
+        "NetAssetsPerUnitREIT",  # 1口当たり純資産
     ),
     "equity_ratio_pct": (
         "CapitalAdequacyRatio",
@@ -146,6 +153,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "EquityAttributableToOwnersOfParentToTotalAssetsRatioIFRS",
         "EquityToAssetRatioSummaryOfBusinessResults",
         "RatioOfOwnersEquityToGrossAssetsIFRSSummaryOfBusinessResults",
+        "EquityToAssetRatioUSGAAPSummaryOfBusinessResults",
+        "ShareholdersEquityRatioUS",
     ),
     # EDINET/TDnetの原本に直接あるROEだけを使う。利益/自己資本から推計しない。
     # TDnet短信の自己資本当期純利益率もpure小数で、同じ期・連結区分を守る。
@@ -153,12 +162,17 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "RateOfReturnOnEquitySummaryOfBusinessResults",
         "RateOfReturnOnEquityIFRSSummaryOfBusinessResults",
         "NetIncomeToShareholdersEquityRatio",
+        "RateOfReturnOnEquityUSGAAPSummaryOfBusinessResults",
+        "ProfitToEquityAttributableToOwnersOfParentRatioIFRS",
+        "NetIncomeToUnitholdersEquityRatioREIT",
     ),
     "cf_operating": (
         "CashFlowsFromOperatingActivities",
         "NetCashProvidedByUsedInOperatingActivities",
         "CashFlowsFromUsedInOperatingActivitiesIFRS",
         "CashFlowsFromUsedInOperatingActivitiesIFRSSummaryOfBusinessResults",
+        "CashFlowsFromUsedInOperatingActivitiesUSGAAPSummaryOfBusinessResults",
+        "CashFlowsFromOperatingActivitiesIFRS",
     ),
     "cf_investing": (
         "CashFlowsFromInvestingActivities",
@@ -170,17 +184,24 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "NetCashProvidedByUsedInInvestingActivitiesSummaryOfBusinessResults",
         "CashFlowsFromUsedInInvestingActivitiesIFRS",
         "CashFlowsFromUsedInInvestingActivitiesIFRSSummaryOfBusinessResults",
+        "CashFlowsFromUsedInInvestingActivitiesUSGAAPSummaryOfBusinessResults",
+        "CashFlowsFromInvestingActivitiesIFRS",
     ),
     "cf_financing": (
         "CashFlowsFromFinancingActivities",
         "NetCashProvidedByUsedInFinancingActivities",
         "CashFlowsFromUsedInFinancingActivitiesIFRS",
         "CashFlowsFromUsedInFinancingActivitiesIFRSSummaryOfBusinessResults",
+        "CashFlowsFromUsedInFinancingActivitiesUSGAAPSummaryOfBusinessResults",
+        "CashFlowsFromFinancingActivitiesIFRS",
     ),
     "dps": (
         "DividendPerShare",
         "DistributionsPerUnit",
         "DividendPaidPerShareSummaryOfBusinessResults",
+        # REIT の1口当たり分配金。利益超過分配金があれば、それを含む額を使う。
+        "DistributionsPerUnitIncludingDistributionsInExcessOfProfitREIT",
+        "DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT",
     ),
 }
 
@@ -326,7 +347,8 @@ def _unit_allowed(unit: str, field: str) -> bool:
     if field in _RATIO_FIELDS:
         return unit == "pure"
     if field in _PER_SHARE_FIELDS:
-        return unit in ("JPY/shares", "JPYPerShares")
+        # JPY/positiveInteger は REIT の1口当たり。
+        return unit in ("JPY/shares", "JPYPerShares", "JPY/positiveInteger")
     return unit in ("JPY", "円")
 
 

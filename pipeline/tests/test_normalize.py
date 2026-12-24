@@ -308,6 +308,47 @@ class TestRevenueUnderOtherNames:
         )
         assert (record.consolidated, record.net_sales, record.net_income) == ("連結", None, 7.0)
 
+    @pytest.mark.parametrize(("field", "element", "value", "expected"), [
+        ("operating_income", "OperatingIncomeLossUSGAAPSummaryOfBusinessResults", "9", 9.0),
+        ("eps", "BasicEarningsLossPerShareUSGAAPSummaryOfBusinessResults", "12.3", 12.3),
+        ("bps", "EquityAttributableToOwnersOfParentPerShareUSGAAPSummaryOfBusinessResults", "456", 456.0),
+        ("bps", "ShareholdersEquityPerShareUS", "456", 456.0),
+        ("equity_ratio_pct", "EquityToAssetRatioUSGAAPSummaryOfBusinessResults", "0.5", 50.0),
+        ("equity_ratio_pct", "ShareholdersEquityRatioUS", "0.5", 50.0),
+        ("roe_pct", "RateOfReturnOnEquityUSGAAPSummaryOfBusinessResults", "0.25", 25.0),
+        ("roe_pct", "ProfitToEquityAttributableToOwnersOfParentRatioIFRS", "0.25", 25.0),
+        ("cf_operating", "CashFlowsFromUsedInOperatingActivitiesUSGAAPSummaryOfBusinessResults", "5", 5.0),
+        ("cf_investing", "CashFlowsFromUsedInInvestingActivitiesUSGAAPSummaryOfBusinessResults", "-5", -5.0),
+        ("cf_financing", "CashFlowsFromUsedInFinancingActivitiesUSGAAPSummaryOfBusinessResults", "5", 5.0),
+        ("cf_operating", "CashFlowsFromOperatingActivitiesIFRS", "5", 5.0),
+        ("cf_investing", "CashFlowsFromInvestingActivitiesIFRS", "-5", -5.0),
+        ("cf_financing", "CashFlowsFromFinancingActivitiesIFRS", "5", 5.0),
+    ])
+    def test_米国基準の有報とIFRSの短信の項目を読む(self, field, element, value, expected):
+        assert getattr(self._record({"element": element, "value": value} | self.ANNUAL), field) == expected
+
+    def test_REITの1口当たりの値を読む(self):
+        scope = {"consolidated": "単体", "period_end": "2026-08-31", "instant_date": ""}
+        actual = scope | {"context_ref": "CurrentYearDuration_NonConsolidatedMember_ResultMember"}
+        per_unit = actual | {"unit": "JPY/positiveInteger"}
+        rows = [
+            {"element": "OperatingRevenuesREIT", "value": "1000"} | actual,
+            {"element": "NetIncomePerUnitREIT", "value": "3000"} | per_unit,
+            {"element": "NetIncomeToUnitholdersEquityRatioREIT", "value": "0.03"} | actual,
+            {"element": "NetAssetsPerUnitREIT", "value": "110000", "period_end": "",
+             "instant_date": "2026-08-31", "unit": "JPY/positiveInteger", "consolidated": "単体",
+             "context_ref": "CurrentYearInstant_NonConsolidatedMember_ResultMember"},
+            {"element": "DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT",
+             "value": "3000"} | per_unit,
+        ]
+        record = tidy_to_financial_record(tidy_frame(rows), "1001", prov())
+        assert (record.net_sales, record.eps, record.bps, record.roe_pct, record.dps_actual) == (
+            1000.0, 3000.0, 110000.0, 3.0, 3000.0
+        )
+        rows.append({"element": "DistributionsPerUnitIncludingDistributionsInExcessOfProfitREIT",
+                     "value": "3300"} | per_unit)
+        assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).dps_actual == 3300.0
+
     def test_会社予想も同じ名前で読む(self):
         record = self._record({
             "element": "OperatingRevenuesIFRS", "value": "300", "consolidated": "連結",
