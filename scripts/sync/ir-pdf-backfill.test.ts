@@ -12,8 +12,11 @@ describe("適時開示 PDF 補完 CLI の引数", () => {
     expect(parseIrPdfBackfillArgs(["--shard=2/3", "--since=2026-06-01", "--until=2026-06-30", "--limit=20", "--budget-min=5"], now)).toEqual({
       from: new Date("2026-06-01T00:00:00+09:00"), toExclusive: new Date("2026-07-01T00:00:00+09:00"), shard: { part: 1, of: 3 }, limit: 20, deadlineMs: now + 5 * 60_000 });
   });
+  it("再点検の基準は分までのJST日時で受け取る", () => {
+    expect(parseIrPdfBackfillArgs(["--recheck-before=2026-12-24T22:05"], now).recheckBefore).toEqual(new Date("2026-12-24T22:05:00+09:00"));
+  });
   it.each([["--since=2026-02-30"], ["--since=2026-6-1"], ["--since=2026-07-01", "--until=2026-06-30"], ["--shard=3/2"], ["--shard=0/3"], ["--limit=0"],
-    ["--budget-min=331"], ["--budget-min=1.5"], ["--force=1"], ["--limit=1", "--limit=2"], ["2026-06-01"]])("受け付けない指定は実行前に止める (%s)", (...args) => {
+    ["--budget-min=331"], ["--budget-min=1.5"], ["--force=1"], ["--recheck-before=2026-12-25T00:11"], ["--recheck-before=2026-12-24"], ["--recheck-before=2026-02-30T00:00"], ["--limit=1", "--limit=2"], ["2026-06-01"]])("受け付けない指定は実行前に止める (%s)", (...args) => {
     expect(() => parseIrPdfBackfillArgs(args, now)).toThrow();
   });
 });

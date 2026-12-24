@@ -9,6 +9,10 @@
 #
 # 銘柄で分担した 3 つの job が並ぶ。Notion の通信は合計で 1 job 分（2.5 回/秒）に収める。
 # 1 job は最長 6 時間（GitHub の上限）。終わらなければ次回が続きから始める。
+#
+# recheck_before を指定した手動起動だけは、保存済みの本文を読み直して抜けを補う
+# （services/ir-catalog/src/services/disclosure-text-recheck.ts 冒頭を参照）。触る行が
+# 重ならず、Notion もほとんど使わないので、毎日の補完とは並べて動かしてよい。
 name: ir_pdf_backfill
 
 on:
@@ -32,9 +36,13 @@ on:
         description: "job ごとに新しい開示へ進む時間の上限（分、最大 330）"
         type: string
         default: "270"
+      recheck_before:
+        description: "保存済みの本文を読み直す。この JST 日時 YYYY-MM-DDTHH:MM より前に判定した分が対象。空なら補完だけ"
+        type: string
+        default: ""
 
 concurrency:
-  group: ir_pdf_backfill
+  group: ir_pdf_backfill${{ inputs.recheck_before != '' && '_recheck' || '' }}
   cancel-in-progress: false
   queue: max
 
@@ -71,6 +79,7 @@ jobs:
           UNTIL: ${{ inputs.until }}
           LIMIT: ${{ inputs.limit }}
           BUDGET_MIN: ${{ inputs.budget_min }}
+          RECHECK_BEFORE: ${{ inputs.recheck_before }}
         run: |
           set -euo pipefail
           # 値の検査は CLI が行う。空の指定は渡さず、CLI の既定に任せる。
@@ -79,6 +88,7 @@ jobs:
           [ -z "${UNTIL:-}" ] || args+=("--until=$UNTIL")
           [ -z "${LIMIT:-}" ] || args+=("--limit=$LIMIT")
           [ -z "${BUDGET_MIN:-}" ] || args+=("--budget-min=$BUDGET_MIN")
+          [ -z "${RECHECK_BEFORE:-}" ] || args+=("--recheck-before=$RECHECK_BEFORE")
           pnpm ingest:ir-pdf-backfill "${args[@]}"
 
       - name: 失敗したら Issue を立てる

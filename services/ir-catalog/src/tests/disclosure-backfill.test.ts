@@ -10,8 +10,15 @@ vi.mock("../../../../src/shared/notion-archive/index.js", () => ({
 vi.mock("../../../../src/shared/db/active-equity.js", () => ({
   loadIngestCodeToId: vi.fn(async () => new Map([["1001", 1], ["1002", 2], ["1003", 3], ["1004", 4]])),
 }));
+// 公開先の PDF は、本文そのものを bytes とみなす。通信・抽出・待ち時間は模す。
+vi.mock("../services/official-pdf.js", async (original) => ({ ...(await original<object>()), downloadPdf: vi.fn(), fetchOfficialPdf: vi.fn() }));
+vi.mock("../services/pdf-sentiment/index.js", () => ({ classifyPdfSentimentWithText: vi.fn(async (bytes: Uint8Array) => ({
+  result: { sentiment: "skipped", method: null, score: null }, text: new TextDecoder().decode(bytes) || null })) }));
+vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => undefined) }));
 import { upsertDisclosuresByStock } from "../../../../src/shared/notion-archive/index.js";
 import { backfillUnsavedDisclosures, type DisclosureBackfillInput } from "../services/disclosure-backfill.js";
+import { keepsEveryCharacter, recheckDisclosureTexts } from "../services/disclosure-text-recheck.js";
+import { fetchOfficialPdf } from "../services/official-pdf.js";
 
 const DDL = `
 CREATE TABLE ir_disclosures (
@@ -139,5 +146,67 @@ describe("過去の適時開示の PDF・本文の補完", () => {
     { from: new Date("2026-09-01T00:00:00+09:00") }, { shard: { part: 3, of: 3 } }, { shard: { part: 0, of: 0 } }, { limit: 0 }, { deadlineMs: NaN },
   ])("不正な指定は D1 を読む前に止める (%j)", async (change) => {
     await expect(run(change)).rejects.toThrow("不正"); expect(upsertDisclosuresByStock).not.toHaveBeenCalled();
+  });
+});
+
+describe("保存済み本文の再点検", () => {
+  const judgedBefore = new Date("2026-12-24T22:00:00+09:00");
+  let published: Map<string, string | "transient">;
+  const judged = (tdnetId: string) => sqlite.prepare("SELECT pdf_sentiment_at at FROM ir_disclosures WHERE tdnet_id=?").get(tdnetId)!.at as number;
+  /** 判定まで済んだ保存済みの行。text を省くと「本文なし」。 */
+  function saved(tdnetId: string, stockId: number, now: string | "transient" | null, text?: string, at = judgedBefore.getTime() / 1000 - 1) {
+    add(tdnetId, stockId, "2026-05-10", { page: `page-${tdnetId}`, status: text === undefined ? "no_text" : "ok", text });
+    sqlite.prepare("UPDATE ir_disclosures SET pdf_sentiment='skipped', pdf_sentiment_at=? WHERE tdnet_id=?").run(at, tdnetId);
+    if (now !== null) published.set(tdnetId, now);
+  }
+  const recheck = (change: Partial<DisclosureBackfillInput> = {}) => recheckDisclosureTexts(db(), { judgedBefore,
+    from: new Date("2026-05-01T00:00:00+09:00"), toExclusive: new Date("2026-09-01T00:00:00+09:00"),
+    shard: { part: 0, of: 1 }, deadlineMs: Date.now() + 60_000, ...change });
+  beforeEach(() => {
+    published = new Map();
+    vi.mocked(fetchOfficialPdf).mockImplementation(async (url) => {
+      const text = published.get(/([^/]+)\.pdf$/.exec(url)![1]);
+      return text === undefined ? { status: "unavailable", attempts: [] } : text === "transient" ? { status: "transient", attempts: [] }
+        : { status: "available", bytes: new TextEncoder().encode(text), sha256: "", retrievedAt: "", resolvedUrl: url, source: "jpx", attempts: [] };
+    });
+  });
+
+  it("抜けていた本文だけを保管原本から書き替え、同じ本文は判定時刻だけを進め、次の実行では対象が無くなる", async () => {
+    saved("same", 1, "本文same", "本文same"); saved("cut", 1, "本文cut", "文 ut"); saved("blank", 2, "本文blank"); saved("image", 2, "");
+    saved("newer", 1, "本文newer", "文", judgedBefore.getTime() / 1000); add("unsaved", 1, "2026-05-10");
+    expect(await recheck()).toEqual({ targets: { stocks: 2, disclosures: 4 }, same: 2, repaired: 2, noSource: 0, conflicts: [], failures: [], reachedDeadline: false });
+    expect(sent()).toEqual([["cut"], ["blank"]]);
+    expect(vi.mocked(upsertDisclosuresByStock).mock.calls.every(([input]) => input.rejudgePdf)).toBe(true);
+    for (const id of ["same", "cut", "blank"]) expect(stored(id)).toEqual({ page: `page-${id}`, status: "ok", text: `本文${id}` });
+    expect(stored("image")).toMatchObject({ status: "no_text", text: null }); expect(stored("newer")).toMatchObject({ text: "文" });
+    for (const id of ["same", "cut", "blank", "image"]) expect(judged(id)).toBeGreaterThan(judgedBefore.getTime() / 1000);
+    expect((await recheck()).targets).toEqual({ stocks: 0, disclosures: 0 });
+  });
+
+  it("前の本文の文字が残らない開示と、公開先に無い開示は触らず、件数を知らせて次回も対象に残す", async () => {
+    saved("other", 1, "本文other", "別の本文"); saved("gone", 1, null, "本文gone"); saved("unreadable", 1, "", "本文unreadable");
+    expect(await recheck()).toMatchObject({ same: 0, repaired: 0, noSource: 1, conflicts: ["other", "unreadable"], failures: [] });
+    expect(sent()).toEqual([]);
+    expect(stored("other")).toMatchObject({ text: "別の本文" }); expect(stored("unreadable")).toMatchObject({ status: "ok", text: "本文unreadable" });
+    expect((await recheck()).targets.disclosures).toBe(3);
+  });
+
+  it("保管原本から読んだ本文が公開先と違うときと、書込の失敗は、失敗として知らせる", async () => {
+    saved("differs", 1, "本文differsと続き", "文"); saved("broken", 2, "本文broken", "文"); failing.add("broken");
+    const result = await recheck();
+    expect(result).toMatchObject({ repaired: 0, failures: [{ tdnetId: "differs" }, { tdnetId: "broken", message: "書込失敗 broken" }] });
+    expect(stored("broken")).toMatchObject({ text: "文" });
+  });
+
+  it("5件続けて取得できないときは、残りへ進まず止める", async () => {
+    for (let n = 0; n < 6; n++) saved(`t${n}`, 1, "transient", "本文");
+    await expect(recheck()).rejects.toThrow("5件続けて失敗したため停止しました");
+    expect(fetchOfficialPdf).toHaveBeenCalledTimes(5);
+  });
+
+  it("前の文字が順に残るかどうかは、空白と改行の違いを無視して見る", () => {
+    expect(keepsEveryCharacter("売上 高\n1,234", "業績 売上高 百万円 1,234")).toBe(true);
+    expect(keepsEveryCharacter("1,234 売上高", "売上高 1,234")).toBe(false);
+    expect(keepsEveryCharacter("𠮷野", "株式会社𠮷 野家")).toBe(true);
   });
 });
