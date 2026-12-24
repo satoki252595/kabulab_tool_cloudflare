@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import re
@@ -493,11 +494,10 @@ _DPS_HISTORY_CONTEXT = re.compile(
 
 
 def _shift_years(day: date, years: int) -> date:
-    try:
-        return day.replace(year=day.year - years)
-    except ValueError:
-        # 2月29日期末の前年は2月28日とする (暦日の決定的な寄せ)。
-        return day.replace(year=day.year - years, day=28)
+    """決算期末を年単位で前へ寄せる。月末の決算は月末のまま (2月末はうるう年なら29日)。"""
+    last = calendar.monthrange(day.year - years, day.month)[1]
+    month_end = day.day == calendar.monthrange(day.year, day.month)[1]
+    return date(day.year - years, day.month, last if month_end else day.day)
 
 
 def extract_dps_history(
