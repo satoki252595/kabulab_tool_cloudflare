@@ -52,6 +52,38 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "RevenueIFRS",
         "NetSalesIFRS",
         "SalesIFRS",
+        # 損益計算書のいちばん上を「売上高」と呼ばない会社のぶん。鉄道・倉庫・証券・
+        # 不動産・建設・REIT などは、主要な経営指標等を営業収益・完成工事高・事業収益
+        # などの名前で届け出る。これらを読めず、約350社の売上高が空欄だった
+        # （2026-12-25 に実測）。上の候補がある書類の値は変えないよう、必ず末尾に置く。
+        # 合計 (営業収益・営業総収入) を、その一部でありうる営業収入より先に見る。
+        "RevenueKeyFinancialData",
+        "OperatingRevenuesIFRSKeyFinancialData",
+        "OperatingRevenueIFRSSummaryOfBusinessResults",
+        "NetSalesSummaryOfBusinessResults",
+        "OperatingRevenue1SummaryOfBusinessResults",
+        "GrossOperatingRevenueSummaryOfBusinessResults",
+        "OperatingRevenue2SummaryOfBusinessResults",
+        "OperatingRevenueSummaryOfBusinessResults",
+        "OperatingRevenuesSummaryOfBusinessResults",
+        "OperatingRevenuesKeyFinancialData",
+        "OperatingBusinessRevenueKeyFinancialData",
+        "BusinessRevenueSummaryOfBusinessResults",
+        "BusinessRevenueKeyFinancialData",
+        "NetSalesOfCompletedConstructionContractsSummaryOfBusinessResults",
+        "RevenueSummaryOfBusinessResults",
+        "Revenue2KeyFinancialData",
+        # 短信サマリの同じ欄 (tse-ed-t)。
+        "OperatingRevenuesIFRS",
+        "OperatingRevenuesSE",
+        "OperatingRevenuesREIT",
+        "OperatingRevenuesSpecific",
+        "GrossOperatingRevenues",
+        "Revenue2",
+        # 入れないもの: 純営業収益 (営業収益から金融費用を引いた額)、チェーン全店売上高
+        # (加盟店の売上を含む)、総取扱高 (GrossSales)。銀行・保険の経常収益
+        # (OrdinaryIncomeSummaryOfBusinessResults / OrdinaryRevenuesBK・IN) と
+        # IFRS の保険収益は、売上高とは範囲が違うので空欄のまま残す。
     ),
     "operating_income": (
         "OperatingIncome",
@@ -60,6 +92,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "OperatingIncomeIFRS",
         "OperatingProfitIFRS",
         "OperatingProfitLossIFRS",
+        "OperatingIncomeLossUSGAAPSummaryOfBusinessResults",
+        "OperatingProfitLossIFRSKeyFinancialData",
     ),
     "ordinary_income": (
         # 税引前利益は経常利益と同義ではない。IFRSの実績/予想も代用しない。
@@ -96,6 +130,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "BasicEarningsLossPerShareSummaryOfBusinessResults",
         "BasicEarningsLossPerShareIFRSSummaryOfBusinessResults",
         "BasicEarningsLossPerShareIFRS",
+        "BasicEarningsLossPerShareUSGAAPSummaryOfBusinessResults",
+        "NetIncomePerUnitREIT",  # 1口当たり当期純利益
     ),
     "bps": (
         "NetAssetsPerShare",
@@ -106,6 +142,9 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         # 名称にRatioがあるが、EDINET原本は「1株当たり親会社所有者帰属持分」
         # (JPYPerShares)。自己資本比率の要素ではない。
         "EquityToAssetRatioIFRSSummaryOfBusinessResults",
+        "EquityAttributableToOwnersOfParentPerShareUSGAAPSummaryOfBusinessResults",
+        "ShareholdersEquityPerShareUS",
+        "NetAssetsPerUnitREIT",  # 1口当たり純資産
     ),
     "equity_ratio_pct": (
         "CapitalAdequacyRatio",
@@ -114,6 +153,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "EquityAttributableToOwnersOfParentToTotalAssetsRatioIFRS",
         "EquityToAssetRatioSummaryOfBusinessResults",
         "RatioOfOwnersEquityToGrossAssetsIFRSSummaryOfBusinessResults",
+        "EquityToAssetRatioUSGAAPSummaryOfBusinessResults",
+        "ShareholdersEquityRatioUS",
     ),
     # EDINET/TDnetの原本に直接あるROEだけを使う。利益/自己資本から推計しない。
     # TDnet短信の自己資本当期純利益率もpure小数で、同じ期・連結区分を守る。
@@ -121,12 +162,17 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "RateOfReturnOnEquitySummaryOfBusinessResults",
         "RateOfReturnOnEquityIFRSSummaryOfBusinessResults",
         "NetIncomeToShareholdersEquityRatio",
+        "RateOfReturnOnEquityUSGAAPSummaryOfBusinessResults",
+        "ProfitToEquityAttributableToOwnersOfParentRatioIFRS",
+        "NetIncomeToUnitholdersEquityRatioREIT",
     ),
     "cf_operating": (
         "CashFlowsFromOperatingActivities",
         "NetCashProvidedByUsedInOperatingActivities",
         "CashFlowsFromUsedInOperatingActivitiesIFRS",
         "CashFlowsFromUsedInOperatingActivitiesIFRSSummaryOfBusinessResults",
+        "CashFlowsFromUsedInOperatingActivitiesUSGAAPSummaryOfBusinessResults",
+        "CashFlowsFromOperatingActivitiesIFRS",
     ),
     "cf_investing": (
         "CashFlowsFromInvestingActivities",
@@ -138,17 +184,24 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "NetCashProvidedByUsedInInvestingActivitiesSummaryOfBusinessResults",
         "CashFlowsFromUsedInInvestingActivitiesIFRS",
         "CashFlowsFromUsedInInvestingActivitiesIFRSSummaryOfBusinessResults",
+        "CashFlowsFromUsedInInvestingActivitiesUSGAAPSummaryOfBusinessResults",
+        "CashFlowsFromInvestingActivitiesIFRS",
     ),
     "cf_financing": (
         "CashFlowsFromFinancingActivities",
         "NetCashProvidedByUsedInFinancingActivities",
         "CashFlowsFromUsedInFinancingActivitiesIFRS",
         "CashFlowsFromUsedInFinancingActivitiesIFRSSummaryOfBusinessResults",
+        "CashFlowsFromUsedInFinancingActivitiesUSGAAPSummaryOfBusinessResults",
+        "CashFlowsFromFinancingActivitiesIFRS",
     ),
     "dps": (
         "DividendPerShare",
         "DistributionsPerUnit",
         "DividendPaidPerShareSummaryOfBusinessResults",
+        # REIT の1口当たり分配金。利益超過分配金があれば、それを含む額を使う。
+        "DistributionsPerUnitIncludingDistributionsInExcessOfProfitREIT",
+        "DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT",
     ),
 }
 
@@ -294,7 +347,8 @@ def _unit_allowed(unit: str, field: str) -> bool:
     if field in _RATIO_FIELDS:
         return unit == "pure"
     if field in _PER_SHARE_FIELDS:
-        return unit in ("JPY/shares", "JPYPerShares")
+        # JPY/positiveInteger は REIT の1口当たり。
+        return unit in ("JPY/shares", "JPYPerShares", "JPY/positiveInteger")
     return unit in ("JPY", "円")
 
 

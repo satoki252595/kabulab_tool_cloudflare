@@ -257,9 +257,10 @@ def test_原本が揃っていても財務の行に反映されていない書�
 
 @pytest.mark.parametrize("doc", [
     _doc("S1", YESTERDAY, csvFlag="0"),  # XBRL は取るたびに中身が変わり、原本の行が増える
+    _doc("S1", YESTERDAY, fundCode="G00001"),  # 信託の決算。会社の財務の行にはならない
     _holding("S1", YESTERDAY),
 ])
-def test_財務の行を確かめるのはCSVのある財務書類だけ(monkeypatch, tmp_path, doc) -> None:
+def test_財務の行を確かめるのはCSVのある会社の財務書類だけ(monkeypatch, tmp_path, doc) -> None:
     world = _World(monkeypatch, tmp_path, {YESTERDAY: [doc]},
                    stored={"S1": (XBRL, PDF)}, rows={"S1"}, financials=[])
     ctx = world.run()

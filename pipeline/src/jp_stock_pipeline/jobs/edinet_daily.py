@@ -452,8 +452,12 @@ def _process_document(
         assert_scheduled_io(ctx.args, now_jst())
         ctx.mirror_xbrl_facts(tidy, tidy_artifact)
 
-    # ③ 財務サマリ (有報は既定で本決算、四半期は tidy の DEI から導出)
-    if tidy is not None and tidy_artifact is not None and code:
+    # ③ 財務サマリ (有報は既定で本決算、四半期は tidy の DEI から導出)。
+    # 信託・投資信託の決算は、原本と ④ だけを残し、会社の業績にはしない。
+    if (
+        tidy is not None and tidy_artifact is not None and code
+        and not edinet.is_fund_document(doc)
+    ):
         prov = Provenance(
             source=Source.EDINET,
             license_tag=source_license(Source.EDINET),  # commercial-ok (§2.1)

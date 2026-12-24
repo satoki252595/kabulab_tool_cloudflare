@@ -583,7 +583,7 @@ class TestEdinetDailyWiring:
     `fin is None` を踏む のどちらかになる。両方を固定する。
     """
 
-    def _run(self, monkeypatch, tmp_path, *, fin):
+    def _run(self, monkeypatch, tmp_path, *, fin, **listed):
         from argparse import Namespace
         from hashlib import sha256
 
@@ -625,7 +625,7 @@ class TestEdinetDailyWiring:
             "docID": "S1001234", "docTypeCode": "120", "secCode": "72030",
             "submitDateTime": "2026-06-25 15:00",
             "pdfFlag": "0",
-        }
+        } | listed
         job._process_document(ctx, doc, "list-page", master_map_ok=True)
         return cloud, digest
 
@@ -639,6 +639,12 @@ class TestEdinetDailyWiring:
     ) -> None:
         """決算期末が導出できない書類では ③ レコードが作られない。"""
         cloud, _digest = self._run(monkeypatch, tmp_path, fin=None)
+        assert cloud.calls == []
+
+    def test_信託や投資信託の決算は提出した会社の財務にしない(self, monkeypatch, tmp_path) -> None:
+        cloud, _digest = self._run(
+            monkeypatch, tmp_path, fin=_record(net_income=1000.0), fundCode="G00001"
+        )
         assert cloud.calls == []
 
 
