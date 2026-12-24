@@ -551,3 +551,16 @@ class TestExtractDpsHistory:
         tidy = tidy_frame([self._row("Prior1YearDuration_NonConsolidatedMember", "10")])
         history = extract_dps_history(tidy, fiscal_period_end=date(2024, 2, 29))
         assert history[0]["fiscal_period_end"] == date(2023, 2, 28)
+
+    @pytest.mark.parametrize(("end", "expected"), [
+        (date(2025, 2, 28), [date(2024, 2, 29), date(2021, 2, 28)]),  # 2月末決算
+        (date(2024, 2, 29), [date(2023, 2, 28), date(2020, 2, 29)]),
+        (date(2025, 2, 20), [date(2024, 2, 20), date(2021, 2, 20)]),  # 20日締めはそのまま
+    ])
+    def test_うるう年の2月末決算は29日に寄せる(self, end, expected):
+        tidy = tidy_frame([
+            self._row("Prior1YearDuration_NonConsolidatedMember", "10"),
+            self._row("Prior4YearDuration_NonConsolidatedMember", "7"),
+        ])
+        history = extract_dps_history(tidy, fiscal_period_end=end)
+        assert [h["fiscal_period_end"] for h in history] == expected

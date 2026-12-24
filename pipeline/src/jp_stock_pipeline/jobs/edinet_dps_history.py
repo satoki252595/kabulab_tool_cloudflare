@@ -11,7 +11,8 @@
   分割後の basis が混ざり得るため。出典と文脈は fact 側に残る)。
 - 処理済みの印は fact の diagnostic_reason='dps_history_backfill'。
   再実行は未処理の書類だけを対象にする (再開可能)。
-- 既定の上限は1回100書類。全件は --limit を明示して段階的に回す。
+- 毎日動かし、日次の取込と過去分の補完で新しく入った有報を拾う。既定の上限は
+  1回300書類。提出が集中する6月 (月に約3,900書類) は、約2週間かけて追いつく。
 - 処理順は会社ごとの最古書類を先に回す。1通で過去4期が伸びるのは最古の
   書類で、中間の書類はほぼ重複するため、同じ実行回数で届く会社数と
   系列の深さが最大になる。
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 JOB_NAME = "edinet_dps_history"
 MARKER_REASON = "dps_history_backfill"
-DEFAULT_LIMIT = 100
+DEFAULT_LIMIT = 300
 
 _TARGETS_SQL = (
     "SELECT doc_id, code, fiscal_period_end, consolidated, disclosed_at,"
