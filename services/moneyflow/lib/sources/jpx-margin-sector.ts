@@ -4,7 +4,7 @@
  * GPT-sol 最小 callpath (msg_012a2f098519)。Worker 新 endpoint は作らず、
  * Node の既存経路だけで閉じる:
  *   resolve: 既存 R2 (`scripts/vwap/lib/r2.ts`) から `margin/dates.json` →
- *     直近 5 営業日のうち未保管・訂正後の日 → `margin/daily/{基準日}.json` (snapshot replay。
+ *     直近 5 営業日 (未保管・訂正後の日が先) → `margin/daily/{基準日}.json` (snapshot replay。
  *     JPX 原本への二重取得なし) → shared 検証 → 既存 D1 HTTP
  *     (`createD1HttpDb` + `activeEquityCondition()` WHERE) で id/code/sector
  *     だけの mapping SELECT → mapping/coverage JSON を固定 capture。
@@ -592,10 +592,11 @@ export function marginSectorBatch(
 
 /**
  * resolve の本体 (impure: R2 + D1)。R2 に保存済みの直近 5 営業日 (price 最新日/as-of は
- * 使わない) のうち、まだ保管していない日と、保管後に JPX が訂正した日を新しい順に返す。
- * すべて保管済みなら最新の 1 日だけを返す (観測ログの書き漏れを確かめ直すため)。
- * 1 日分の書込に最大約 16 分かかる (約 950 要求・毎秒 1 回) ので、定時は最新と、見直しの
- * 範囲から先に外れる最も古い日の 2 日までにし、残りは翌日以降に回す。
+ * 使わない) のうち、まだ保管していない日と、保管後に JPX が訂正した日を新しい順に返し、
+ * その後ろに保管済みの日を並べる。保管済みの日は、途中で切れた書込の残りを観測ログへ
+ * 書き足すために確かめ直す (揃っていれば 1 日あたり約 15 要求の読取だけで終わる)。
+ * 未保管の 1 日分は書込に最大約 16 分かかる (約 950 要求・毎秒 1 回) ので、定時は最新と、
+ * 見直しの範囲から先に外れる最も古い日の 2 日までにし、残りは翌日以降に回す。
  */
 export async function resolveMarginSectorBatches(
   isArchived: (key: string) => Promise<boolean>,
@@ -618,8 +619,8 @@ export async function resolveMarginSectorBatches(
     if (typeof d !== "string" || !YMD_RE.test(d)) fail(`R2 margin/dates.json に不正な日付があります: ${String(d)}`);
   }
 
-  let latest: string | undefined;
   const pending: string[] = [];
+  const archived: string[] = [];
   for (const basisDate of [...(dates as string[])].sort().reverse().slice(0, RECENT_DAYS)) {
     const snapshotKey = `margin/daily/${basisDate}.json`;
     const snapshotJson = await read(snapshotKey);
@@ -635,12 +636,10 @@ export async function resolveMarginSectorBatches(
       fail("snapshot に rawPageId (Notion 保管ページ) がありません");
     }
     if (!/^[0-9a-f]{64}$/.test(snapshot.rawSha256)) fail("snapshot の rawSha256 が 64 桁 hex ではありません");
-    if (latest === undefined) latest = snapshotJson;
-    if (!(await isArchived(marginSectorKey(snapshot)))) pending.push(snapshotJson);
+    ((await isArchived(marginSectorKey(snapshot))) ? archived : pending).push(snapshotJson);
   }
 
   const { tickerSector, master } = await loadMarginSectorMaps(createD1HttpDb({}));
-  const targets = pending.length === 0 ? [latest as string]
-    : deadlineMs === undefined || pending.length <= 2 ? pending : [pending[0]!, pending.at(-1)!];
-  return targets.map((json) => marginSectorBatch(json, tickerSector, master));
+  const fresh = deadlineMs === undefined || pending.length <= 2 ? pending : [pending[0]!, pending.at(-1)!];
+  return [...fresh, ...archived].map((json) => marginSectorBatch(json, tickerSector, master));
 }

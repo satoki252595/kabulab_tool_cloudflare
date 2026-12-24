@@ -27,6 +27,10 @@ on:
         description: "処理する書類の最大件数。空なら全件"
         type: string
         default: ""
+      financial_only:
+        description: "大量保有報告書を除き、有報・半期・四半期などの財務書類だけを埋める"
+        type: boolean
+        default: false
       budget_min:
         description: "新しい書類へ進む時間の上限（分、最大 330）"
         type: string
@@ -74,6 +78,7 @@ jobs:
           SINCE: ${{ inputs.since }}
           UNTIL: ${{ inputs.until }}
           LIMIT: ${{ inputs.limit }}
+          FINANCIAL_ONLY: ${{ inputs.financial_only || 'false' }}
           BUDGET_MIN: ${{ inputs.budget_min || '100' }}
         run: |
           set -euo pipefail
@@ -92,6 +97,7 @@ jobs:
             [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::limit は正の整数で指定する"; exit 1; }
             args+=(--limit "$LIMIT")
           fi
+          if [ "$FINANCIAL_ONLY" = "true" ]; then args+=(--financial-only); fi
           nix develop -c bash -c 'cd pipeline && uv run python -m jp_stock_pipeline.jobs.edinet_fill --require-cloud "$@"' _ "${args[@]}"
 
       - name: 失敗したら Issue を立てる
