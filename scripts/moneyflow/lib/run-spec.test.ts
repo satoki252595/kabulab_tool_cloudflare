@@ -161,6 +161,16 @@ describe("runSpec", () => {
     expect(detail).toMatch(/src-2026-08 を記録 2行 \(新規2\/更新0\/同値0\)/);
   });
 
+  it("続きのバッチ (取り損ねた過去日) も、それぞれのキーで保管して書く", async () => {
+    const { runSpec } = await import("./run-spec.js");
+    const { spec, fetchImpl } = makeSpec();
+    const past = vi.fn(async () => ({ ...(await fetchImpl()), key: "src-2026-07" }));
+    const detail = await runSpec({ ...spec, resolve: async () => ({ key: "src-2026-08", fetch: fetchImpl, rest: [{ key: "src-2026-07", fetch: past }] }) }, ctx());
+    expect(notion.recordPrimaryData.mock.calls.map(([input]) => (input as { key: string }).key)).toEqual(["src-2026-08", "src-2026-07"]);
+    expect(notion.upsertObservationBatch).toHaveBeenCalledTimes(2);
+    expect(detail).toMatch(/^src-2026-08 を記録 .* \/ src-2026-07 を記録 /);
+  });
+
   it("保管済み・全行同値: 全 draft を upsert して書かず「未更新」(最後の1行で skip しない)", async () => {
     notion.isArchived.mockResolvedValueOnce(true);
     notion.upsertObservation

@@ -2,9 +2,9 @@
  * JPX 信用残高 (日次) の 33 業種別集計 — `MoneyflowSourceSpec` への接続。
  *
  * 取得・解析の本体は `../sources/jpx-margin-sector.ts`。
- *   - resolve: R2 の実 latest 基準日を決め、snapshot replay + D1 join の
- *     mapping を固定 capture する。fetch はその closure を返すだけ
- *     (cftc-cot-jpy と同型。JPX 原本への二重取得なし)。
+ *   - resolve: R2 の直近 5 営業日のうち未保管・訂正後の日 (無ければ実 latest) を
+ *     決め、snapshot replay + D1 join の mapping を固定 capture する。fetch は
+ *     その closure を返すだけ (cftc-cot-jpy と同型。JPX 原本への二重取得なし)。
  *   - toObservations: snapshot JSON + mapping JSON の 2 ファイルから純粋に
  *     33 業種 (+ 未分類) × 14 指標の drafts を作る。
  *
@@ -17,6 +17,7 @@ import {
   type FetchedBatch,
   type MoneyflowSourceSpec,
   type ObservationDraft,
+  type ResolvedBatch,
   type SpecFile,
 } from "../source-spec.js";
 import {
@@ -24,14 +25,15 @@ import {
   MARGIN_SECTOR_INPUT_FORMAT,
   MARGIN_SECTOR_SPEC_NAME,
   parseMarginSectorInput,
-  resolveMarginSectorBatch,
+  resolveMarginSectorBatches,
   type MarginSectorBalances,
+  type MarginSectorBatch,
   type MarginSectorChg,
   type MarginSectorRow,
 } from "../sources/jpx-margin-sector.js";
 import type { MarginDailySnapshot } from "../../../vwap-analysis/lib/margin-daily.js";
 import { MARGIN_DAILY_FORMAT } from "../../../vwap-analysis/lib/margin-daily.js";
-import type { IndicatorDefInput } from "../../../../src/shared/notion-archive/index.js";
+import { isArchived, type IndicatorDefInput } from "../../../../src/shared/notion-archive/index.js";
 
 const JPX_MARGIN_SOURCE_URL = "https://www.jpx.co.jp/markets/statistics-equities/margin/01.html";
 
@@ -291,7 +293,7 @@ function draftsForRow(
 }
 
 function toObservations(input: { key: string; files: readonly SpecFile[] }): ObservationDraft[] {
-  const m = new RegExp(`^${MARGIN_SECTOR_SPEC_NAME}-(\\d{4}-\\d{2}-\\d{2})$`).exec(input.key);
+  const m = new RegExp(`^${MARGIN_SECTOR_SPEC_NAME}-(\\d{4}-\\d{2}-\\d{2})(?:-r[1-9]\\d?)?$`).exec(input.key);
   if (!m) fail(`冪等キーの形式が想定外です (${MARGIN_SECTOR_SPEC_NAME}-YYYY-MM-DD): ${input.key}`);
   const basisDate = (m as RegExpExecArray)[1] as string;
   const names = marginSectorFilenames(basisDate);
@@ -325,9 +327,9 @@ function fail(msg: string): never {
   throw new Error(msg);
 }
 
-async function resolve(_now: Date, _dryRun?: boolean, deadlineMs?: number): Promise<{ key: string; fetch: () => Promise<FetchedBatch> }> {
-  // 基準日は R2 の実 latest から決める (price 最新日/as-of は使わない)。
-  const { key, basisDate, snapshotJson, snapshot, mapping } = await resolveMarginSectorBatch(deadlineMs);
+/** 保管入力を、共通の取込フローへ渡すバッチにする。 */
+export function marginSectorResolved({ key, snapshotJson, snapshot, mapping }: MarginSectorBatch): ResolvedBatch {
+  const { basisDate } = snapshot;
   const names = marginSectorFilenames(basisDate);
   const mappingJson = JSON.stringify(mapping);
   const batch: FetchedBatch = {
@@ -366,6 +368,13 @@ async function resolve(_now: Date, _dryRun?: boolean, deadlineMs?: number): Prom
     ],
   };
   return { key, fetch: async () => batch };
+}
+
+async function resolve(_now: Date, dryRun?: boolean, deadlineMs?: number): Promise<ResolvedBatch> {
+  // dry-run は Notion を読まない。保管済みとみなし、最新の 1 日だけを組み立てる。
+  const archived = dryRun === true ? async () => true : (key: string) => isArchived("moneyflow", key);
+  const [latest, ...rest] = (await resolveMarginSectorBatches(archived, deadlineMs)).map(marginSectorResolved);
+  return { ...latest!, rest };
 }
 
 export const marginSectorSpec: MoneyflowSourceSpec = {
