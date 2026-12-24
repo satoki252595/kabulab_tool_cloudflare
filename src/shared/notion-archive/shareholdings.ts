@@ -64,6 +64,13 @@ const canonical: Record<string, Record<string, unknown>> = {
 };
 
 /** 既存property/option IDを維持するので、27587行の数値を書き換えない。 */
+/**
+ * 毎日の保有明細の経路で使う単発要求。未実行が確定した 429 だけは待って送り直し、
+ * 結果不明は従来どおり再送しない。混雑の 1 回で有報の取込全体が止まり、checkpoint が
+ * 未確定のまま翌日以降も止まり続けるのを防ぐ。明示の修復・置換は単発のまま使わない。
+ */
+const DAILY_ONCE = { singleAttempt: true, resendRejected: true } as const;
+
 export function buildHoldingsSchemaPatch(schema: HoldingsSchema): { properties: Record<string, unknown> } {
   const properties: Record<string, unknown> = {};
   const renamed = new Set<string>();
@@ -1019,7 +1026,7 @@ async function publishHoldings(args: PublishHoldingsArgs, pricePhase?: { snapsho
     // 物理置換proof付きsourceは従来どおり単発送信を維持する。
     const createOptions = patchResolutionProof ? { singleAttempt: true } as const : undefined;
     const saved: { object: string; id: string } = existing
-      ? await notionRequest("PATCH", `/pages/${existing.id}`, { properties: mutationProperties }, { singleAttempt: true })
+      ? await notionRequest("PATCH", `/pages/${existing.id}`, { properties: mutationProperties }, patchResolutionProof ? { singleAttempt: true } : DAILY_ONCE)
       : await notionRequest("POST", "/pages", { parent: { database_id: dbId }, properties }, createOptions);
     assert.equal(saved.object, "page"); assert.match(saved.id.replaceAll("-", ""), /^[a-f0-9]{32}$/);
     if (existing) assert.equal(saved.id.replaceAll("-", ""), existing.id.replaceAll("-", ""), "保有明細PATCH ACKが別行です");
@@ -1466,7 +1473,8 @@ async function recordRecoveryInfo(archivePageId: string, info: RecoveryInfo, sta
   }
   assert.ok(Buffer.byteLength(JSON.stringify({ properties })) <= 400_000,
     "保有再開markerが400000 bytesの送信予算を超えます。値を削らず送信を停止します");
-  const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${archivePageId}`, { properties }, { singleAttempt: true });
+  const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${archivePageId}`, { properties },
+    info.patchResolution === undefined ? DAILY_ONCE : { singleAttempt: true });
   assert.equal(ack.object, "page"); assert.equal(ack.id.replaceAll("-", ""), archivePageId.replaceAll("-", ""), "保有再開markerのPATCH ACKが別行です");
   const actual = await notionRequest<HoldingPage>("GET", `/pages/${archivePageId}`);
   assert.equal(actual.object, "page"); assert.equal(actual.id.replaceAll("-", ""), archivePageId.replaceAll("-", ""), "保有再開markerのreadbackが別行です");
@@ -1499,7 +1507,7 @@ async function reopenHeldPricePasses(args: { sourceDb: ReportedSourceDb; dbId: s
         { property: "保有明細状態", select: { equals: "明細原本照合済" } },
         { property: "保有価格再開情報", rich_text: { contains: '"snapshotId":' } },
         { property: "保有価格再開情報", rich_text: { does_not_contain: JSON.stringify("snapshotId") + ":" + JSON.stringify(args.snapshotId) } }] },
-      sorts: [{ timestamp: "last_edited_time", direction: "ascending" }], page_size: 100, ...(cursor === undefined ? {} : { start_cursor: cursor }) }, { singleAttempt: true });
+      sorts: [{ timestamp: "last_edited_time", direction: "ascending" }], page_size: 100, ...(cursor === undefined ? {} : { start_cursor: cursor }) }, DAILY_ONCE);
     assert(Array.isArray(listed.results) && listed.results.length <= 100); assert.equal(typeof listed.has_more, "boolean");
     if (listed.has_more) assert(typeof listed.next_cursor === "string" && listed.next_cursor.length > 0 && listed.next_cursor !== cursor);
     else assert.equal(listed.next_cursor, null);
@@ -1958,7 +1966,7 @@ async function qualifyUnknownHoldingsSource(page: HoldingPage, dbId: string): Pr
 async function readUnknownHoldingsSources(dbId: string): Promise<Array<{ page: HoldingPage; hold: UnknownHoldingsSource }>> {
   const unknown = await notionRequest<{ results: HoldingPage[]; has_more: boolean; next_cursor: string | null }>(
     "POST", `/databases/${dbId}/query`, { filter: { property: "保有明細状態", select: { equals: "実行中（結果未確定）" } },
-      sorts: [{ timestamp: "created_time", direction: "ascending" }], page_size: 6 }, { singleAttempt: true });
+      sorts: [{ timestamp: "created_time", direction: "ascending" }], page_size: 6 }, DAILY_ONCE);
   assert.equal(unknown.has_more, false, "結果未確定sourceの全体を有限枠内で識別できません");
   assert.equal(unknown.next_cursor, null); assert.ok(unknown.results.length <= 5, "結果未確定sourceの隔離枠5通を超えています");
   const identities = new Set<string>(), ids = new Set<string>(), docs = new Set<string>();
@@ -1998,7 +2006,7 @@ export async function resumePendingShareholdings(args: { sourceDb: ReportedSourc
     const id = page.id.replaceAll("-", "");
     identities.add(key); unknownIds.add(id); unknownDocs.add(hold.source.docId);
     assert(!args.shouldStop(), "結果未確定sourceの資格確認中に時間予算を超えました");
-    const fresh = await notionRequest<HoldingPage>("GET", `/pages/${page.id}`, undefined, { singleAttempt: true });
+    const fresh = await notionRequest<HoldingPage>("GET", `/pages/${page.id}`, undefined, DAILY_ONCE);
     assertSameHoldingPage(fresh, page); protectedPages.push(fresh); unknownSources.push(hold);
   }
   const queue = await query("再開待ち", 6);
@@ -2075,7 +2083,7 @@ export async function resumePendingShareholdings(args: { sourceDb: ReportedSourc
     // 新sourceは上のsoft guardで止め、開始済publisher後の保護POST照合はhardまで閉じる。
     assert(!(args.hardDeadlineReached === undefined ? args.shouldStop() : args.hardDeadlineReached()),
       "結果未確定sourceの保護POST確認前に時間予算を超えました");
-    assertSameHoldingPage(await notionRequest<HoldingPage>("GET", `/pages/${page.id}`, undefined, { singleAttempt: true }), page);
+    assertSameHoldingPage(await notionRequest<HoldingPage>("GET", `/pages/${page.id}`, undefined, DAILY_ONCE), page);
   }
   return { ...result, ...(explicitNotApplicable === 0 ? {} : { explicitNotApplicable }),
     ...(unknownSources.length === 0 ? {} : { unknownSources }) };

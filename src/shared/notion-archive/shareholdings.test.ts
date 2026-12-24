@@ -336,7 +336,7 @@ describe("株式保有の原典限定writer", () => {
       if (method === "POST" && path.endsWith("/query")) return requestRouter(method, path, body) as never;
       expect(path).toBe(`/pages/${args.archivePageId}`);
       if (method === "PATCH") {
-        expect(options).toEqual({ singleAttempt: true });
+        expect(options).toEqual({ singleAttempt: true, resendRejected: true });
         Object.assign(page.properties, mirrored((body as { properties: Record<string, unknown> }).properties));
         if (drift) page.properties.Key = mirrored({ Key: { title: [{ text: { content: `${fixture.source.docId}:type1変` } }] } }).Key as never;
         return { object: "page", id: page.id } as never;

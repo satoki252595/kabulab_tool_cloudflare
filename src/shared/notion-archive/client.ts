@@ -149,6 +149,18 @@ export class NotionUnknownResultError extends Error {
 }
 
 /**
+ * 明示の 429 で終わった要求。Notion が受け付けていない (未実行が確定している)
+ * ため、結果不明の `NotionUnknownResultError` とは区別する。呼び出し側は次回に
+ * 同じ要求からやり直してよい。
+ */
+export class NotionRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NotionRejectedError";
+  }
+}
+
+/**
  * その 4xx が「恒久的エラー」か判定する。
  *
  * Notion API 本体の 4xx は必ず JSON エラー (`{object:"error",code,...}`) を
@@ -185,7 +197,8 @@ async function doFetch(
   label: string,
   isNonIdempotentCreate = false,
   singleAttempt = false,
-  beforeRequest?: () => void
+  beforeRequest?: () => void,
+  resendRejected = false
 ): Promise<Response> {
   const stopOnUnknown = isNonIdempotentCreate || singleAttempt;
   const operation = isNonIdempotentCreate ? "非冪等create" : "単発mutation";
@@ -239,16 +252,18 @@ async function doFetch(
         );
       }
       stats.rateLimited++;
-      if (singleAttempt) throw new Error(`Notion 単発要求 (${label}) が ${res.status} で拒否されました (再送なし)`);
+      if (singleAttempt && !(resendRejected && res.status === 429)) {
+        throw new NotionRejectedError(`Notion 単発要求 (${label}) が ${res.status} で拒否されました (再送なし)`);
+      }
       const header = res.headers.get("Retry-After");
       const ra = header === null ? NaN : Number(header);
       const waitMs = Number.isFinite(ra)
         ? ra * 1000 + 250
         : Math.min(30_000, 500 * 2 ** attempt);
       if (attempt > MAX_RETRY) {
-        throw new Error(
-          `Notion レート制限/過負荷 (${label}) ${MAX_RETRY} 回再試行後も ${res.status}`
-        );
+        const message = `Notion レート制限/過負荷 (${label}) ${MAX_RETRY} 回再試行後も ${res.status}`;
+        // 529 は受け付け済みの可能性が残るため、未実行が確定した 429 と分ける。
+        throw res.status === 429 ? new NotionRejectedError(message) : new Error(message);
       }
       await sleep(waitMs);
       continue;
@@ -285,6 +300,11 @@ export interface NotionRequestOptions {
   beforeRequest?: () => void;
   /** このmutationは1回だけ送信する。結果不明・拒否とも再送しない。共有queue/ペーシングは維持。 */
   singleAttempt?: boolean;
+  /**
+   * `singleAttempt` と併用する。未実行が確定している 429 だけ Retry-After を待って
+   * 送り直す。結果不明 (network・5xx・529・非JSON 4xx) は従来どおり再送しない。
+   */
+  resendRejected?: boolean;
   /**
    * この呼び出しだけ既定 (`NOTION_VERSION` = 2022-06-28) と異なる
    * Notion-Version を使う。ページ/DB 移動 API 等、新しいデータソース
@@ -444,7 +464,8 @@ export async function notionRequest<T = unknown>(
       `${method} ${path}`,
       isCreate,
       opts?.singleAttempt === true,
-      opts?.beforeRequest
+      opts?.beforeRequest,
+      opts?.resendRejected === true
     );
     const family = readListFamily(method, path);
     if (family === null) {

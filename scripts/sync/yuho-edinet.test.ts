@@ -8,6 +8,7 @@ import { createD1HttpDb, createD1HttpBatchSender } from "../../src/shared/db/d1-
 import { runYuhoEdinetCatchup } from "../../src/cron/yuho-edinet.js";
 import { yuhoEnv } from "../../services/yuho-quant/src/env.js";
 import { notionEnv } from "../../src/shared/notion-archive/env.js";
+import { NotionRejectedError } from "../../src/shared/notion-archive/client.js";
 import { createHoldingPriceSourceLoader } from "./holdings-price-sources.js";
 import { sharedEnv } from "../../src/shared/env.js";
 import * as launch from "./catchup-launch.js";
@@ -155,6 +156,8 @@ describe("classifyYuhoEdinetUnknownFailure", () => {
     expect(classifyYuhoEdinetUnknownFailure(broken).name).toBe("BadName");
     expect(packed(classifyYuhoEdinetUnknownFailure(broken))).not.toContain("secret-body");
     expect(classifyYuhoEdinetUnknownFailure(new Error(""))).toEqual({ name: "Error", kind: "other", msgSha: "e3b0c44298fc" });
+    const rejected = new NotionRejectedError("Notion 単発要求 (PATCH /pages/x) が 429 で拒否されました (再送なし)");
+    expect(classifyYuhoEdinetUnknownFailure(rejected)).toMatchObject({ name: "NotionRejectedError", kind: "notion_429" });
   });
 });
 
