@@ -24,7 +24,7 @@
  * 冪等: 親=ticker、子行=TDnet ID で既存判定。uploaded/unavailable/
  * too_large は終端 skip、error/未添付は PATCH 更新で再実行収束。
  * 本文が未保存の終端は、同じ回で保管済み PDF から本文を戻す
- * （表題+発表日だけで一致するページも含む。発行元には取りに行かない）。
+ * （TDnet ID だけが違う同じ原本のページも含む。発行元には取りに行かない）。
  * 捏造・既定値埋めはしない (ルール2)。
  */
 import {
@@ -170,7 +170,7 @@ export interface ByStockInput {
   recoverPdfTextPages?: ReadonlyMap<string, string>;
   /**
    * 本文が未保存の TDnet ID。D1 に notion_page_id が無くても、Notion の
-   * 既存終端ページ（TDnet ID 一致、または表題+発表日一致）から、同じ回で
+   * 既存終端ページ（TDnet ID 一致、または表題・発表日・PDF の URL 一致）から、同じ回で
    * 保管済み PDF の本文を戻す。保存済みの ID は入れない。
    */
   pendingPdfTextKeys?: ReadonlySet<string>;
@@ -892,6 +892,7 @@ interface QueryPage {
     IR資料?: { files?: unknown[] };
     開示表題?: { title?: Array<{ plain_text: string }> };
     IR発表日?: { date?: { start?: string } | null };
+    資料?: { url?: string | null };
   };
 }
 
@@ -906,22 +907,27 @@ interface ExistingRow {
   title: string;
   /** IR発表日 (Notion date.start 文字列・空なら "") */
   pubdate: string;
+  /** 資料 (発行元の PDF の URL・空なら "") */
+  documentUrl: string;
 }
 
 /**
- * (開示表題, IR発表日) を結合した重複判定キー。
- * 同一開示の再公開・補正で TDnet ID が変わるケース等を吸収するため、
- * TDnet ID とは別軸の二次冪等キーとして使う (ユーザ指示)。
+ * 同じ原本とみなすキー (開示表題・IR発表日・PDF の URL)。
+ * 同じ PDF が TDnet ID だけを変えて一覧に載り直すことがあるため、TDnet ID とは
+ * 別軸の二次冪等キーとして使い、1 ページにまとめる (ユーザ指示)。
+ * 表題と発表日だけでは決めない。同じ会社が同じ時刻に同じ表題の別の文書を出すことが
+ * あり、2 件目の PDF が保管されず、本文も 1 件目の写しになる。
  * 書込時 `row.title.slice(0, 1900)` と整合させるため同じ切詰めを適用。
  */
-function titlePubdateKey(title: string, pubdate: string): string {
-  return `${title.slice(0, 1900)}\t${pubdate}`;
+function originalKey(title: string, pubdate: string, documentUrl: string): string {
+  return `${title.slice(0, 1900)}\t${pubdate}\t${documentUrl}`;
 }
 
-/** loadExistingInRange の戻り値: TDnet ID キーと (表題+発表日) キーの双方を返す */
+/** loadExistingInRange の戻り値: TDnet ID・同じ原本・ページ ID の各キーで引ける */
 interface ExistingIndex {
   byKey: Map<string, ExistingRow>;
-  byTitlePubdate: Map<string, ExistingRow>;
+  byOriginal: Map<string, ExistingRow>;
+  byPageId: Map<string, ExistingRow>;
 }
 
 /**
@@ -936,7 +942,8 @@ async function loadExistingInRange(
   maxISO: string
 ): Promise<ExistingIndex> {
   const byKey = new Map<string, ExistingRow>();
-  const byTitlePubdate = new Map<string, ExistingRow>();
+  const byOriginal = new Map<string, ExistingRow>();
+  const byPageId = new Map<string, ExistingRow>();
   let cursor: string | undefined;
   const seen = new Set<string>();
   for (;;) {
@@ -965,21 +972,24 @@ async function loadExistingInRange(
         .map((t) => t.plain_text)
         .join("");
       const pubdate = p.properties.IR発表日?.date?.start ?? "";
+      const documentUrl = p.properties.資料?.url ?? "";
       const ex: ExistingRow = {
         pageId: p.id,
         status: p.properties.IR資料状態?.select?.name ?? null,
         hasFile: (p.properties.IR資料?.files?.length ?? 0) > 0,
         title,
         pubdate,
+        documentUrl,
       };
+      byPageId.set(p.id, ex);
       if (txt) byKey.set(txt, ex);
-      if (title && pubdate)
-        byTitlePubdate.set(titlePubdateKey(title, pubdate), ex);
+      if (title && pubdate && documentUrl)
+        byOriginal.set(originalKey(title, pubdate, documentUrl), ex);
     }
     if (!res.has_more || !res.next_cursor) break;
     cursor = res.next_cursor;
   }
-  return { byKey, byTitlePubdate };
+  return { byKey, byOriginal, byPageId };
 }
 
 /**
@@ -1107,16 +1117,25 @@ async function runUpsertDisclosuresByStock(
     stockCacheLabel = session.stockCache;
     const { childDbId, existing } = session;
       const ex = existing.byKey.get(row.key);
-      const recoverPageId = input.recoverPdfTextPages?.get(row.key);
-      // TDnet ID が違う再公開でも、表題+発表日が同じ終端ページは同じ原本。
-      // 回復対象の pageId と一致するときだけ、そのページを回復元にする。
-      const titleHit = ex
+      // TDnet ID が違う再公開でも、表題・発表日・PDF の URL が同じページは同じ原本。
+      const sameOriginal = ex
         ? undefined
-        : existing.byTitlePubdate.get(titlePubdateKey(row.title, row.pubdate));
+        : existing.byOriginal.get(originalKey(row.title, row.pubdate, row.documentUrl));
+      let recoverPageId = input.recoverPdfTextPages?.get(row.key);
+      if (recoverPageId !== undefined && ex === undefined) {
+        // 表題と発表日だけで同じ原本とみなしていた頃に、別の文書のページへ紐づいた行。
+        // そのページに自分の PDF は無いので、未保管の開示として発行元から取る。
+        const page = existing.byPageId.get(recoverPageId);
+        if (page !== undefined && page.documentUrl !== "" && page.documentUrl !== row.documentUrl) {
+          console.warn(`[ir-pdf] ${row.key} は別の文書のページ ${recoverPageId} を指しているため取り直す`);
+          recoverPageId = undefined;
+        }
+      }
+      // 回復対象の pageId と一致するときだけ、そのページを回復元にする。
       if (recoverPageId !== undefined) {
         let source: ExistingRow | undefined;
         if (ex !== undefined) source = ex;
-        else if (titleHit !== undefined && titleHit.pageId === recoverPageId) source = titleHit;
+        else if (sameOriginal !== undefined && sameOriginal.pageId === recoverPageId) source = sameOriginal;
         if (source === undefined || source.pageId !== recoverPageId || !isTerminal(source)) {
           throw new Error("ir_pdf_recovery_source_unqualified");
         }
@@ -1140,16 +1159,16 @@ async function runUpsertDisclosuresByStock(
         skippedExisting++;
         continue;
       }
-      // (表題, 発表日) 一致の既存行があれば挿入不要 (TDnet ID が異なる
-      // 再公開/補正で同一開示が二重登録されるのを防ぐ — ユーザ指示)。
+      // 同じ原本の既存行があれば挿入不要 (TDnet ID が異なる再公開で同一開示が
+      // 二重登録されるのを防ぐ — ユーザ指示)。
       // TDnet ID で既に同一行が引けている場合 (ex) はそちらを正とする。
       // ページを見つけただけで終わらせず、本文が未保存なら同じ回で保管済み
       // PDF から戻す。発行元の再取得や新規ページの作成には進まない。
-      if (!ex && titleHit) {
-        if (titleHit.status === "uploaded" && titleHit.hasFile && input.classifyPdf &&
-          shouldReadArchivedPdfText(input, row.key, titleHit.pageId, recoverPageId)) {
+      if (!ex && sameOriginal) {
+        if (sameOriginal.status === "uploaded" && sameOriginal.hasFile && input.classifyPdf &&
+          shouldReadArchivedPdfText(input, row.key, sameOriginal.pageId, recoverPageId)) {
           const cls = await readArchivedPdfClassification(
-            titleHit.pageId,
+            sameOriginal.pageId,
             row.primaryTag,
             input.classifyPdf,
             input.rejudgePdf === true,
@@ -1160,7 +1179,7 @@ async function runUpsertDisclosuresByStock(
         // 新しい TDnet ID も既存ページに紐づける (ファイルプロキシが
         // disclosures.notion_page_id 経由で最新 signed URL を引けるよう
         // にする — 紐づけないと過渡的に新 ID 側だけ page_id 空になる)。
-        input.onPagePersisted?.(row.key, titleHit.pageId);
+        input.onPagePersisted?.(row.key, sameOriginal.pageId);
         skippedExisting++;
         continue;
       }
@@ -1351,12 +1370,14 @@ async function runUpsertDisclosuresByStock(
         hasFile: irFile.length > 0,
         title: writtenTitle,
         pubdate: row.pubdate,
+        documentUrl: row.documentUrl,
       };
       existing.byKey.set(row.key, persisted);
-      existing.byTitlePubdate.set(
-        titlePubdateKey(writtenTitle, row.pubdate),
+      existing.byOriginal.set(
+        originalKey(writtenTitle, row.pubdate, row.documentUrl),
         persisted
       );
+      existing.byPageId.set(pageId, persisted);
       // 呼び出し側 (ingest) が (tdnet_id → page_id) を Postgres へ
       // 書き戻すための通知。ファイルプロキシ endpoint が page_id 経由で
       // Notion から最新 signed URL を取得するための索引になる。

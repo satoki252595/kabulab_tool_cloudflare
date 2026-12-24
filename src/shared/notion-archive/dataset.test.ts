@@ -191,7 +191,9 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
     expect(vi.mocked(fetch).mock.calls.every(([, options]) => options?.redirect === "manual")).toBe(true);
   });
 
-  function notionTerminalPage(pageId: string, tdnetId: string, status: "uploaded" | "unavailable") {
+  function notionTerminalPage(
+    pageId: string, tdnetId: string, status: "uploaded" | "unavailable", documentUrl = row.documentUrl
+  ) {
     return {
       id: pageId,
       properties: {
@@ -200,9 +202,82 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
         "IR資料": { files: status === "uploaded" ? [{ name: "real.pdf" }] : [] },
         "開示表題": { title: [{ plain_text: row.title }] },
         "IR発表日": { date: { start: row.pubdate } },
+        "資料": { url: documentUrl },
       },
     };
   }
+
+  /** 発行元の URL ごとに中身の違う PDF を返し、作ったページを p1, p2 … と数える。 */
+  function stubSeparateDocuments(existing: unknown[]) {
+    pageError = null;
+    const createdPages: Array<{ url: string; tdnetId: string }> = [];
+    const base = vi.mocked(notionRequest).getMockImplementation()!;
+    vi.mocked(notionRequest).mockImplementation(async (method, path, body) => {
+      if (path.endsWith("/query")) return { results: existing, has_more: false } as never;
+      if (method === "POST" && path === "/pages") {
+        const { properties } = body as { properties: { 資料: { url: string }; "TDnet ID": { rich_text: Array<{ text: { content: string } }> } } };
+        createdPages.push({ url: properties.資料.url, tdnetId: properties["TDnet ID"].rich_text[0].text.content });
+        return { id: `p${createdPages.length}` } as never;
+      }
+      return base(method, path, body);
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
+      new Response(`%PDF-${String(url)}`, { headers: { "content-type": "application/pdf" } })));
+    const texts = new Map<string, string | null | undefined>();
+    const pages = new Map<string, string>();
+    return {
+      createdPages, texts, pages,
+      callbacks: {
+        classifyPdf: async (bytes: Uint8Array) =>
+          ({ sentiment: "unknown" as const, method: null, score: null, text: new TextDecoder().decode(bytes) }),
+        onPagePersisted: (key: string, pageId: string) => { pages.set(key, pageId); },
+        onPdfClassified: (key: string, c: { text?: string | null }) => { texts.set(key, c.text); },
+      },
+    };
+  }
+  const secondDocument = { ...row, key: "T2", documentUrl: "https://example.test/2.pdf" };
+
+  it("同じ時刻・同じ表題でも PDF の URL が違えば別の文書として、それぞれ保管する", async () => {
+    const stub = stubSeparateDocuments([]);
+    const { upsertDisclosuresByStock } = await import("./dataset.js");
+    const result = await upsertDisclosuresByStock({
+      service: "same-title-same-run", tagOptions: [], rows: [row, secondDocument], ...stub.callbacks,
+    });
+    expect(result).toMatchObject({ created: 2, skippedExisting: 0 });
+    expect(stub.createdPages).toEqual([
+      { url: row.documentUrl, tdnetId: "T1" }, { url: secondDocument.documentUrl, tdnetId: "T2" },
+    ]);
+    expect(stub.pages).toEqual(new Map([["T1", "p1"], ["T2", "p2"]]));
+    expect(stub.texts).toEqual(new Map([
+      ["T1", `%PDF-${row.documentUrl}`], ["T2", `%PDF-${secondDocument.documentUrl}`],
+    ]));
+  });
+
+  it("前の回に保管した同じ表題の別の文書へ紐づけず、自分の PDF を保管する", async () => {
+    const stub = stubSeparateDocuments([notionTerminalPage("first-page", row.key, "uploaded")]);
+    const { upsertDisclosuresByStock } = await import("./dataset.js");
+    const result = await upsertDisclosuresByStock({
+      service: "same-title-next-run", tagOptions: [], rows: [secondDocument],
+      pendingPdfTextKeys: new Set([secondDocument.key]), ...stub.callbacks,
+    });
+    expect(result).toMatchObject({ created: 1, skippedExisting: 0 });
+    expect(stub.pages).toEqual(new Map([["T2", "p1"]]));
+    expect(stub.texts).toEqual(new Map([["T2", `%PDF-${secondDocument.documentUrl}`]]));
+  });
+
+  it("別の文書のページを指したまま本文が無い行は、止めずに自分の PDF を保管し直す", async () => {
+    const stub = stubSeparateDocuments([notionTerminalPage("first-page", row.key, "uploaded")]);
+    const { upsertDisclosuresByStock } = await import("./dataset.js");
+    const result = await upsertDisclosuresByStock({
+      service: "same-title-misbound", tagOptions: [], rows: [secondDocument],
+      recoverPdfTextPages: new Map([[secondDocument.key, "first-page"]]),
+      pendingPdfTextKeys: new Set([secondDocument.key]), ...stub.callbacks,
+    });
+    expect(result).toMatchObject({ created: 1, skippedExisting: 0 });
+    expect(stub.createdPages).toEqual([{ url: secondDocument.documentUrl, tdnetId: "T2" }]);
+    expect(stub.pages).toEqual(new Map([["T2", "p1"]]));
+    expect(stub.texts).toEqual(new Map([["T2", `%PDF-${secondDocument.documentUrl}`]]));
+  });
 
   it("1回目の処理で既存ページはあるが本文が未保存のまま残り、2回目の再処理で本文が戻る", async () => {
     const pageId = "title-page";

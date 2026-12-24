@@ -150,7 +150,9 @@ D1 格納と同タイミング、TDnet API へ追加負荷なし。冪等キー:
 資料[URL=document_url] / **IR資料[files=開示 PDF 実体]** /
 **IR資料状態[select: uploaded/unavailable/too_large/error]** /
 **PDF判定[select: positive/negative/mixed/skipped・色は UI チップと整合]** /
-TDnet ID[rich_text=冪等キー]。子DB行は銘柄が文脈で確定するため
+TDnet ID[rich_text=冪等キー]。TDnet ID だけが変わって載り直した同じ PDF
+(表題・発表日・`資料` の URL が同じ) は、既存の 1 行にまとめる。表題と発表日が
+同じでも URL が違えば別の文書として別の行にする。子DB行は銘柄が文脈で確定するため
 銘柄コード/銘柄名列は持たない (親ページ側で表現)。Notion API には
 列の表示順を設定するエンドポイントが無いため、UI上の最終列順は
 一度のドラッグ調整が必要 (プログラムからは保証不可・プラットフォーム制約)。
