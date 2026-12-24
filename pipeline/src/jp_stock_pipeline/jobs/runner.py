@@ -327,7 +327,7 @@ class JobContext:
 def build_parser(description: str, *, supports_codes: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--dry-run", action="store_true", help="Notion へ書き込まない (§3-6)")
-    parser.add_argument("--require-cloud", action="store_true", help="本番保存にD1/R2の両資格情報を必須とする")
+    parser.add_argument("--require-cloud", action="store_true", help="本番保存にD1/R2/pCloudの資格情報を必須とする")
     parser.add_argument(
         "--date", type=lambda s: datetime.strptime(s, "%Y-%m-%d").date(), default=None,
         help="対象日 (省略時はジョブ毎の既定)",

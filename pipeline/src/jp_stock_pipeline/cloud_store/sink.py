@@ -1,18 +1,18 @@
 """ジョブから Cloudflare 正本へ書くための薄い口 (docs/CF-CANONICAL-DESIGN.md)。
 
-**書込順序は R2 → D1 で固定する。** 逆にすると「D1 に行があるのに R2 に
-オブジェクトが無い」＝索引が嘘をつく状態を作る。R2 先行なら最悪でも
-「未索引オブジェクト」で、無害かつ後から突合で拾える。
+**書込順序は原本の保管先 (R2 / pCloud) → D1 で固定する。** 逆にすると「D1 に
+行があるのに実体が無い」＝索引が嘘をつく状態を作る。保管先行なら最悪でも
+「未索引ファイル」で、無害かつ後から突合で拾える。
 """
 
 from __future__ import annotations
 
 import logging
 import mimetypes
-from datetime import date
 from typing import TYPE_CHECKING
 
 from ..config import CloudStoreSettings
+from ..models import Source
 from . import financial_forecasts, financials, keys, per_share_facts
 from .d1 import D1Error, D1Store
 from .pcloud import PCloudError, PCloudStore
@@ -23,9 +23,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# pCloud へ退避する書類・ファイル系ソース (R2 容量超過を防ぐため)。
-# 株価データ (yfinance 等) や日証金 (raw-required.ts が R2 を参照) は R2 に残す。
-PCLOUD_RAW_SOURCES = frozenset({"edinet", "tdnet"})
+# R2 に置く原本 = 画面・API が都度読むものだけ。ここに無い原本はすべて pCloud へ置く。
+# 日証金の品貸料率は services/jss-api/src/shared/shina.ts が R2 から直接読む。
+R2_RAW_DATASETS = frozenset({(Source.JSF.value, "shina")})
 
 # jss_raw_files の列。R2 キーと1対1で対応する索引なので、本体データは持たない。
 _RAW_COLUMNS = (
@@ -34,24 +34,6 @@ _RAW_COLUMNS = (
     "size_bytes", "license_tag", "convert_status",
     "first_fetched_at", "last_fetched_at",
 )
-
-# 収集側 (edinet.py / tdnet_hourly.py) が doc_id を渡すようになる前
-# (2026-09-11〜) に保存された原本は、キーの doc_id セグメントが
-# `keys.DOC_ID_FALLBACK`（"_"）の「旧キー」のまま R2 にある。この日付までの
-# data_date だけ旧キーを HEAD して救済し（実在すれば新キーへ PUT せず旧キー
-# を索引する）、R2 のオブジェクト数を増やさない (docs/CF-CANONICAL-DESIGN.md
-# §3.2)。
-#
-# レビュー・マージが延びても救済対象から漏れないよう、想定マージ日
-# (2026-09-14 ごろ) よりかなり先の日付に余裕を持たせて設定してある。この
-# 日付までは新規に保存される文書についても「新キー未実在→旧キーを HEAD」
-# を1回余分に行うが、旧キーは実在しないため即座に新キーへ PUT するだけで
-# R2 のオブジェクト数・バイトは増えない。増えるのは R2 Class B (HEAD) 呼出
-# 回数のみで、無料枠 (1,000万回/月) に対して無視できる量 (PR #56 の
-# 「コスト影響」参照)。この定数を過ぎた data_date では旧キーを HEAD しない
-# ため、以後は追加コストそのものが発生しない。マージが本定数を過ぎてから
-# 行われる場合は、値をマージ日以降に伸ばしてから push すること。
-LEGACY_KEY_UNTIL = date(2026, 12, 31)
 
 
 def _content_type(path) -> str:
@@ -97,12 +79,6 @@ class CloudSink:
             self._pcloud = PCloudStore(self.settings, writer=self.writer)
         return self._pcloud
 
-    def _use_pcloud_for(self, artifact: "RawArtifact") -> bool:
-        return (
-            self.settings.pcloud_enabled()
-            and str(artifact.source).strip().lower() in PCLOUD_RAW_SOURCES
-        )
-
     @property
     def d1(self) -> D1Store:
         if self._d1 is None:
@@ -110,26 +86,24 @@ class CloudSink:
         return self._d1
 
     def upsert_raw_artifact(self, artifact: "RawArtifact") -> bool | None:
-        """⑤原本を R2 へ置き、D1 jss_raw_files に索引を作る。
+        """⑤原本を保管先 (R2_RAW_DATASETS は R2、それ以外は pCloud) へ置き、
+        D1 jss_raw_files に索引を作る。
 
+        保管先の設定が無いときに別の保管先へ黙って書かない（False を返す）。
         原本キーは SHA256 を含む immutable なので、同一内容の再取得は PUT を
-        省略する（R2 にバージョニングが無いため上書き自体が起こらない設計）。
-
-        `LEGACY_KEY_UNTIL` までの `data_date` は、doc_id 付きの新キーが無くても
-        すぐには PUT せず、doc_id 無しの旧キー（收集側が doc_id を渡していな
-        かった間に書かれたもの）を先に HEAD する。旧キーに実在すれば PUT を
-        省略し、索引の `r2_key` にその旧キーを入れる（R2 を増やさずに doc_id
-        だけ埋める。docs/CF-CANONICAL-DESIGN.md §3.2）。派生ファイルのキーは
-        `derived_key(key, ...)` で作るので、`key` が旧キーに切り替われば派生も
-        自動的に旧キー側の位置を指す。
+        省略する。
         """
         if not self.enabled:
             return None
-        use_pcloud = self._use_pcloud_for(artifact)
-        if not use_pcloud and not self.settings.r2_enabled():
-            return None
-        store = self.pcloud if use_pcloud else self.raw_bucket
-        bucket_label = self.pcloud.bucket_label if use_pcloud else self.settings.bucket_raw
+        if not (self.settings.r2_enabled() or self.settings.pcloud_enabled()):
+            return None  # D1 だけの設定。原本の保管先を持たない実行
+        in_r2 = (str(artifact.source), artifact.datatype) in R2_RAW_DATASETS
+        dest = "R2" if in_r2 else "pCloud"
+        if not (self.settings.r2_enabled() if in_r2 else self.settings.pcloud_enabled()):
+            logger.warning("%s の設定が無いため⑤原本を保存できない: %s", dest, artifact.filename)
+            return False
+        store = self.raw_bucket if in_r2 else self.pcloud
+        bucket_label = self.settings.bucket_raw if in_r2 else self.pcloud.bucket_label
         try:
             data_date = artifact.data_date
             ext = artifact.local_path.suffix.lstrip(".") or "bin"
@@ -143,31 +117,11 @@ class CloudSink:
                 doc_id=artifact.doc_id,
             )
             if not store.exists(key):
-                legacy_key = None
-                if (
-                    not use_pcloud
-                    and artifact.doc_id
-                    and data_date is not None
-                    and data_date <= LEGACY_KEY_UNTIL
-                ):
-                    legacy_key = keys.raw_key(
-                        source=str(artifact.source),
-                        datatype=artifact.datatype,
-                        scope=artifact.scope,
-                        data_date=data_date,
-                        sha256=artifact.sha256,
-                        ext=ext,
-                        doc_id=None,
-                    )
-                if legacy_key is not None and store.exists(legacy_key):
-                    # (b) 旧キー救済: 実在するので PUT せず、以後は旧キーを正とする。
-                    key = legacy_key
-                else:
-                    store.put_bytes(
-                        key,
-                        artifact.local_path.read_bytes(),
-                        content_type=_content_type(artifact.local_path),
-                    )
+                store.put_bytes(
+                    key,
+                    artifact.local_path.read_bytes(),
+                    content_type=_content_type(artifact.local_path),
+                )
             derived_key = derived_ext = None
             for converted in artifact.converted_paths:
                 suffix = converted.suffix.lstrip(".")
@@ -180,7 +134,6 @@ class CloudSink:
                 if derived_key is None:
                     derived_key, derived_ext = dkey, suffix
         except (R2Error, PCloudError, OSError) as exc:
-            dest = "pCloud" if use_pcloud else "R2"
             logger.warning("%s ⑤原本の保存に失敗: %s: %s", dest, artifact.filename, exc)
             return False
 
@@ -208,7 +161,7 @@ class CloudSink:
                 keep=["first_fetched_at", "data_date"],
             )
         except D1Error as exc:
-            # R2 には原本が残っている＝トレーサビリティは失われていない。
+            # 原本は保管先に残っている＝トレーサビリティは失われていない。
             logger.warning("D1 jss_raw_files への索引作成に失敗: %s: %s", key, exc)
             return False
         return True

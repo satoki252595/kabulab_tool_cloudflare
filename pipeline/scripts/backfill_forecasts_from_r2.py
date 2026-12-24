@@ -1,8 +1,9 @@
 """保管済み TDnet 短信 XBRL から会社予想をバックフィルする (#652)。
 
 `jss_financial_forecasts` の writer は tdnet_hourly (新規開示のみ)。
-過去分は R2 に保管済みの短信 XBRL 原本 (`jss_raw_files` の
-source='TDnet' / datatype='tdnet_xbrl') を再解析して入れる。
+過去分は保管済みの短信 XBRL 原本 (`jss_raw_files` の
+source='TDnet' / datatype='tdnet_xbrl'。実体は台帳の保管先 = pCloud か R2)
+を再解析して入れる。
 
 ## 原則 (§3-1 捏造しない)
 
@@ -45,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from jp_stock_pipeline.cloud_store import financial_forecasts
 from jp_stock_pipeline.cloud_store.d1 import D1Store
+from jp_stock_pipeline.cloud_store.pcloud import PCloudStore
 from jp_stock_pipeline.cloud_store.r2 import R2Store
 from jp_stock_pipeline.collectors.tdnet_yanoshin import parse_list_payload
 from jp_stock_pipeline.config import load_settings
@@ -132,13 +134,23 @@ def forecast_rows_from_zip(
     return rows, "written"
 
 
-def _raw_store(stores: dict[str, R2Store], settings, bucket: str) -> R2Store:
+RawStores = dict[str, R2Store | PCloudStore]
+
+
+def _raw_store(stores: RawStores, settings, bucket: str) -> R2Store | PCloudStore:
+    """台帳の保管先 (`r2_bucket` 列) に対応する読み取り口。"""
     if bucket not in stores:
-        stores[bucket] = R2Store(settings, bucket, writer=WRITER)
+        if bucket.startswith("pcloud:"):
+            pcloud = PCloudStore(settings, writer=WRITER)
+            if bucket != pcloud.bucket_label:
+                raise ValueError(f"設定と違う pCloud の保管先: {bucket}")
+            stores[bucket] = pcloud
+        else:
+            stores[bucket] = R2Store(settings, bucket, writer=WRITER)
     return stores[bucket]
 
 
-def _load_disclosure_map(store: D1Store, raw_stores: dict[str, R2Store], settings,
+def _load_disclosure_map(store: D1Store, raw_stores: RawStores, settings,
                          counters: Counter) -> dict[str, tuple[datetime, str | None]]:
     """保管済み tdnet_list 原本を全て読み、doc_id -> 開示時刻の対応を作る。"""
     rows = store.query(
@@ -154,7 +166,7 @@ def _load_disclosure_map(store: D1Store, raw_stores: dict[str, R2Store], setting
         seen_sha.add(row["sha256"])
         content = _raw_store(raw_stores, settings, row["r2_bucket"]).get_bytes(row["r2_key"])
         if content is None:
-            counters["list_r2_missing"] += 1
+            counters["list_file_missing"] += 1
             continue
         if hashlib.sha256(content).hexdigest() != row["sha256"]:
             counters["list_sha_mismatch"] += 1
@@ -222,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     if not cloud.d1_enabled():
         raise SystemExit("D1 が未設定 (CF_ACCOUNT_ID / CF_API_TOKEN / CF_D1_DATABASE_ID)")
     store = D1Store(cloud, writer=WRITER)
-    raw_stores: dict[str, R2Store] = {}
+    raw_stores: RawStores = {}
     counters: Counter = Counter()
     journal: list[dict] = []
 
@@ -283,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             content = _raw_store(raw_stores, cloud, raw["r2_bucket"]).get_bytes(raw["r2_key"])
             if content is None:
-                raise ValueError("R2 に原本実体が無い")
+                raise ValueError("保管先に原本の実体が無い")
             if len(content) > MAX_RAW_BYTES:
                 raise ValueError("原本が64MiB上限を超えました")
             if hashlib.sha256(content).hexdigest() != sha:
