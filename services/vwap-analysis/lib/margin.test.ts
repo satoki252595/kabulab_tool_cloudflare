@@ -12,13 +12,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   archivedDailyMarginSource,
   dailyMarginArchiveInput,
   dailyMarginSourcesFromHtml,
   extractDailyMarginPdfLinks,
   extractMarginPdfLinks,
+  fetchDailyMargin,
   latestMarginPdfUrlFromHtml,
   marginArchiveInput,
   marginPdfUrlForWeekFromHtml,
@@ -265,14 +266,22 @@ describe("margin 日次発見経路 (一覧 HTML→mtall PDF URL)", () => {
 
   it("写しは JPX の日次 PDF の無加工版だけを受け付け、公式 URL と取得先の両方を持つ", () => {
     const capture = `https://web.archive.org/web/20261023105313id_/${base}/20261020_mtall_01.pdf`;
-    expect(archivedDailyMarginSource(capture)).toEqual({ basisDate: "2026-10-20", url: `${base}/20261020_mtall_01.pdf`, retrievedFrom: capture });
+    expect(archivedDailyMarginSource(`/tmp/保存,した写し.pdf,${capture}`)).toEqual({ basisDate: "2026-10-20",
+      url: `${base}/20261020_mtall_01.pdf`, capture: { file: "/tmp/保存,した写し.pdf", url: capture } });
     for (const bad of [
-      `https://web.archive.org/web/20261023105313/${base}/20261020_mtall.pdf`,
-      "https://web.archive.org/web/20261023105313id_/https://example.invalid/markets/statistics-equities/margin/x/20261020_mtall.pdf",
-      `https://example.invalid/web/20261023105313id_/${base}/20261020_mtall.pdf`,
-      `${capture}?x=1`,
-      `${base}/20261020_mtall.pdf`,
-    ]) expect(() => archivedDailyMarginSource(bad)).toThrow(/写しではありません/);
+      capture,
+      `x.pdf,https://web.archive.org/web/20261023105313/${base}/20261020_mtall.pdf`,
+      "x.pdf,https://web.archive.org/web/20261023105313id_/https://example.invalid/markets/statistics-equities/margin/x/20261020_mtall.pdf",
+      `x.pdf,https://example.invalid/web/20261023105313id_/${base}/20261020_mtall.pdf`,
+      `x.pdf,${capture}?x=1`,
+      `x.pdf,${base}/20261020_mtall.pdf`,
+    ]) expect(() => archivedDailyMarginSource(bad), bad).toThrow(/写しの URL> で指定します/);
+  });
+
+  it("PDF を取得できなければ、解析せずに HTTP の状態を知らせる", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>blocked</html>", { status: 429 })));
+    try { await expect(fetchDailyMargin(dailyMarginSourcesFromHtml(HTML_01_DAILY)[0]!)).rejects.toThrow(/HTTP 429/); }
+    finally { vi.unstubAllGlobals(); }
   });
 });
 

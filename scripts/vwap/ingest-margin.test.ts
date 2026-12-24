@@ -7,6 +7,8 @@
  * で差し替える (scripts/moneyflow/ingest.ts と同方式)。
  */
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DailyMarginSource } from "../../services/vwap-analysis/lib/margin.js";
 import {
@@ -149,19 +151,20 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
       pdfBytes: PDF,
       pdfUrl: "https://www.jpx.co.jp/x.pdf",
     };
-    const fetchDailyMargin = vi.fn(async (source: DailyMarginSource) => {
+    const read = async (source: DailyMarginSource) => {
       const rows = opts.rowsByDate?.[source.basisDate];
       if (rows === "unreadable") throw new Error("合成した解析失敗");
-      return { ...data, pdfUrl: source.url, snapshot: { ...data.snapshot, basisDate: source.basisDate,
-        sourceUrl: opts.listed === undefined && source.retrievedFrom === undefined ? data.snapshot.sourceUrl : source.url,
+      return { ...data, pdfUrl: source.url, snapshot: { ...data.snapshot, basisDate: source.basisDate, sourceUrl: source.url,
         ...(rows === undefined ? {} : { rows }) } };
-    });
+    };
+    const fetchDailyMargin = vi.fn(read), dailyMarginFromBytes = vi.fn(read);
     vi.doMock("../../services/vwap-analysis/lib/margin.js", async (importOriginal) => {
       const actual =
         await importOriginal<typeof import("../../services/vwap-analysis/lib/margin.js")>();
       return {
         ...actual,
         fetchDailyMargin,
+        dailyMarginFromBytes,
         listDailyMarginSources: vi.fn(async () => opts.listed ?? [{ basisDate: "2026-09-28", url: data.pdfUrl }]),
         dailyMarginArchiveInput: vi.fn(
           () => ({ key: "k", files: [{ filename: FILENAME }] }) as never
@@ -223,7 +226,7 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
     }
     const infoCalls = info.mock.calls.map((c) => String(c[0]));
     info.mockRestore();
-    return { order, r2Put, recordPrimaryData, fetchDailyMargin, infoCalls, data, rejected, store };
+    return { order, r2Put, recordPrimaryData, fetchDailyMargin, dailyMarginFromBytes, infoCalls, data, rejected, store };
   }
 
   it("CF予定日は平日17〜17:10受付/17:30終了。遅配は原本・保存を始めない", async () => {
@@ -418,27 +421,29 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
   });
 
   describe("--capture (一覧から消えた日の写し)", () => {
-    const capture = (date: string) => `https://web.archive.org/web/20261015060942id_/${listed(date).url}`;
+    const file = fileURLToPath(import.meta.url), url = `https://web.archive.org/web/20261015060942id_/${listed("2026-10-13").url}`;
+    const argv = [`--capture=${file},${url}`];
     const seed = savedDays({ "2026-10-12": { rows: [row(100, 0)] }, "2026-10-14": { rows: [row(120, -10)] } });
 
     it("前後の営業日と全銘柄で合えば取り込み、取得先を残す", async () => {
-      const run = await runMain({ argv: [`--capture=${capture("2026-10-13")}`], seed, rowsByDate: { "2026-10-13": [row(130, 30)] } });
+      const run = await runMain({ argv, seed, rowsByDate: { "2026-10-13": [row(130, 30)] } });
       expect(run.rejected).toBeNull();
-      expect(run.fetchDailyMargin.mock.calls[0]![0]).toEqual({ ...listed("2026-10-13"), retrievedFrom: capture("2026-10-13") });
+      expect(run.dailyMarginFromBytes).toHaveBeenCalledWith({ ...listed("2026-10-13"), capture: { file, url } }, new Uint8Array(readFileSync(file)));
+      expect(run.fetchDailyMargin).not.toHaveBeenCalled();
       expect(datesOf(run)).toEqual(["2026-10-12", "2026-10-13", "2026-10-14"]);
     });
 
     it.each([["合わない", [row(131, 31)]], ["読めない", "unreadable" as const]])("%s写しは、保管もしない", async (_label, rows) => {
-      const run = await runMain({ argv: [`--capture=${capture("2026-10-13")}`], seed, rowsByDate: { "2026-10-13": rows } });
+      const run = await runMain({ argv, seed, rowsByDate: { "2026-10-13": rows } });
       expect(String(run.rejected)).toMatch(/写しは保存しません: 2026-10-13/);
       expect(run.recordPrimaryData).not.toHaveBeenCalled();
       expect(run.r2Put).not.toHaveBeenCalled();
     });
 
     it("--date とは同時に指定できない", async () => {
-      const run = await runMain({ argv: ["--date=20261013", `--capture=${capture("2026-10-13")}`], seed });
+      const run = await runMain({ argv: ["--date=20261013", ...argv], seed });
       expect(String(run.rejected)).toMatch(/同時に指定できません/);
-      expect(run.fetchDailyMargin).not.toHaveBeenCalled();
+      expect(run.dailyMarginFromBytes).not.toHaveBeenCalled();
     });
   });
 });
