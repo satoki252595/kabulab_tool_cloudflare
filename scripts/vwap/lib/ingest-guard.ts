@@ -14,7 +14,7 @@ import { NotionConfigError } from "../../../src/shared/notion-archive/env.js";
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { Bar5m, DailyFetchProof, DailyResult, YahooRawCapture } from "../../../src/shared/yahoo/client.js";
-import { isDailyFetchProof, isStrictIsoUtc, jstDateSec } from "../../../src/shared/vwap/proof.js";
+import { isDailyFetchProof, isRetainedHistory, isStrictIsoUtc, jstDateSec, type RetainedHistory } from "../../../src/shared/vwap/proof.js";
 import { assertCorporateEventsShape, assertEventSourceProof, corporateEventPins, corporateSplitProjection, priceSnapshotJson,
   type CorporateEvents } from "../../../src/shared/yahoo/corporate-events.js";
 import type { DailyBar } from "../../../src/shared/yahoo/client.js";
@@ -145,6 +145,8 @@ export type SavedDaily = {
   /** この fetch の provenance (legacy object には無い。ある場合は形状 strict)。 */
   proof?: DailyFetchProof;
   corporateEvents?: CorporateEvents;
+  /** 配信元が返さなくなった古い日足を引き継いだときだけ持つ。 */
+  retainedHistory?: RetainedHistory;
   /** 同じ明示range/対象日の再開専用。session確定と全raw行の分類を証明。 */
   completedFetch?: CompletedDailyFetch;
 };
@@ -435,6 +437,10 @@ export function assertSavedDailyShape(raw: string, key: string, expectedCode: st
   if (o.proof !== undefined && !isDailyFetchProof(o.proof)) {
     throw new Error(`保存済み形状が不正です (proof 不正): ${key}`);
   }
+  if (o.retainedHistory !== undefined && (o.proof === undefined || !isRetainedHistory(o.retainedHistory,
+    (o.bars as Array<{ date: string }>).map((b) => b.date), o.proof as DailyFetchProof))) {
+    throw new Error(`保存済み形状が不正です (retainedHistory 不正): ${key}`);
+  }
   if (o.corporateEvents !== undefined) {
     assertCorporateEventsShape(o.corporateEvents, `${expectedCode}.T`);
     if (o.proof === undefined) throw new Error(`保存済みeventsにproofがありません: ${key}`);
@@ -601,7 +607,8 @@ export type IngestCodeOutcome = {
 };
 
 export type IngestRunStats = {
-  kind: "daily" | "intra";
+  /** daily-held = 同じrunの後半に、保留中の銘柄だけ取り直した日足。 */
+  kind: "daily" | "daily-held" | "intra";
   range: string;
   sourceWindow?: IntraRecoveryWindow;
   runId: string;

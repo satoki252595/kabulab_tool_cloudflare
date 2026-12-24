@@ -10,8 +10,12 @@
  * - range {from,to} は要求 10y の frozen 明示指定 (既定なし。fresh 先頭日
  *   からの導出は禁止)。range 外の旧 bar は明示破棄 (件数+端を報告)。
  *   range 内旧 bar は qualified fresh で完全置換するまで保護する:
- *   実在旧 in-range 日付が fresh に欠ければ一律 HOLD (throw)。
+ *   実在旧 in-range 日付が fresh に欠ければ HOLD (throw)。
  *   旧不良行も除外しない (修復対象日の silent drop 防止)。
+ * - 例外は、配信元が古い履歴を返さなくなった銘柄だけ (例: 8303 は 2026-11-24 より前が
+ *   返らなくなった)。欠けたのが fresh の先頭より前だけで、重なる全日の四本値と出来高が
+ *   一致するときに限り、古い日を保存済みの値のまま残して retainedHistory に出所を記録する。
+ *   重なりが無い・1日でも違うときは、分割などで価格の基準が変わった疑いがあるので HOLD。
  * - fresh 不合格 (OHLCV 非有限・非正・欠落・契約外・重複・splits 不正) は HOLD。
  * - 候補 post は既存 assertSavedDailyShape で最終証明する。
  * - 価格値は出さない (件数・日付・成否のみ)。
@@ -24,7 +28,8 @@ import {
   type SavedDaily,
   bodyPin,
 } from "./ingest-guard.js";
-import type { DailyResult } from "../../../src/shared/yahoo/client.js";
+import type { DailyBar, DailyResult } from "../../../src/shared/yahoo/client.js";
+import type { RetainedHistory } from "../../../src/shared/vwap/proof.js";
 import { assertCorporateEventsShape, assertEventSourceProof, corporateEventPins, currentEventRevisions,
   mergeCorporateEvents, priceSnapshotJson, type CorporateEvents } from "../../../src/shared/yahoo/corporate-events.js";
 
@@ -42,6 +47,23 @@ export type RepairPost = {
 const hold = (why: string): never => {
   throw new Error(`repair HOLD: ${why}`);
 };
+
+const samePrices = (a: DailyBar, b: DailyBar): boolean =>
+  a.o === b.o && a.h === b.h && a.l === b.l && a.c === b.c && a.v === b.v;
+
+/** 引き継げるときだけ記録を返す。引き継げない理由があれば undefined (呼び出し側が HOLD)。 */
+function retainTruncatedHistory(
+  old: Partial<SavedDaily>, missing: readonly DailyBar[], overlapping: readonly DailyBar[], fresh: DailyResult
+): RetainedHistory | undefined {
+  const freshByDate = new Map(fresh.bars.map((b) => [b.date, b]));
+  const until = missing.at(-1)?.date;
+  if (until === undefined || missing.some((b) => b.date >= fresh.bars[0].date) || overlapping.length === 0 ||
+      !overlapping.every((b) => samePrices(b, freshByDate.get(b.date)!))) return undefined;
+  // 出所は、その日足を最初に保存した応答。境界が動いたら出所が2つになるので引き継がない。
+  const source = old.retainedHistory === undefined ? old.proof : old.retainedHistory;
+  if (source === undefined || (old.retainedHistory !== undefined && old.retainedHistory.until !== until)) return undefined;
+  return { until, bars: missing.length, observedAt: source.observedAt, rawSha: source.rawSha };
+}
 
 export function buildRepairPost(args: {
   code: string;
@@ -94,7 +116,8 @@ export function buildRepairPost(args: {
   let discardedFirst: string | null = null;
   let discardedLast: string | null = null;
   let superseded = 0;
-  const missingOld: string[] = [];
+  const missingOld: DailyBar[] = [];
+  const overlapping: DailyBar[] = [];
   for (const b of oldBars as Array<unknown>) {
     const r = b as Record<string, unknown> | null;
     const d = r !== null && typeof r === "object" ? (r as { date?: unknown }).date : undefined;
@@ -106,14 +129,16 @@ export function buildRepairPost(args: {
       continue;
     }
     superseded += 1;
-    // 旧 bar の良否を問わず、実在 in-range 日付の欠落は一律 HOLD。
+    // 旧 bar の良否を問わず、実在 in-range 日付の欠落を数える。
     // (旧不良行は修復対象であり、除外は silent drop になる)
-    if (!freshSet.has(d as string)) missingOld.push(d as string);
+    (freshSet.has(d as string) ? overlapping : missingOld).push(b as DailyBar);
   }
-  if (missingOld.length > 0) {
-    const head = [...missingOld].sort().slice(0, 10).join(",");
+  const retained = retainTruncatedHistory(o as Partial<SavedDaily>, missingOld, overlapping, fresh);
+  if (missingOld.length > 0 && retained === undefined) {
+    const head = missingOld.map((b) => b.date).sort().slice(0, 10).join(",");
     hold(`in-range 旧 ${missingOld.length} 件が fresh に欠落 (${head}${missingOld.length > 10 ? "…" : ""})`);
   }
+  const bars = retained === undefined ? fresh.bars : [...missingOld, ...fresh.bars];
 
   // イベントは価格のwhole置換と異なり、当該応答に無い過去日を消さない。
   const oldSplits = (o as { splits?: unknown }).splits;
@@ -134,16 +159,20 @@ export function buildRepairPost(args: {
       corporateEventPins(corporateEvents).some((pin) => bodyPin(pin.json) !== pin.sha256)) hold("corporate events SHA 不一致");
     const observed = currentEventRevisions(fresh.corporateEvents.splits).map(({ value }) => ({ date: value.date, ratio: value.ratio }));
     if (JSON.stringify(observed) !== JSON.stringify(fresh.splits)) hold("corporate splits/proof 不一致");
+    // 保存物の照合用 SHA は、保存する日足全体に対する値にする。
+    if (retained !== undefined) corporateEvents = { ...corporateEvents, source: { ...corporateEvents.source,
+      priceSnapshotSha256: bodyPin(priceSnapshotJson(bars)) } };
   } else if (o.corporateEvents !== undefined) hold("取得済みイベントを未取得へ戻せません");
 
   // 候補 post を既存保存形状で最終証明する。fresh の proof をそのまま継承する。
   const candidate = JSON.stringify({
     code,
     updated: updatedAt,
-    bars: fresh.bars,
+    bars,
     splits: [...splitByDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
     proof: fresh.proof,
     ...(corporateEvents === undefined ? {} : { corporateEvents }),
+    ...(retained === undefined ? {} : { retainedHistory: retained }),
   });
   const post = assertSavedDailyShape(candidate, `daily/${code}.json`, code);
   return {

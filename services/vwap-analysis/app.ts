@@ -15,9 +15,10 @@ import {
   isDailyBarShape,
   isDailyFetchProof,
   isIntraBarShape,
+  isRetainedHistory,
   zeroSplitCovered,
 } from "../../src/shared/vwap/proof.js";
-import type { IntraSourceStatus, IntraWindow } from "../../src/shared/vwap/proof.js";
+import type { IntraSourceStatus, IntraWindow, RetainedHistory } from "../../src/shared/vwap/proof.js";
 import {
   MARGIN_DAILY_FORMAT,
   selectDailyMarginRows,
@@ -76,6 +77,7 @@ type ValidDaily = {
   splits: Array<{ date: string; ratio: number }>;
   proof: DailyFetchProof | null;
   corporateEvents: CorporateEvents | null;
+  retainedHistory: RetainedHistory | null;
 };
 
 /** 日足 object の strict 読取。欠落は null、形状不正は throw (reject)。 */
@@ -87,6 +89,7 @@ async function readDailyObject(
   if (!o) return null;
   const body = JSON.parse(await o.text()) as {
     code?: unknown; updated?: unknown; bars?: unknown; splits?: unknown; proof?: unknown; corporateEvents?: unknown;
+    retainedHistory?: unknown;
   };
   if (body.code !== code) throw new Error(`daily object の code 不一致: ${code}`);
   if (!Array.isArray(body.bars)) throw new Error(`daily object の bars 非配列: ${code}`);
@@ -118,6 +121,13 @@ async function readDailyObject(
   if (proof !== null && proof.symbol !== `${code}.T`) {
     throw new Error(`daily proof の symbol 不一致: ${code}`);
   }
+  let retainedHistory: RetainedHistory | null = null;
+  if (body.retainedHistory !== undefined) {
+    if (proof === null || !isRetainedHistory(body.retainedHistory, body.bars.map((b) => (b as { date: string }).date), proof)) {
+      throw new Error(`daily object の retainedHistory 不正: ${code}`);
+    }
+    retainedHistory = body.retainedHistory;
+  }
   let corporateEvents: CorporateEvents | null = null;
   if (body.corporateEvents !== undefined) {
     assertCorporateEventsShape(body.corporateEvents, `${code}.T`);
@@ -132,7 +142,7 @@ async function readDailyObject(
       if (await sha256Hex(pin.json) !== pin.sha256) throw new Error(`daily events の原値SHA不一致: ${code}`);
     }
   }
-  return { updated: body.updated ?? null, bars: body.bars, splits, proof, corporateEvents };
+  return { updated: body.updated ?? null, bars: body.bars, splits, proof, corporateEvents, retainedHistory };
 }
 
 type ValidIntra = { updated: unknown; bars: unknown[]; window: IntraWindow | null; sourceStatus: IntraSourceStatus | null };
@@ -201,7 +211,8 @@ app.get("/api/intra", async (c) => {
     daily.proof,
     intra.window,
     daily.bars.map((b) => (b as { date: string }).date),
-    daily.splits
+    daily.splits,
+    daily.retainedHistory === null ? undefined : daily.retainedHistory
   );
   if (!cov.ok) {
     return cached({
