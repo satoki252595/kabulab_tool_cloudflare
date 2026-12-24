@@ -151,6 +151,8 @@ export interface MarginDailySnapshot {
   publicationDate: string;
   /** 取得元 PDF の URL。 */
   sourceUrl: string;
+  /** 公開元から消えた後に写しから取ったときの、実際の取得先。 */
+  retrievedFrom?: string;
   /** PDF バイト列の SHA-256 (hex)。 */
   rawSha256: string;
   /** 一次データ保管の Notion ページ ID。保管前は null。 */
@@ -288,7 +290,9 @@ const DAILY_MARGIN_HEADER_LINES: readonly string[] = [
   "前日比", "Daily change",
 ];
 /** 売グループ→買グループの順序を固定する組見出し (全ページに同一行)。 */
-const DAILY_MARGIN_GROUP_LINE = "合計 Total 売残高 Outstanding Sales 買残高 Outstanding Purchases";
+const DAILY_MARGIN_GROUP_LINE = "売残高 Outstanding Sales 買残高 Outstanding Purchases";
+/** 組見出しの前に付く語。別の行に分かれる版がある (2026-10-20 分の訂正版)。 */
+const DAILY_MARGIN_TOTAL_LABEL = "合計 Total";
 
 /**
  * 公式列見出しの厳密検証 (parseDailyMarginText の入口で呼ぶ)。
@@ -316,8 +320,9 @@ export function assertDailyMarginHeaders(text: string): void {
   if (firstRow >= 0 && (starts[0] as number) > firstRow) {
     fail("公式列見出しが最初の明細行より後にあります");
   }
-  if (!lines.includes(DAILY_MARGIN_GROUP_LINE)) {
-    fail(`売買グループ見出しが見つかりません: ${DAILY_MARGIN_GROUP_LINE}`);
+  if (!lines.includes(`${DAILY_MARGIN_TOTAL_LABEL} ${DAILY_MARGIN_GROUP_LINE}`)
+      && !(lines.includes(DAILY_MARGIN_TOTAL_LABEL) && lines.includes(DAILY_MARGIN_GROUP_LINE))) {
+    fail(`売買グループ見出しが見つかりません: ${DAILY_MARGIN_TOTAL_LABEL} ${DAILY_MARGIN_GROUP_LINE}`);
   }
 }
 
@@ -772,6 +777,26 @@ export function validateDailyMarginSnapshot(snapshot: MarginDailySnapshot): void
       if (want !== rowSum) fail(`合計が合いません (${where}): 明細和 ${rowSum} != ${want}`);
     }
   }
+}
+
+/** 残高と、その前日比の列。 */
+const BALANCE_CHANGES = [["sellOutstanding", "sellChg"], ["buyOutstanding", "buyChg"], ["negSell", "negSellChg"],
+  ["stdSell", "stdSellChg"], ["negBuy", "negBuyChg"], ["stdBuy", "stdBuyChg"]] as const;
+
+/**
+ * 翌営業日の「残高 − 前日比」が、前の日に保存した残高と違う銘柄のコード (両日にある銘柄だけを見る)。
+ * 0 件でなければ、間の営業日が抜けているか、前の日の値が後から訂正されている。
+ * 実測: 2026-09-28〜12-23 の連続する営業日は、訂正前の値を保存していた 10-20→10-21 以外すべて 0 件。
+ */
+export function marginChainMismatches(previous: MarginDailySnapshot, next: MarginDailySnapshot): string[] {
+  const before = new Map(previous.rows.map((row) => [row.sourceCode, row.shares]));
+  return next.rows.filter(({ sourceCode, shares }) => {
+    const old = before.get(sourceCode);
+    return old !== undefined && BALANCE_CHANGES.some(([balance, change]) => {
+      const diff = shares[change];
+      return diff !== null && shares[balance] - diff !== old[balance];
+    });
+  }).map((row) => row.sourceCode);
 }
 
 export type MarginDailyRowSelection =

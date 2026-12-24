@@ -14,11 +14,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  archivedDailyMarginSource,
   dailyMarginArchiveInput,
-  dailyMarginPdfUrlForDateFromHtml,
+  dailyMarginSourcesFromHtml,
   extractDailyMarginPdfLinks,
   extractMarginPdfLinks,
-  latestDailyMarginPdfUrlFromHtml,
   latestMarginPdfUrlFromHtml,
   marginArchiveInput,
   marginPdfUrlForWeekFromHtml,
@@ -244,23 +244,54 @@ describe("margin 日次発見経路 (一覧 HTML→mtall PDF URL)", () => {
     ]);
   });
 
-  it("最新の URL を返す", () => {
-    expect(latestDailyMarginPdfUrlFromHtml(HTML_01_DAILY)).toBe(
-      "https://www.jpx.co.jp/markets/statistics-equities/margin/tvdivq0000001rnl-att/20260928_mtall.pdf"
-    );
+  const base = "https://www.jpx.co.jp/markets/statistics-equities/margin/tvdivq0000001rnl-att";
+
+  it("載っている日を古い順に返す", () => {
+    expect(dailyMarginSourcesFromHtml(HTML_01_DAILY)).toEqual([
+      { basisDate: "2026-09-25", url: `${base}/20260925_mtall.pdf` },
+      { basisDate: "2026-09-28", url: `${base}/20260928_mtall.pdf` },
+    ]);
+  });
+
+  it("訂正版 (_01) が出た日は訂正版だけを返す (最初の版が並んで残っていても)", () => {
+    const html = `<a href="/markets/statistics-equities/margin/tvdivq0000001rnl-att/20260925_mtall_01.pdf">PDF</a>${HTML_01_DAILY}`;
+    expect(dailyMarginSourcesFromHtml(html).map(({ url }) => url)).toEqual([`${base}/20260925_mtall_01.pdf`, `${base}/20260928_mtall.pdf`]);
   });
 
   it("mtall が 0 件なら throw する", () => {
     expect(extractDailyMarginPdfLinks(HTML_05_RENEWED)).toEqual([]);
-    expect(() => latestDailyMarginPdfUrlFromHtml(HTML_05_RENEWED)).toThrow(/margin daily pdf link not found/);
+    expect(() => dailyMarginSourcesFromHtml(HTML_05_RENEWED)).toThrow(/margin daily pdf link not found/);
   });
 
-  it("指定基準日の URL を返す (--date の解決。該当なしは最新で代用しない)", () => {
-    expect(dailyMarginPdfUrlForDateFromHtml(HTML_01_DAILY, "20260925")).toBe(
-      "https://www.jpx.co.jp/markets/statistics-equities/margin/tvdivq0000001rnl-att/20260925_mtall.pdf"
-    );
-    expect(() => dailyMarginPdfUrlForDateFromHtml(HTML_01_DAILY, "20260926")).toThrow(/該当基準日がありません/);
-    expect(() => dailyMarginPdfUrlForDateFromHtml(HTML_01_DAILY, "2026-09-25")).toThrow(/形式が不正/);
+  it("写しは JPX の日次 PDF の無加工版だけを受け付け、公式 URL と取得先の両方を持つ", () => {
+    const capture = `https://web.archive.org/web/20261023105313id_/${base}/20261020_mtall_01.pdf`;
+    expect(archivedDailyMarginSource(capture)).toEqual({ basisDate: "2026-10-20", url: `${base}/20261020_mtall_01.pdf`, retrievedFrom: capture });
+    for (const bad of [
+      `https://web.archive.org/web/20261023105313/${base}/20261020_mtall.pdf`,
+      "https://web.archive.org/web/20261023105313id_/https://example.invalid/markets/statistics-equities/margin/x/20261020_mtall.pdf",
+      `https://example.invalid/web/20261023105313id_/${base}/20261020_mtall.pdf`,
+      `${capture}?x=1`,
+      `${base}/20261020_mtall.pdf`,
+    ]) expect(() => archivedDailyMarginSource(bad)).toThrow(/写しではありません/);
+  });
+});
+
+describe("dailyMarginArchiveInput (ルール6)", () => {
+  const input = (file: string, retrievedFrom?: string) => dailyMarginArchiveInput({
+    snapshot: { format: "jpx-margin-daily-v1", basisDate: "2026-10-20", publicationDate: "2026-10-21", sourceUrl: "https://www.jpx.co.jp/x.pdf",
+      rawSha256: "a".repeat(64), rawPageId: null, rows: [], totals: [], ...(retrievedFrom === undefined ? {} : { retrievedFrom }) },
+    pdfBytes: new Uint8Array([1]), pdfUrl: `https://www.jpx.co.jp/markets/statistics-equities/margin/x-att/${file}` });
+
+  it("訂正版は別の原本として、最初の版と並べて保管する", () => {
+    expect([input("20261020_mtall.pdf"), input("20261020_mtall_01.pdf")].map(({ key, files }) => [key, files[0]!.filename])).toEqual([
+      ["jpx-margin-daily-2026-10-20", "margin-daily-2026-10-20.pdf"],
+      ["jpx-margin-daily-2026-10-20-r1", "margin-daily-2026-10-20-r1.pdf"],
+    ]);
+  });
+
+  it("写しから取った原本には、実際の取得先を残す", () => {
+    expect(input("20261020_mtall.pdf").metadata).not.toHaveProperty("retrievedFrom");
+    expect(input("20261020_mtall.pdf", "https://web.archive.org/web/1/x").metadata).toMatchObject({ retrievedFrom: "https://web.archive.org/web/1/x" });
   });
 });
 
@@ -295,7 +326,7 @@ describe.skipIf(!hasDailyFixture)("parseDailyMarginPdf (実 PDF: 日次 2026-09-
     const input = dailyMarginArchiveInput({
       snapshot: { ...snapshot, rawPageId: null },
       pdfBytes: bytes,
-      pdfUrl: "https://www.jpx.co.jp/x.pdf",
+      pdfUrl: "https://www.jpx.co.jp/markets/statistics-equities/margin/tvdivq0000001rnl-att/20260928_mtall.pdf",
     });
     expect(input.key).toBe("jpx-margin-daily-2026-09-28");
     expect(input.files[0]!.filename).toBe("margin-daily-2026-09-28.pdf");

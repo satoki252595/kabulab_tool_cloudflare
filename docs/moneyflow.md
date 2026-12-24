@@ -161,8 +161,8 @@ JPX 告知 (2026-07-06)「信用取引残高の公表情報の変更日及び今
 公表され、週次の「銘柄別信用取引週末残高」(火曜16:30) は廃止される**。
 
 - 日次取込は実装済み: `scripts/vwap/ingest-margin.ts` (`--date=YYYYMMDD`・
-  未指定は最新) → Notion 一次データ保管 → R2 `margin/daily/{基準日}.json` +
-  `margin/dates.json`。パーサは `services/vwap-analysis/lib/margin-daily.ts`
+  未指定は一覧にある5営業日のうち未保存・訂正版の日) → Notion 一次データ保管 →
+  R2 `margin/daily/{基準日}.json` + `margin/dates.json`。パーサは `services/vwap-analysis/lib/margin-daily.ts`
   (純粋・14 セル・合計ガード)。API/UI は日次 schema へ直接切替済み。
   旧週次オブジェクト・週次コードは残すが通常経路は読まない (旧互換なし)。
 - 33 業種集計も実装済み (同 scope): moneyflow spec `jpx-margin-sector`
