@@ -11,7 +11,9 @@ import argparse
 from datetime import date, datetime, timedelta
 
 import pytest
+from _doubles import SqliteD1
 
+from jp_stock_pipeline.cloud_store import schema as D1Schema
 from jp_stock_pipeline.config import load_settings
 from jp_stock_pipeline.http import FetchError
 from jp_stock_pipeline.jobs import edinet_fill as mod
@@ -37,10 +39,14 @@ def _args(**kw) -> argparse.Namespace:
     return argparse.Namespace(**(base | kw))
 
 
+HALF_YEAR = ("2026-04-01", "2026-09-30")
+
+
 def _doc(doc_id: str, day: date, *, kind: str = "160", **kw) -> dict:
     """一覧の 1 件。既定は証券コード付きの半期報告書。"""
     base = {
         "docID": doc_id, "docTypeCode": kind, "secCode": "10010", "edinetCode": "E00001",
+        "periodStart": HALF_YEAR[0], "periodEnd": HALF_YEAR[1],
         "issuerEdinetCode": None, "ordinanceCode": "010", "formCode": "043A00",
         "submitDateTime": f"{day} 15:30", "csvFlag": "1", "pdfFlag": "1",
         "withdrawalStatus": "0", "docInfoEditStatus": "0", "disclosureStatus": "0",
@@ -52,13 +58,35 @@ def _holding(doc_id: str, day: date) -> dict:
     return _doc(doc_id, day, kind="350", secCode=None, issuerEdinetCode="E00001", csvFlag="0")
 
 
+def _financial(doc_id: str, at: datetime, *, period_end: str = HALF_YEAR[1], **values) -> tuple:
+    """D1 の財務の行。値を渡さなければ売上高だけを持つ。"""
+    row = {
+        "code": "1001", "fiscal_period_end": period_end, "disclosure_type": "中間",
+        "consolidated": "連結", "disclosed_at": int(at.timestamp()), "doc_id": doc_id,
+        "source": "EDINET", "license_tag": "factual-cite", "fetched_at": 0, "quality": "正常",
+    } | (values or {"net_sales": 1.0})
+    names = ", ".join(row)
+    return f"INSERT INTO jss_financials ({names}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+
+
 class _World:
-    """EDINET の一覧・⑤・④ の代わり。日次ジョブへ渡した書類を順に残す。"""
+    """EDINET の一覧・⑤・④・D1 の代わり。日次ジョブへ渡した書類を順に残す。
+
+    `financials` を渡さなければ、保管済みの書類はすべて財務の行に反映済みとする。
+    """
 
     def __init__(self, monkeypatch, tmp_path, lists: dict[date, list[dict]],
                  stored: dict[str, tuple[int, ...]] | None = None,
-                 rows: set[str] | None = None) -> None:
+                 rows: set[str] | None = None,
+                 financials: list[tuple] | None = None) -> None:
         self.lists, self.stored, self.rows = lists, stored or {}, rows or set()
+        if financials is None:
+            financials = [
+                _financial(doc_id, datetime(2026, 12, 23, 15, 30, tzinfo=JST))
+                for doc_id in self.stored
+            ]
+        store = SqliteD1(ddl=D1Schema.SCHEMA_STATEMENTS, seed=tuple(financials))
+        monkeypatch.setattr(mod, "D1Store", lambda settings, *, writer: store)
         self.events: list[tuple] = []
         self.errors: dict[str, Exception] = {}
         self.ctx = JobContext(
@@ -175,6 +203,76 @@ def test_本文とPDFと開示の行が揃っていない書類だけを対象�
     if missing:
         # 既にある ④ の行を渡す。渡さないと同じ書類の行をもう 1 つ作ってしまう。
         assert world.events[-1] == ("S1", ("S1",) if row else ())
+
+
+SUBMITTED = datetime(2026, 12, 23, 15, 30, tzinfo=JST)
+EARLIER, LATER = SUBMITTED - timedelta(minutes=1), SUBMITTED + timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(("financials", "missing"), [
+    ([_financial("S1", SUBMITTED)], False),
+    # 同じ期の新しい開示があれば、この書類の値は使われないので処理し直さない。
+    ([_financial("T1", LATER)], False),
+    ([_financial("T1", EARLIER)], True),  # 訂正前の値のまま
+    ([_financial("T1", LATER, period_end="2027-03-31")], True),
+    # 翌年の有報が作る、過去の期の配当だけの行。その期の決算ではない。
+    ([_financial("T1", LATER, dps_actual=10.0)], True),
+    ([], True),
+])
+def test_原本が揃っていても財務の行に反映されていない書類は処理し直す(
+    monkeypatch, tmp_path, financials, missing
+) -> None:
+    world = _World(monkeypatch, tmp_path, {YESTERDAY: [_doc("S1", YESTERDAY, kind="170")]},
+                   stored={"S1": (CSV, PDF)}, rows={"S1"}, financials=financials)
+    world.run()
+    # ④ の行を渡す。渡さないと同じ書類の行をもう 1 つ作ってしまう。
+    assert world.events == ([("一覧", YESTERDAY), ("S1", ("S1",))] if missing else [])
+
+
+@pytest.mark.parametrize("doc", [
+    _doc("S1", YESTERDAY, csvFlag="0"),  # XBRL は取るたびに中身が変わり、原本の行が増える
+    _holding("S1", YESTERDAY),
+])
+def test_財務の行を確かめるのはCSVのある財務書類だけ(monkeypatch, tmp_path, doc) -> None:
+    world = _World(monkeypatch, tmp_path, {YESTERDAY: [doc]},
+                   stored={"S1": (XBRL, PDF)}, rows={"S1"}, financials=[])
+    ctx = world.run()
+    assert (world.events, ctx.verified_zero_status) == ([], STATUS_VERIFIED_NO_CHANGE)
+
+
+@pytest.mark.parametrize(("kind", "start", "end", "title", "expected"), [
+    ("120", "2025-04-01", "2026-03-31", "有価証券報告書", date(2026, 3, 31)),
+    ("140", "2023-04-01", "2023-06-30", "四半期報告書", date(2023, 6, 30)),
+    ("160", "2026-04-01", "2026-09-30", "半期報告書", date(2026, 9, 30)),
+    # 期間を年度で届け出た半期報告書。期首から半年で数える。
+    ("160", "2026-04-01", "2027-03-31", "半期報告書", date(2026, 9, 30)),
+    ("160", "2026-10-01", "2027-09-30", "半期報告書", date(2027, 3, 31)),
+    ("160", "2026-05-09", "2027-05-08", "半期報告書", date(2026, 11, 8)),
+    ("160", "2026-08-31", "2027-08-30", "半期報告書", date(2027, 2, 28)),
+    # 訂正報告書は期間が書類名にだけある。
+    ("130", None, None, "訂正有価証券報告書－第9期(2025/04/01－2026/03/31)", date(2026, 3, 31)),
+    ("170", None, None, "訂正半期報告書－第9期（2026/04/01－2027/03/31）", date(2026, 9, 30)),
+    ("130", None, None, "訂正有価証券報告書", None),
+    ("120", "2025-04-01", "2026-02-30", "有価証券報告書", None),
+])
+def test_書類が報告する決算期末を一覧から求める(kind, start, end, title, expected) -> None:
+    doc = _doc("S1", YESTERDAY, kind=kind, periodStart=start, periodEnd=end, docDescription=title)
+    assert mod.statement_period_end(doc) == expected
+
+
+def test_期末が分からない書類は自分の行があるときだけ反映済みとする() -> None:
+    doc = _doc("S1", YESTERDAY, kind="130", periodStart=None, periodEnd=None)
+    later = {"fiscal_period_end": HALF_YEAR[1], "disclosed_at": int(LATER.timestamp())}
+    assert not mod.is_reflected(doc, [later | {"doc_id": "T1"}])
+    assert mod.is_reflected(doc, [later | {"doc_id": "S1"}])
+
+
+def test_提出が集中した日も問い合わせの上限を超えない() -> None:
+    codes = {f"{n}" for n in range(1000, 1250)}
+    store = SqliteD1(ddl=D1Schema.SCHEMA_STATEMENTS, seed=(_financial("S1", SUBMITTED),))
+    rows = mod.load_statement_rows(store, codes, SUBMITTED)
+    assert ([row["doc_id"] for row in rows["1001"]], list(rows)) == (["S1"], ["1001"])
+    assert len(store.sql_log) == 3
 
 
 def test_別の日に提出された再掲載と対象外の書類は数えない(monkeypatch, tmp_path) -> None:
