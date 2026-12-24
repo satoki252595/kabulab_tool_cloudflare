@@ -14,7 +14,7 @@
  *   変わらないので、次回の対象に残る。続けて失敗するときは障害とみなして止める。
  * - 銘柄 ID で分担する。並べた job が同じ銘柄の Notion 表を同時に触ることはない。
  */
-import { and, asc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gte, lt, sql, type SQL } from "drizzle-orm";
 import { compareDisclosuresForArchive } from "../../../../src/shared/notion-archive/ir-pdf-incident.js";
 import type { ByStockRow } from "../../../../src/shared/notion-archive/index.js";
 import { loadIngestCodeToId } from "../../../../src/shared/db/active-equity.js";
@@ -60,11 +60,8 @@ function notConfirmedAbsent() {
     and (julianday(absent.last_seen_at) - julianday(absent.first_seen_at)) * 86400 >= 172800)`;
 }
 
-export async function backfillUnsavedDisclosures(
-  db: Database,
-  input: DisclosureBackfillInput
-): Promise<DisclosureBackfillResult> {
-  const { from, toExclusive, shard, deadlineMs, limit } = input;
+/** 期間・分担・締切・件数の指定を確かめ、期間内の開示に絞る条件を返す。 */
+export function disclosurePeriod({ from, toExclusive, shard, deadlineMs, limit }: DisclosureBackfillInput) {
   if (!Number.isFinite(from.getTime()) || !Number.isFinite(toExclusive.getTime()) || from >= toExclusive) {
     throw new Error("適時開示の補完期間が不正です");
   }
@@ -73,13 +70,27 @@ export async function backfillUnsavedDisclosures(
   }
   if (!Number.isFinite(deadlineMs)) throw new Error("適時開示の補完の締切が不正です");
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) throw new Error("適時開示の補完の件数が不正です");
+  return and(gte(disclosures.pubdate, from), lt(disclosures.pubdate, toExclusive));
+}
 
-  const target = and(gte(disclosures.pubdate, from), lt(disclosures.pubdate, toExclusive),
-    unsavedDisclosureCondition(), notConfirmedAbsent());
+/** 条件に合う開示を持つ銘柄のうち、この分担が受け持つもの。 */
+export async function stocksInShard(db: Database, target: SQL | undefined, shard: DisclosureBackfillInput["shard"]) {
   const tickerById = new Map([...(await loadIngestCodeToId(db))].map(([ticker, id]) => [id, ticker]));
   const counts = await db.select({ stockId: disclosures.stockId, n: sql<number>`count(*)` })
     .from(disclosures).where(target).groupBy(disclosures.stockId).orderBy(asc(disclosures.stockId));
-  const mine = counts.filter(({ stockId }) => tickerById.has(stockId) && stockId % shard.of === shard.part);
+  return counts.flatMap(({ stockId, n }) => {
+    const ticker = tickerById.get(stockId);
+    return ticker === undefined || stockId % shard.of !== shard.part ? [] : [{ stockId, ticker, n }];
+  });
+}
+
+export async function backfillUnsavedDisclosures(
+  db: Database,
+  input: DisclosureBackfillInput
+): Promise<DisclosureBackfillResult> {
+  const { shard, deadlineMs, limit } = input;
+  const target = and(disclosurePeriod(input), unsavedDisclosureCondition(), notConfirmedAbsent());
+  const mine = await stocksInShard(db, target, shard);
   const result: DisclosureBackfillResult = {
     targets: { stocks: mine.length, disclosures: mine.reduce((sum, { n }) => sum + n, 0) },
     processed: { stocks: 0, disclosures: 0 }, created: 0, completed: 0, noFile: 0, failures: [], reachedDeadline: false,
@@ -87,10 +98,9 @@ export async function backfillUnsavedDisclosures(
   console.info(`[ir-pdf-backfill] 対象 ${result.targets.disclosures}件 (${result.targets.stocks}銘柄) 分担=${shard.part + 1}/${shard.of}`);
 
   let stalledStocks = 0;
-  for (const { stockId } of mine) {
+  for (const { stockId, ticker } of mine) {
     if (Date.now() >= deadlineMs) { result.reachedDeadline = true; break; }
     if (limit !== undefined && result.processed.disclosures >= limit) break;
-    const ticker = tickerById.get(stockId)!;
     const stored = await db.select().from(disclosures).where(and(eq(disclosures.stockId, stockId), target));
     let rows: ByStockRow[] = stored.map((row) => {
       if (companyCodeToTicker(row.companyCode) !== ticker) throw new Error(`未保存IRの銘柄対応が不一致: ${row.tdnetId}`);

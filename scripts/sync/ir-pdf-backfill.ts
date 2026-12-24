@@ -3,6 +3,10 @@
 // 対象の決め方・取得元・止め方は services/ir-catalog/src/services/disclosure-backfill.ts 冒頭。
 // 終わらなければ同じ指定で再実行すれば続きから始まる。
 //
+// --recheck-before=<日時> を付けると、その日時より前に判定した保存済みの本文を、いまの抽出器で
+// 読み直して抜けを補う (services/ir-catalog/src/services/disclosure-text-recheck.ts 冒頭)。
+// 抽出器を直した後に 1 度実行する。
+//
 // 必要env(.env): CLOUDFLARE_API_TOKEN・CLOUDFLARE_ACCOUNT_ID・D1_DATABASE_ID /
 //                NOTION_TOKEN・NOTION_ARCHIVE_PAGE_ID (取得元は鍵不要)
 import "dotenv/config";
@@ -10,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { createD1HttpDb } from "../../src/shared/db/d1-http-client.js";
 import * as irSchema from "../../services/ir-catalog/src/db/schema.js";
 import { backfillUnsavedDisclosures, type DisclosureBackfillInput } from "../../services/ir-catalog/src/services/disclosure-backfill.js";
+import { recheckDisclosureTexts } from "../../services/ir-catalog/src/services/disclosure-text-recheck.js";
 import type { Database } from "../../services/ir-catalog/src/db/client.js";
 
 /** 適時開示を毎日取り込んでいる期間の始まり。これより前は一部の月だけの行なので既定では触らない。 */
@@ -34,10 +39,20 @@ function positiveInteger(name: string, value: string, max: number): number {
   return parsed;
 }
 
-export function parseIrPdfBackfillArgs(args: readonly string[], nowMs = Date.now()): DisclosureBackfillInput {
+/** 分までの JST 日時。未来の日時は、これから保存する行まで対象になるので受け付けない。 */
+function pastJstMinute(value: string, nowMs: number): Date {
+  const at = new Date(`${value}:00+09:00`);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) || !(at.getTime() <= nowMs)
+      || new Date(at.getTime() + 9 * 3600_000).toISOString().slice(0, 16) !== value) {
+    throw new Error(`--recheck-before は過去の JST 日時 (YYYY-MM-DDTHH:MM) で指定してください: ${value}`);
+  }
+  return at;
+}
+
+export function parseIrPdfBackfillArgs(args: readonly string[], nowMs = Date.now()): DisclosureBackfillInput & { recheckBefore?: Date } {
   const values = new Map<string, string>();
   for (const arg of args) {
-    const match = /^--(since|until|shard|limit|budget-min)=(.+)$/.exec(arg);
+    const match = /^--(since|until|shard|limit|budget-min|recheck-before)=(.+)$/.exec(arg);
     if (match === null || values.has(match[1])) throw new Error(`引数が不正/重複です: ${arg}`);
     values.set(match[1], match[2]);
   }
@@ -53,17 +68,26 @@ export function parseIrPdfBackfillArgs(args: readonly string[], nowMs = Date.now
   const shard = /^([1-9])\/([1-9])$/.exec(text("shard", "1/1"));
   if (shard === null || Number(shard[1]) > Number(shard[2])) throw new Error("--shard は 1/3 の形で指定してください");
   const limit = values.get("limit");
+  const recheckBefore = values.get("recheck-before");
   return {
     from, toExclusive,
     shard: { part: Number(shard[1]) - 1, of: Number(shard[2]) },
     deadlineMs: nowMs + positiveInteger("budget-min", text("budget-min", String(DEFAULT_BUDGET_MIN)), MAX_BUDGET_MIN) * 60_000,
     ...(limit === undefined ? {} : { limit: positiveInteger("limit", limit, 100_000) }),
+    ...(recheckBefore === undefined ? {} : { recheckBefore: pastJstMinute(recheckBefore, nowMs) }),
   };
 }
 
 async function main(): Promise<void> {
-  const input = parseIrPdfBackfillArgs(process.argv.slice(2));
+  const { recheckBefore, ...input } = parseIrPdfBackfillArgs(process.argv.slice(2));
   const db = createD1HttpDb(irSchema) as unknown as Database;
+  if (recheckBefore !== undefined) {
+    const result = await recheckDisclosureTexts(db, { ...input, judgedBefore: recheckBefore });
+    console.info("[ir-text-recheck]", JSON.stringify({ ...result, failures: result.failures.map(({ tdnetId }) => tdnetId) }));
+    // 触らなかった「要確認」も、人が見るまで残るので失敗として知らせる。
+    if (result.failures.length > 0 || result.conflicts.length > 0) process.exitCode = 1;
+    return;
+  }
   const result = await backfillUnsavedDisclosures(db, input);
   const { failures, ...summary } = result;
   console.info("[ir-pdf-backfill]", JSON.stringify({ ...summary, failures: failures.length,

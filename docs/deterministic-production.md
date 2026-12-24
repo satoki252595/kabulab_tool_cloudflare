@@ -49,6 +49,7 @@
      - 対象は `ir_disclosures` に行があり、Notionの行（PDF）か本文が無い開示。取込の条件（`unsavedDisclosureCondition`）は日次と共有する。2026-04-01より前は一部の月だけの行なので既定では触らない。
      - 取得元はTDnet、無ければJPXの同じ会社・同じ公式ファイル名の原本だけ。別の書類で代用しない。両方に無いことを3日以上・48時間以上かけて確かめた開示は対象から外し、`ops_check` が終端として出し続ける。
      - 銘柄IDで3つに分担し、同じ銘柄のNotion表を同時に触らない。過去分は `gh workflow run ir-pdf-backfill.yml -f budget_min=330`。保存済みはD1で分かるので、同じ指定の再実行で続きから始まる。
+     - 本文の抽出器を直した後は、`gh workflow run ir-pdf-backfill.yml -f recheck_before=<直した版が入ったJST日時 YYYY-MM-DDTHH:MM> -f budget_min=330` を1度実行する。それより前に判定した保存済みの本文を公開先のPDFから読み直し、抜けていた開示だけを保管原本から書き替える（`disclosure-text-recheck.ts`）。前の本文の文字が残らない開示は触らず「要確認」として失敗で知らせる。
      - `ops_check` の未保管の判定は、公開40日以内だけでなく2026-04-01以降の全件を数える（2026-12-24に変更）。40日を過ぎた約1.9万件が判定から外れて、欠けが見えないまま残っていたため。
 
 10. 原本と控えの置き場所は「画面・APIが都度読むものはR2、それ以外はpCloud」とする（正本は [設計書 §3.6](CF-CANONICAL-DESIGN.md)）。
