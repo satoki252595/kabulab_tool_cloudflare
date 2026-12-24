@@ -2,7 +2,9 @@
 # EDINET 有報・四半期報告書・半期報告書の発行済株式総数と自己株式等合計を
 # 抽出して D1 へ書く。既存の catchup (受注/海外/本文) とは独立の別ジョブ。
 # 平日 21:30 JST (EDINET の当日提出が出揃った後)。直近3日分の一覧を見て
-# 台帳に無い文書だけ処理するため、遅配・再実行でも取りこぼさない。
+# 台帳に無い文書だけを最大60通処理する。提出が集中する日 (有報は6月下旬に
+# 1日400通、半期報告書は11月中旬に1日800通) はこの枠からあふれるため、
+# 続けて期末が約15か月以内の未処理分を新しい順に拾う。
 name: edinet_shares
 
 on:
@@ -19,6 +21,10 @@ on:
         description: "1回の処理上限 (通)"
         required: false
         default: "60"
+      backlog_limit:
+        description: "あふれた分を拾う上限 (有報と四半期・半期それぞれ、通)"
+        required: false
+        default: "150"
 
 concurrency:
   group: edinet_shares
@@ -32,7 +38,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -42,6 +48,7 @@ jobs:
       EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
       DAYS: ${{ inputs.days || '3' }}
       LIMIT: ${{ inputs.limit || '60' }}
+      BACKLOG_LIMIT: ${{ inputs.backlog_limit || '150' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,6 +65,17 @@ jobs:
           [[ "$DAYS" =~ ^[0-9]+$ ]] || { echo "::error::days は整数で指定する"; exit 1; }
           [[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo "::error::limit は整数で指定する"; exit 1; }
           pnpm ingest:edinet-shares catchup --days="$DAYS" --limit="$LIMIT"
+      - name: 枠からあふれた有報・半期報告書を拾う
+        # catchup の1通が失敗しても、別の書類なので続ける。
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          [[ "$BACKLOG_LIMIT" =~ ^[0-9]+$ ]] || { echo "::error::backlog_limit は整数で指定する"; exit 1; }
+          since="$(date -u -d '450 days ago' +%F)"
+          status=0
+          pnpm ingest:edinet-shares backfill-annual --min-period="$since" --limit="$BACKLOG_LIMIT" || status=1
+          pnpm ingest:edinet-shares backfill-filings --min-period="$since" --limit="$BACKLOG_LIMIT" || status=1
+          exit "$status"
       - name: 失敗したら Issue を立てる
         if: failure()
         uses: ./.github/actions/notify-failure

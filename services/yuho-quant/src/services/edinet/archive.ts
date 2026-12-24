@@ -24,7 +24,7 @@ import { listPageFiles } from "../../../../../src/shared/notion-archive/page-fil
 import { downloadArchivedFile } from "../../../../../src/shared/notion-archive/archived-download.js";
 import { sha256HexBytes } from "../../../../../src/shared/sha256.js";
 import { notionRequest } from "../../../../../src/shared/notion-archive/client.js";
-import { edinetArchiveNativeMetadata, type edinetArchiveMetadata } from "./archive-metadata.js";
+import { edinetArchiveMetadata, edinetArchiveNativeMetadata } from "./archive-metadata.js";
 import { zipContentsEqual } from "./zip.js";
 
 /** EDINET 書類取得種別 (1=XBRL ZIP / 5=CSV ZIP)。 */
@@ -155,24 +155,33 @@ export class SavedEdinetZipQualificationError extends Error {}
 /** Only a zero-row exact typed-key query in the existing canonical DB is missing. */
 export class SavedEdinetZipMissingError extends SavedEdinetZipQualificationError {}
 
-/** 情報修正の再確認用。既存type別原本だけを読み、作成・上書き・別原典取得はしない。 */
-export async function readSavedEdinetZip(docID: string, type: EdinetArchiveDocType) {
+/** type別行に文書の識別 (docID) が記録されていない。値の矛盾ではない。 */
+export class SavedEdinetZipIdentityMissingError extends SavedEdinetZipQualificationError {}
+
+/** 保管DBから Key の一致する1行だけを読み、所属・状態・Key・metadata の形を確かめる。 */
+async function savedEdinetRow(key: string): Promise<{ id: string; metadata: Record<string, unknown> }> {
   const dbId = await findUniqueBackupChildByTitle({ parentPageId: notionEnv.NOTION_ARCHIVE_PAGE_ID(),
     title: "一次データ｜yuho-quant", kind: "database" });
   if (dbId === null) throw new SavedEdinetZipQualificationError("EDINET保存原本DBがありません");
   const page = await queryUniqueRow<{ id: string; archived: boolean; in_trash: boolean;
     parent: { type: string; database_id: string }; properties: { Key: { title: Array<{ type: string; plain_text: string; text: { content: string } }> };
       Metadata: { rich_text: Array<{ type: string; plain_text: string; text: { content: string } }> } } }>(
-    dbId, { property: "Key", title: { equals: edinetArchiveKey(docID, type) } }, "EDINET保存原本が複数あります");
-  if (page === null) throw new SavedEdinetZipMissingError("EDINET保存原本のtype別行がありません");
+    dbId, { property: "Key", title: { equals: key } }, "EDINET保存原本が複数あります");
+  if (page === null) throw new SavedEdinetZipMissingError(`EDINET保存原本の行がありません key=${key}`);
   if (page.archived !== false || page.in_trash !== false || page.parent.type !== "database_id" ||
       page.parent.database_id.replaceAll("-", "") !== dbId.replaceAll("-", "")) throw new SavedEdinetZipQualificationError("EDINET保存原本の所属/状態が不正です");
-  const key = page.properties.Key.title;
-  if (!Array.isArray(key) || key.some(p => p.type !== "text" || p.plain_text !== p.text?.content) ||
-      key.map(p => p.plain_text).join("") !== edinetArchiveKey(docID, type)) throw new SavedEdinetZipQualificationError("EDINET保存原本Keyが不一致です");
+  const title = page.properties.Key.title;
+  if (!Array.isArray(title) || title.some(p => p.type !== "text" || p.plain_text !== p.text?.content) ||
+      title.map(p => p.plain_text).join("") !== key) throw new SavedEdinetZipQualificationError("EDINET保存原本Keyが不一致です");
   const parts = page.properties.Metadata.rich_text;
   if (!Array.isArray(parts) || parts.some(p => p.type !== "text" || typeof p.plain_text !== "string" || p.plain_text !== p.text?.content)) throw new SavedEdinetZipQualificationError("EDINET保存原本metadataが不完全です");
-  const metadata = JSON.parse(parts.map(p => p.plain_text).join("")) as Record<string, unknown>;
+  return { id: page.id, metadata: JSON.parse(parts.map(p => p.plain_text).join("")) as Record<string, unknown> };
+}
+
+/** 情報修正の再確認用。既存type別原本だけを読み、作成・上書き・別原典取得はしない。 */
+export async function readSavedEdinetZip(docID: string, type: EdinetArchiveDocType) {
+  const page = await savedEdinetRow(edinetArchiveKey(docID, type)), metadata = page.metadata;
+  if (metadata.docID === undefined && metadata.edinetDocType === type) throw new SavedEdinetZipIdentityMissingError("EDINET保存原本に文書の識別が記録されていません");
   if (metadata.docID !== docID || metadata.edinetDocType !== type) throw new SavedEdinetZipQualificationError("EDINET保存原本の文書/typeが不一致です");
   try { edinetArchiveNativeMetadata(metadata); }
   catch { throw new SavedEdinetZipQualificationError("EDINET保存原本のnative metadataが不完全または矛盾しています"); }
@@ -188,6 +197,23 @@ export async function readSavedEdinetZip(docID: string, type: EdinetArchiveDocTy
       manifest.files[0].originalFilename !== files[0].name || manifest.files[0].byteLength !== bytes.length || manifest.files[0].sha256 !== sha256 ||
       await inputFingerprint(manifest.files.map(f => ({ filename: f.originalFilename, contentType: f.originalMime, byteLength: f.byteLength, sha256: f.sha256 }))) !== manifest.inputFingerprint)) throw new SavedEdinetZipQualificationError("EDINET保存原本manifestが不一致です");
   return { pageId: page.id, bytes, sha256, metadata, originalManifest: manifest === "absent" ? "unknown" as const : "known" as const };
+}
+
+/**
+ * type別行より前の形式 (Key=docID。type1/type5 の ZIP を1行に添付) から type1 を読む。
+ * 2026-09-29 に手作業で足した type別行には一覧の項目が無く、提出日時が分からない。同じ書類の
+ * 旧形式の行に一覧の識別 (docID・提出者・期間・提出日時) が揃っているときだけ、その行の ZIP と
+ * 識別を組で使う。行をまたいで値を混ぜない。
+ */
+export async function readLegacySavedEdinetZip(docID: string) {
+  const { id: pageId, metadata } = await savedEdinetRow(docID);
+  if (metadata.docID !== docID || metadata.edinetDocType !== undefined || typeof metadata.submitDateTime !== "string") throw new SavedEdinetZipQualificationError("旧形式のEDINET保存原本の識別が不完全です");
+  try { edinetArchiveMetadata(metadata as Parameters<typeof edinetArchiveMetadata>[0], String(metadata.periodEnd)); }
+  catch { throw new SavedEdinetZipQualificationError("旧形式のEDINET保存原本の識別が不完全です"); }
+  const files = (await listPageFiles(pageId, "Files")).filter(file => file.name === edinetArchiveFilename(docID, 1));
+  if (files.length !== 1 || files[0].kind !== "file") throw new SavedEdinetZipQualificationError("旧形式のEDINET保存原本の物理添付が不一致です");
+  const bytes = Buffer.from(await downloadArchivedFile(files[0], "旧形式のEDINET保存原本", { maxBytes: 20 * 1024 ** 2 }));
+  return { pageId, bytes, submitDateTime: metadata.submitDateTime };
 }
 
 /** D1旧省略根拠が明示する1page/物理SHAだけを対証する。通常readerの代替・探索には使わない。 */

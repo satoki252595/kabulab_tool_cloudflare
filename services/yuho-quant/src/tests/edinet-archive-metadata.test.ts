@@ -47,6 +47,14 @@ it.each(["incomplete", "non-object", "type", "nested-type", "raw-code", "ticker"
   expect(() => edinetArchiveNativeMetadata(raw)).toThrow(EdinetArchiveMetadataError);
 });
 
+it("keeps a separately confirmed ticker when the list delivered no security code, and only when the row says so", () => {
+  const unassigned = { ...wrapper(), primary: { ...primary, secCode: null }, rawSecCode: null };
+  expect(edinetArchiveNativeMetadata(unassigned)).toMatchObject({ secCode: null, stockCode: unassigned.stockCode });
+  const { rawSecCode: _omitted, ...unstated } = unassigned;
+  expect(() => edinetArchiveNativeMetadata(unstated)).toThrow(EdinetArchiveMetadataError);
+  expect(() => edinetArchiveNativeMetadata({ ...unassigned, rawSecCode: primary.secCode })).toThrow(EdinetArchiveMetadataError);
+});
+
 const actual = resolve("tmp/edinet-primary-native-proof-v1");
 it.skipIf(!existsSync(resolve(actual, "METADATA.private.json")))("joins actual130A saved wrapper, exact D1/report and existing whole CSV offline", () => {
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("network forbidden"); }));
