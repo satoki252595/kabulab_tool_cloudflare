@@ -166,7 +166,9 @@ JPX 告知 (2026-07-06)「信用取引残高の公表情報の変更日及び今
   (純粋・14 セル・合計ガード)。API/UI は日次 schema へ直接切替済み。
   旧週次オブジェクト・週次コードは残すが通常経路は読まない (旧互換なし)。
 - 33 業種集計も実装済み (同 scope): moneyflow spec `jpx-margin-sector`
-  (日次)。resolve が R2 の実 latest 基準日を決め、snapshot replay +
+  (日次)。resolve が R2 の直近5営業日のうち、まだ保管していない日と、保管後に
+  JPX が訂正した日 (キー末尾に `-r1`) を選び (定時は最新と最も古い日の2日まで。
+  すべて保管済みなら実 latest 基準日だけ)、snapshot replay +
   D1 join (`activeEquityCondition` 述語・id/code/sector のみ SELECT) の
   mapping/coverage を固定 capture し、toObservations が純粋に 14 指標
   (売買残×株円・一般/制度内訳・前日差・売買比率) × 33 業種 (+ 未分類) の

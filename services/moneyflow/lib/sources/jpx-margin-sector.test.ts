@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as r2 from "../../../../scripts/vwap/lib/r2.js";
+import * as d1Http from "../../../../src/shared/db/d1-http-client.js";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
 import * as coreSchema from "../../../../src/shared/db/core-schema.js";
 import { JPX_33_SECTORS } from "../sector-names.js";
@@ -20,7 +21,7 @@ import {
   buildMarginSectorInput,
   loadMarginSectorMaps,
   parseMarginSectorInput,
-  resolveMarginSectorBatch,
+  resolveMarginSectorBatches,
 } from "./jpx-margin-sector.js";
 import {
   synthSectorFixture,
@@ -36,12 +37,12 @@ describe("定時snapshot SDK読取の期限", () => {
       expect(options?.abortSignal).toBeInstanceOf(AbortSignal);expect(options?.beforeAttempt).toBeTypeOf("function");
       await options?.beforeAttempt?.();vi.setSystemTime(deadline);return {body:'["2026-09-28"]',etag:"declared-index"};
     });
-    await expect(resolveMarginSectorBatch(deadline)).rejects.toThrow("新規IO期限");
+    await expect(resolveMarginSectorBatches(async()=>false,deadline)).rejects.toThrow("新規IO期限");
     expect(get).toHaveBeenCalledTimes(1);
   });
   it("手動は旧r2Getを保ち、定時SDK制約を混入させない", async () => {
     const old=vi.spyOn(r2,"r2Get").mockResolvedValue(null),bounded=vi.spyOn(r2,"r2GetVersion");
-    await expect(resolveMarginSectorBatch()).rejects.toThrow("初回取込");
+    await expect(resolveMarginSectorBatches(async()=>false)).rejects.toThrow("初回取込");
     expect(old).toHaveBeenCalledWith("margin/dates.json");expect(bounded).not.toHaveBeenCalled();
   });
 });
@@ -196,5 +197,48 @@ describe("loadMarginSectorMaps (実 SQL)", () => {
       ["1002", null],
     ]);
     expect([...master].sort()).toEqual(["1001", "1002", "1003", "1004", "1005"]);
+  });
+});
+
+describe("resolveMarginSectorBatches (直近 5 営業日の見直し)", () => {
+  const DAYS = ["2026-10-14", "2026-10-15", "2026-10-16", "2026-10-19", "2026-10-20", "2026-10-21"];
+  const { rows, tickerSector, master } = synthSectorFixture();
+  /** 10-20 だけ、JPX が後から出した訂正版 (`_01`)。 */
+  const day = (date: string) => ({ ...synthSnapshot(rows), basisDate: date, publicationDate: "2026-10-22",
+    sourceUrl: `https://www.jpx.co.jp/m/${date.replaceAll("-", "")}_mtall${date === "2026-10-20" ? "_01" : ""}.pdf` });
+  const key = (date: string) => `jpx-margin-sector-${date}`;
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(":memory:");
+    applyD1Migrations(sqlite);
+    const insert = sqlite.prepare("INSERT INTO core_stocks (code, name, market, sector, is_active, instrument_type) VALUES (?, ?, 'プライム', ?, ?, 'equity')");
+    for (const code of master) insert.run(code, code, tickerSector.get(code) ?? null, tickerSector.has(code) ? 1 : 0);
+    vi.spyOn(d1Http, "createD1HttpDb").mockReturnValue(makeProxyDb(sqlite) as never);
+    const files = new Map(DAYS.map((date) => [`margin/daily/${date}.json`, JSON.stringify(day(date))]));
+    files.set("margin/dates.json", JSON.stringify(DAYS));
+    vi.spyOn(r2, "r2Get").mockImplementation(async (name) => files.get(name)!);
+    vi.spyOn(r2, "r2GetVersion").mockImplementation(async (name) => ({ body: files.get(name)!, etag: "e" }));
+  });
+  afterEach(() => { vi.restoreAllMocks(); sqlite.close(); });
+
+  it("未保管の日と、最初の版だけ保管して後から訂正された日を、新しい順に返す", async () => {
+    const archived = new Set(["2026-10-15", "2026-10-16", "2026-10-20"].map(key));
+    const batches = await resolveMarginSectorBatches(async (name) => archived.has(name));
+    // 10-14 は 5 営業日より前なので見ない。
+    expect(batches.map((batch) => batch.key)).toEqual([key("2026-10-21"), `${key("2026-10-20")}-r1`, key("2026-10-19")]);
+    expect(batches.map((batch) => batch.snapshot)).toEqual(["2026-10-21", "2026-10-20", "2026-10-19"].map(day));
+    expect(batches[1]!.mapping).toEqual(buildMarginSectorInput(day("2026-10-20") as never, tickerSector, master));
+  });
+
+  it("定時は、最新と最も古い未保管の 2 日までにする (範囲から先に外れる日を残さない)", async () => {
+    const none = async () => false, later = Date.now() + 60_000;
+    expect((await resolveMarginSectorBatches(none)).map((batch) => batch.key)).toHaveLength(5);
+    expect((await resolveMarginSectorBatches(none, later)).map((batch) => batch.key)).toEqual([key("2026-10-21"), key("2026-10-15")]);
+    const onlyLatest = async (name: string) => name !== key("2026-10-21");
+    expect((await resolveMarginSectorBatches(onlyLatest, later)).map((batch) => batch.key)).toEqual([key("2026-10-21")]);
+  });
+
+  it("すべて保管済みなら最新の 1 日だけを返す (観測ログの書き漏れを確かめ直す)", async () => {
+    expect((await resolveMarginSectorBatches(async () => true)).map((batch) => batch.key)).toEqual([key("2026-10-21")]);
   });
 });

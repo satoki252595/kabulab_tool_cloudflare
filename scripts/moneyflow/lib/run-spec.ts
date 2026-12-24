@@ -30,6 +30,7 @@ import {
   MoneyflowNotYetPublishedError,
   type MoneyflowSourceSpec,
   type ObservationDraft,
+  type ResolvedBatch,
   type SpecFile,
 } from "../../../services/moneyflow/lib/source-spec.js";
 import {
@@ -121,6 +122,12 @@ function parseAndValidate(
 async function runSpecInner(spec: MoneyflowSourceSpec, ctx: SpecRunContext): Promise<string> {
   const resolved = ctx.deadlineMs === undefined ? await spec.resolve(ctx.now, ctx.dryRun) :
     await spec.resolve(ctx.now, ctx.dryRun, ctx.deadlineMs);
+  const details = [await runBatch(spec, resolved, ctx)];
+  if (resolved.rest !== undefined) for (const batch of resolved.rest) details.push(await runBatch(spec, batch, ctx));
+  return details.join(" / ");
+}
+
+async function runBatch(spec: MoneyflowSourceSpec, resolved: ResolvedBatch, ctx: SpecRunContext): Promise<string> {
   const key = resolved.key;
 
   if (ctx.dryRun) {

@@ -74,6 +74,8 @@ export interface ResolvedBatch {
   key: string;
   /** 本体を取得する (resolve 時点で取得済みならそれを返してよい)。 */
   fetch(): Promise<FetchedBatch>;
+  /** 同じ実行で続けて処理するバッチ (取り損ねた過去日など)。 */
+  rest?: readonly ResolvedBatch[];
 }
 
 export interface MoneyflowSourceSpec {

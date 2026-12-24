@@ -8,9 +8,10 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import * as source from "../sources/jpx-margin-sector.js";
+import * as notionArchive from "../../../../src/shared/notion-archive/index.js";
 import { observationKey } from "../../../../src/shared/notion-archive/index.js";
 import { validateDrafts } from "../source-spec.js";
-import { buildMarginSectorInput } from "../sources/jpx-margin-sector.js";
+import { buildMarginSectorInput, marginSectorBatch } from "../sources/jpx-margin-sector.js";
 import {
   synthSectorFixture,
   synthSnapshot,
@@ -25,11 +26,33 @@ const KEY = "jpx-margin-sector-2026-09-28";
 
 it("定時の明示deadlineをSDK loaderへ同値で渡す", async()=>{
   const deadline=Date.parse("2026-10-16T14:40:00.000Z"),failure=new Error("declared loader boundary");
-  const loader=vi.spyOn(source,"resolveMarginSectorBatch").mockRejectedValue(failure);
+  const loader=vi.spyOn(source,"resolveMarginSectorBatches").mockRejectedValue(failure);
   try {
     await expect(marginSectorSpec.resolve(new Date("2026-10-16T09:15:00.000Z"),false,deadline)).rejects.toBe(failure);
-    expect(loader).toHaveBeenCalledWith(deadline);
+    expect(loader).toHaveBeenCalledWith(expect.any(Function),deadline);
   } finally {loader.mockRestore();}
+});
+
+it("取り損ねた日と訂正版を同じ実行の続きとして返し、保管済みかは Notion で確かめる (dry-run では読まない)", async () => {
+  const { rows, tickerSector, master } = synthSectorFixture();
+  const batch = (basisDate: string, file: string) => marginSectorBatch(JSON.stringify({ ...synthSnapshot(rows), basisDate,
+    publicationDate: "2026-10-22", sourceUrl: `https://www.jpx.co.jp/m/${file}.pdf` }), tickerSector, master);
+  const isArchived = vi.spyOn(notionArchive, "isArchived").mockResolvedValue(false);
+  const loader = vi.spyOn(source, "resolveMarginSectorBatches").mockImplementation(async (archived) => {
+    await archived("k");
+    return [batch("2026-10-21", "20261021_mtall"), batch("2026-10-20", "20261020_mtall_01")];
+  });
+  try {
+    const { key, rest } = await marginSectorSpec.resolve(new Date("2026-10-22T09:15:00.000Z"));
+    expect(isArchived).toHaveBeenCalledWith("moneyflow", "k");
+    expect([key, rest!.map((other) => other.key)]).toEqual(["jpx-margin-sector-2026-10-21", ["jpx-margin-sector-2026-10-20-r1"]]);
+    const revised = await rest![0]!.fetch();
+    expect(revised.key).toBe("jpx-margin-sector-2026-10-20-r1");
+    expect(marginSectorSpec.toObservations(revised).every((draft) => draft.period === "2026-10-20")).toBe(true);
+    isArchived.mockClear();
+    await marginSectorSpec.resolve(new Date("2026-10-22T09:15:00.000Z"), true);
+    expect(isArchived).not.toHaveBeenCalled();
+  } finally { loader.mockRestore(); isArchived.mockRestore(); }
 });
 
 function specFiles() {
