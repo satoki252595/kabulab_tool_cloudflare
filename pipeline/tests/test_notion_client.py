@@ -248,8 +248,8 @@ def _download_diag_lines(caplog) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("status", [200, 302, 503])
-def test_hosted_readback_is_uncredentialed_and_never_retries(client, monkeypatch, status, caplog):
+@pytest.mark.parametrize("status", [200, 302, 403])
+def test_hosted_readback_is_uncredentialed_and_final_answers_are_not_retried(client, monkeypatch, status, caplog):
     from types import SimpleNamespace
 
     get = Mock(return_value=SimpleNamespace(status_code=status, content=b"whole-file-protocol"))
@@ -268,7 +268,82 @@ def test_hosted_readback_is_uncredentialed_and_never_retries(client, monkeypatch
     assert _download_diag_lines(caplog) == []
 
 
-def test_hosted_unknown_readback_is_not_retried(client, monkeypatch, caplog):
+@pytest.fixture
+def readback_waits(monkeypatch):
+    waits: list[float] = []
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    return waits
+
+
+@pytest.mark.parametrize("failure", [
+    503, 429, requests.ConnectionError("reset"), requests.Timeout("slow"),
+    requests.exceptions.ChunkedEncodingError("cut"),
+])
+@pytest.mark.parametrize("max_bytes", [None, 20])
+def test_hosted_readback_rereads_the_whole_file_after_a_transient_failure(
+    client, monkeypatch, readback_waits, failure, max_bytes
+):
+    from types import SimpleNamespace
+
+    def response(status, content):
+        return SimpleNamespace(status_code=status, content=content, headers={}, close=lambda: None,
+                               iter_content=lambda **kw: iter([content]))
+
+    first = response(failure, b"error page") if isinstance(failure, int) else failure
+    get = Mock(side_effect=[first, response(200, b"whole-file-protocol")])
+    monkeypatch.setattr(module.requests, "get", get)
+    url = "https://files.example/attachment"
+    assert client.download_file(url, max_bytes=max_bytes) == b"whole-file-protocol"
+    assert [call.args for call in get.call_args_list] == [(url,), (url,)]
+    assert readback_waits == [1.0]
+
+
+def test_hosted_readback_cut_in_the_middle_does_not_join_two_reads(client, monkeypatch, readback_waits):
+    from types import SimpleNamespace
+
+    def cut(**kw):
+        yield b"whole-"
+        raise requests.exceptions.ChunkedEncodingError("cut")
+
+    closed = []
+    get = Mock(side_effect=[
+        SimpleNamespace(status_code=200, headers={}, iter_content=cut, close=lambda: closed.append("cut")),
+        SimpleNamespace(status_code=200, headers={}, iter_content=lambda **kw: iter([b"whole-file-protocol"]),
+                        close=lambda: closed.append("whole")),
+    ])
+    monkeypatch.setattr(module.requests, "get", get)
+    assert client.download_file("https://files.example/attachment", max_bytes=20) == b"whole-file-protocol"
+    assert closed == ["cut", "whole"] and readback_waits == [1.0]
+
+
+def test_hosted_readback_waits_as_told_and_stops_after_the_last_attempt(client, monkeypatch, readback_waits):
+    from types import SimpleNamespace
+
+    get = Mock(return_value=SimpleNamespace(status_code=503, headers={"Retry-After": "7"}))
+    monkeypatch.setattr(module.requests, "get", get)
+    with pytest.raises(module.NotionRequestError, match="HTTP 503"):
+        client.download_file("https://files.example/attachment")
+    assert get.call_count == module.DOWNLOAD_ATTEMPTS
+    assert readback_waits == [7.0] * (module.DOWNLOAD_ATTEMPTS - 1)
+
+
+def test_hosted_readback_checks_the_deadline_before_each_reread(client, monkeypatch, readback_waits):
+    from types import SimpleNamespace
+
+    from jp_stock_pipeline.request_guard import RequestNotStartedError, request_guard
+
+    def guard():
+        if readback_waits:
+            raise RequestNotStartedError("scheduled_request_not_started")
+
+    get = Mock(return_value=SimpleNamespace(status_code=503, headers={}))
+    monkeypatch.setattr(module.requests, "get", get)
+    with request_guard(guard), pytest.raises(RequestNotStartedError):
+        client.download_file("https://files.example/attachment")
+    assert get.call_count == 1
+
+
+def test_hosted_unknown_readback_stops_without_leaking_the_signed_url(client, monkeypatch, caplog, readback_waits):
     import traceback
 
     url = "https://files.example/attachment?X-Amz-Signature=downloadargsecret"
@@ -285,10 +360,13 @@ def test_hosted_unknown_readback_is_not_retried(client, monkeypatch, caplog):
     assert "private signed" not in "".join(traceback.format_exception(failure.value))
     assert failure.value.__cause__ is None
     assert failure.value.__suppress_context__ is True
-    assert get.call_count == 1
-    get.assert_called_once_with(url, timeout=120, allow_redirects=False)
+    assert get.call_count == module.DOWNLOAD_ATTEMPTS
+    assert all(call.args == (url,) and call.kwargs == {"timeout": 120, "allow_redirects": False}
+               for call in get.call_args_list)
+    assert not any("downloadargsecret" in record.getMessage() or "private signed" in record.getMessage()
+                   for record in caplog.records)
     lines = _download_diag_lines(caplog)
-    assert len(lines) == 1
+    assert len(lines) == module.DOWNLOAD_ATTEMPTS
     message = lines[0]
     assert "type=Timeout" in message
     assert "status=none" in message

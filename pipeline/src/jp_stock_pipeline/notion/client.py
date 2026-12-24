@@ -33,6 +33,11 @@ logger = logging.getLogger(__name__)
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
 MAX_RETRIES = 6
+# 添付の読戻しの上限回数。1回の応答待ちは最大120秒なので、API 呼び出しより少なくする。
+DOWNLOAD_ATTEMPTS = 3
+_DOWNLOAD_INTERRUPTIONS = (
+    requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError,
+)
 
 
 # Notion は 1 クエリ（1 ページネーション系列）あたり 10,000 件で打ち切る。
@@ -68,6 +73,10 @@ class _RetryableRawError(Exception):
         super().__init__(f"Notion API HTTP {status}")
         self.status = status
         self.headers = headers
+
+
+class _DownloadInterruptedError(Exception):
+    """添付の読み取りが通信の途中で切れた。URL を含む元の例外は持ち回らない。"""
 
 
 @dataclass
@@ -443,12 +452,29 @@ class NotionClient:
         return self._call(self._client.pages.retrieve, page_id=page_id)
 
     def download_file(self, url: str, *, max_bytes: int | None = None) -> bytes:
-        """Notion が返した添付の全実体を、認証ヘッダ・再試行・redirect 無しで読む。"""
+        """Notion が返した添付の全実体を、認証ヘッダ・redirect 無しで読む。
+
+        何も書き換えない読み取りなので、取得元の一時的な失敗 (429・5xx・通信断) に限り
+        同じ URL を先頭から読み直す。それ以外の応答と、上限回数まで続いた失敗では止まる。
+        """
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise NotionConfigError("Notion 添付 URL の形式が不正")
         if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
             raise NotionConfigError("Notion 添付サイズ上限が不正")
+        attempt = 0
+        while True:
+            try:
+                return self._download_once(url, max_bytes=max_bytes)
+            except (_RetryableRawError, _DownloadInterruptedError) as exc:
+                if attempt + 1 == DOWNLOAD_ATTEMPTS:
+                    raise NotionRequestError(f"Notion 添付読戻しに{DOWNLOAD_ATTEMPTS}回失敗: {exc}") from None
+                delay, reason = _retry_after_seconds(exc, attempt), str(exc)
+            logger.warning("Notion 添付読戻し %s (attempt %d) — %.1fs 待って読み直す", reason, attempt, delay)
+            time.sleep(delay)
+            attempt += 1
+
+    def _download_once(self, url: str, *, max_bytes: int | None) -> bytes:
         assert_request_allowed()
         try:
             options = {"stream": True} if max_bytes is not None else {}
@@ -457,6 +483,8 @@ class NotionClient:
             if response.status_code != 200:
                 if max_bytes is not None:
                     response.close()
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise _RetryableRawError(response.status_code, response.headers)
                 raise NotionRequestError(f"Notion 添付読戻し HTTP {response.status_code}")
             if max_bytes is not None:
                 try:
@@ -485,6 +513,8 @@ class NotionClient:
                 int((time.monotonic() - t0) * 1000),
                 _sanitize_download_exception_message(str(exc)),
             )
+            if isinstance(exc, _DOWNLOAD_INTERRUPTIONS):
+                raise _DownloadInterruptedError("結果不明 (通信断)") from None
             raise NotionRequestError("Notion 添付読戻しの結果不明。再試行しません") from None
 
     def list_page_property_items(self, page_id: str, property_id: str) -> list[dict]:
