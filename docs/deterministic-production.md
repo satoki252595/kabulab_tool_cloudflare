@@ -43,6 +43,7 @@
    - 取得元はJPX「上場会社情報サービス」の `https://www2.jpx.co.jp/disc/{5桁コード}/{ファイル名}`。TDnet本体は約1か月で消えるが、こちらには過去分が残る（2026年4月〜12月の抜き取り42件中41件）。保管済み18件とSHA-256が全て一致した（2026-12-24）。当日分は未掲載（404）なので前日までを対象にする。
    - 保存は `tdnet_hourly` と同じ関数を通す。既存行より古い開示は上書きしない（開示日時の比較）。
    - 過去分は `gh workflow run tdnet-xbrl-backfill.yml -f since=YYYY-MM-DD -f until=YYYY-MM-DD -f shards=3 -f budget_min=330`。処理済みは台帳で分かるので、同じ指定の再実行で続きから始まる。
+   - Notion ④開示書類の抜けは別に `tdnet-disclosure-fill.yml`（毎日05:40 JST）が埋める。毎時の最終回は19:00で1回15分の打ち切りがあるため、19時以降の開示と決算集中日の残りは必ず抜ける前提で置く。過去分は `gh workflow run tdnet-disclosure-fill.yml -f since=YYYY-MM-DD -f budget_min=330`。上場・廃止の状態が古い開示で戻らないよう、終了日は指定せず前日までを対象にする。
 
 10. 原本と控えの置き場所は「画面・APIが都度読むものはR2、それ以外はpCloud」とする（正本は [設計書 §3.6](CF-CANONICAL-DESIGN.md)）。
    - 原本は取得時に `cloud_store/sink.py` が振り分ける。`--require-cloud` のジョブはpCloudの設定が無ければ開始前に止まる。保存はpCloudが返すSHA-1と手元の内容が一致したときだけ成功とする。
