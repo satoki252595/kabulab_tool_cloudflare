@@ -1,10 +1,11 @@
 // JPX 信用残高 (日次 mtall PDF) → Notion 一次データ保管 → R2 保存。
 // 一覧に残る 5 営業日分を毎回見て、保存していない日と、訂正版 (`_01`) が出た日も取り込む。
-// 5 営業日を過ぎて一覧から消えた日は `--capture=<Internet Archive の写しの URL>` で指定する。
-// 写しは、前後に保存した日と前日比が全銘柄で合うときだけ使う。
+// 5 営業日を過ぎて一覧から消えた日は、人が保存した Internet Archive の写しを
+// `--capture=<ファイル>,<写しの URL>` で渡す。前後に保存した日と前日比が全銘柄で合うときだけ使う。
 // 週次版は公表廃止のため通常取込では使わない (旧 R2 オブジェクトは残すが読まない)。
 import "dotenv/config";
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
   listPageFiles,
@@ -13,6 +14,7 @@ import {
 import {
   archivedDailyMarginSource,
   dailyMarginArchiveInput,
+  dailyMarginFromBytes,
   fetchDailyMargin,
   listDailyMarginSources,
   type DailyMarginSource,
@@ -227,7 +229,8 @@ export async function main(): Promise<void> {
     for (const source of sources) {
       try {
         guard.assertSource();
-        const data = await fetchDailyMargin(source, guard.assertSource);
+        const data = source.capture === undefined ? await fetchDailyMargin(source, guard.assertSource)
+          : await dailyMarginFromBytes(source, new Uint8Array(await readFile(source.capture.file)));
         // 全 PUT (R2) より前に検証する — 保管失敗時の部分保存を防ぐため。
         validateDailyMarginSnapshot(data.snapshot);
         fetched.set(data.snapshot.basisDate, data);

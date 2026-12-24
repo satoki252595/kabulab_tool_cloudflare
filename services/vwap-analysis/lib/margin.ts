@@ -211,8 +211,8 @@ export interface DailyMarginSource {
   basisDate: string;
   /** JPX の公式 URL */
   url: string;
-  /** JPX から消えた後に写しから取るときの、実際の取得先 */
-  retrievedFrom?: string;
+  /** JPX から消えた後に写しを使うときの、保存したファイルと写しの URL */
+  capture?: { file: string; url: string };
 }
 
 const dailyMarginSource = ({ url, stamp }: { url: string; stamp: string }): DailyMarginSource =>
@@ -226,14 +226,15 @@ export function dailyMarginSourcesFromHtml(html: string): DailyMarginSource[] {
 }
 
 /**
- * Internet Archive が JPX から保存した日次 PDF の写し (`id_` は無加工の原本を返す指定)。
- * JPX の一覧には 5 営業日分しか残らない。写しの正しさは、取込側が前後の営業日との
- * 前日比の照合で確かめる。
+ * `<保存したファイル>,<写しの URL>` を取得先にする。写しは Internet Archive が JPX から保存した
+ * 日次 PDF の無加工版 (`id_`) に限る。JPX の一覧には 5 営業日分しか残らない。
+ * Internet Archive は自動取得を断る (2026-12-24 に 429) ため、ここから取りには行かない。
+ * 写しの正しさは、取込側が前後の営業日との前日比の照合で確かめる。
  */
 export function archivedDailyMarginSource(capture: string): DailyMarginSource {
-  const m = /^https:\/\/web\.archive\.org\/web\/\d{14}id_\/https:\/\/www\.jpx\.co\.jp(\/markets\/statistics-equities\/margin\/[\w-]+\/\d{8}_mtall(?:_\d{2})?\.pdf)$/.exec(capture);
-  if (m === null) throw new Error(`margin --capture が JPX の日次 PDF の写しではありません: ${capture}`);
-  return { ...dailyMarginSource(extractDailyMarginPdfLinks(m[1])[0]!), retrievedFrom: capture };
+  const m = /^(.+),(https:\/\/web\.archive\.org\/web\/\d{14}id_\/https:\/\/www\.jpx\.co\.jp(\/markets\/statistics-equities\/margin\/[\w-]+\/\d{8}_mtall(?:_\d{2})?\.pdf))$/.exec(capture);
+  if (m === null) throw new Error(`margin --capture は <保存したファイル>,<JPX の日次 PDF の写しの URL> で指定します: ${capture}`);
+  return { ...dailyMarginSource(extractDailyMarginPdfLinks(m[3])[0]!), capture: { file: m[1], url: m[2] } };
 }
 
 /** 一覧ページに載っている基準日ごとの最新版 (古い順。5 営業日分)。 */
@@ -256,21 +257,25 @@ export async function parseDailyMarginPdf(
   return parseDailyMarginText(text.join("\n"), provenance);
 }
 
-/**
- * 日次 PDF を取得して解析する。PDF 本文の基準日が取得先と一致しなければ throw する
- * (JPX 側の取り違えを別日の値として保存しない)。
- */
+/** 日次 PDF を公式 URL から取得して解析する。 */
 export async function fetchDailyMargin(source: DailyMarginSource, beforeSource?: () => void): Promise<MarginDailyData> {
   beforeSource?.();
-  const { basisDate, url, retrievedFrom } = source;
-  const buf = await (await fetch(retrievedFrom === undefined ? url : retrievedFrom, { headers: { "User-Agent": UA } })).arrayBuffer();
-  const bytes = new Uint8Array(buf);
+  const response = await fetch(source.url, { headers: { "User-Agent": UA } });
+  if (!response.ok) throw new Error(`margin 日次 PDF を取得できません: HTTP ${response.status} (URL=${source.url})`);
+  return dailyMarginFromBytes(source, new Uint8Array(await response.arrayBuffer()));
+}
+
+/**
+ * 日次 PDF のバイト列を解析する。PDF 本文の基準日が取得先と一致しなければ throw する
+ * (JPX 側の取り違えを別日の値として保存しない)。
+ */
+export async function dailyMarginFromBytes({ basisDate, url, capture }: DailyMarginSource, bytes: Uint8Array): Promise<MarginDailyData> {
   const rawSha256 = createHash("sha256").update(bytes).digest("hex");
   const snapshot = await parseDailyMarginPdf(bytes, { sourceUrl: url, rawSha256, rawPageId: null });
   if (snapshot.basisDate !== basisDate) {
     throw new Error(`margin date 不一致: 要求=${basisDate} に対して PDF 本文の基準日=${snapshot.basisDate} (URL=${url})`);
   }
-  return { snapshot: retrievedFrom === undefined ? snapshot : { ...snapshot, retrievedFrom }, pdfBytes: bytes, pdfUrl: url };
+  return { snapshot: capture === undefined ? snapshot : { ...snapshot, retrievedFrom: capture.url }, pdfBytes: bytes, pdfUrl: url };
 }
 
 /**
