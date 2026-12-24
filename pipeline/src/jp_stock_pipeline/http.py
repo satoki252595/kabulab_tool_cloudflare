@@ -23,7 +23,16 @@ MAX_ATTEMPTS = 3
 
 
 class FetchError(RuntimeError):
-    """リトライ後も取得に失敗した。呼び出し側は欠損として記録する (§3-2)。"""
+    """リトライ後も取得に失敗した。呼び出し側は欠損として記録する (§3-2)。
+
+    `status_code` は、GET が 4xx で確定したときの HTTP 状態。通信失敗や再試行の
+    枯渇（5xx・429）では None のまま。「原本が無い」(404) と「取れなかった」を
+    文言ではなく値で区別するために持つ。
+    """
+
+    def __init__(self, message: str = "", *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class _RetryableHTTP(Exception):
@@ -132,5 +141,7 @@ def fetch(
     except Exception as exc:  # リトライ枯渇・接続不能
         raise FetchError(f"取得失敗: {url}: {exc}") from exc
     if resp.status_code >= 400:
-        raise FetchError(f"取得失敗: {url}: HTTP {resp.status_code}")
+        raise FetchError(
+            f"取得失敗: {url}: HTTP {resp.status_code}", status_code=resp.status_code
+        )
     return resp

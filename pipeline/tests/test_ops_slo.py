@@ -35,10 +35,14 @@ _LEGACY_DDL: tuple[str, ...] = (
     " (stock_id INTEGER PRIMARY KEY, data_date TEXT, fetched_at INTEGER, price REAL)",
     # 取得時刻の列は宣言しない。設計書にも既存コードにも出てこないので、
     # マニフェストがそれを参照していたらここで `no such column` にして落とす。
-    "CREATE TABLE ir_disclosures (tdnet_id TEXT, pubdate INTEGER, notion_page_id TEXT)",
+    "CREATE TABLE ir_disclosures (id INTEGER PRIMARY KEY, tdnet_id TEXT, company_code TEXT,"
+    " title TEXT, pubdate INTEGER, document_url TEXT, xbrl_url TEXT, notion_page_id TEXT)",
     "CREATE TABLE ir_pdf_source_absence (tdnet_id TEXT PRIMARY KEY, first_seen_at TEXT,"
     " last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER, resolved_at TEXT)",
     "CREATE TABLE edinet_dps_source_absence (doc_id TEXT PRIMARY KEY, code TEXT,"
+    " first_seen_at TEXT, last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER,"
+    " resolved_at TEXT)",
+    "CREATE TABLE tdnet_xbrl_source_absence (doc_id TEXT PRIMARY KEY, code TEXT,"
     " first_seen_at TEXT, last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER,"
     " resolved_at TEXT)",
     "CREATE TABLE vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT,"

@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from ..cloud_store import slo
+from ..cloud_store import slo, source_absence
 from ..cloud_store.d1 import D1Error, D1Store
 from ..cloud_store.r2 import R2Error, R2Store
 from ..config import CloudStoreSettings
@@ -49,6 +49,7 @@ from .freshness_probe import CAPACITY_DATASET
 from .macro_schedule import macro_schedule
 from .refetch_plan import RefetchRequest, vwap_daily_request, write_plan
 from .runner import STATUS_SUCCESS, JobContext, build_parser, main_exit, run_job
+from .tdnet_xbrl_gap import LOOKBACK_DAYS, load_gap
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +247,13 @@ _FORECAST_GAP_SQL = (
     " ORDER BY f.code, f.disclosed_at DESC"
 )
 FORECAST_GAP_WINDOW_DAYS = 45
+
+# 短信 XBRL の取り込み漏れ (tdnet_xbrl_gap)。上の予想の点検は「取り込んだ短信」
+# しか見ないため、取り込み自体が無かった短信（2026-11-12・13 の約 1,000 件）に
+# 気付けなかった。毎日の再取得 (tdnet_xbrl_backfill) が翌日に埋めるので、開示から
+# 5 日たっても残っている分だけを違反にする。JPX に原本が無いと確認できた書類は
+# 台帳で分け、件数と書類 ID を毎日 warning に出し続ける。
+TANSHIN_XBRL_GAP_MIN_AGE_DAYS = 5
 
 
 # INC-20261107-kabulab_tool_cloudflare-vwap-daily-coverage (#674)
@@ -1075,6 +1083,41 @@ def _check_forecast_gap(store: D1Store, problems: list[str], *, now: datetime | 
         )
 
 
+def _check_tanshin_xbrl_gap(
+    store: D1Store, problems: list[str], *, now: datetime | None = None
+) -> None:
+    """XBRL があるのに一度も取り込めていない短信を数える。読み取りのみ。"""
+    today = (now or datetime.now(UTC)).astimezone(JST).date()
+    since = today - timedelta(days=LOOKBACK_DAYS)
+    until = today - timedelta(days=TANSHIN_XBRL_GAP_MIN_AGE_DAYS)
+    try:
+        gap = load_gap(store, since, until)
+        absent = source_absence.terminal_doc_ids(store, source_absence.TDNET_XBRL)
+    except D1Error as exc:
+        problems.append(f"短信XBRL: 取り込み漏れを判定できない: {exc}")
+        return
+    if absent:
+        logger.warning(
+            "短信XBRL: JPX に原本が無いと確認済み %d 件 (doc_id=%s)",
+            len(absent), ",".join(absent[:10]),
+        )
+    missing = [item.doc_id for item in gap.missing if item.doc_id not in set(absent)]
+    logger.info(
+        "短信XBRL: %s〜%s の一覧 %d 件のうち未取得 %d 件", since, until, gap.listed, len(missing)
+    )
+    if gap.unusable:
+        problems.append(
+            f"短信XBRL: 取得先を特定できない開示 {len(gap.unusable)} 件 ({gap.unusable[0]})"
+        )
+    if missing:
+        rest = len(missing) - 10
+        suffix = f" 他{rest}件" if rest > 0 else ""
+        problems.append(
+            f"短信XBRL: 開示から{TANSHIN_XBRL_GAP_MIN_AGE_DAYS}日たっても取り込めていない短信が"
+            f" {len(missing)} 件 (doc_id={','.join(missing[:10])}{suffix})"
+        )
+
+
 def _check_ir_universe_gap(
     store: D1Store,
     problems: list[str],
@@ -1161,6 +1204,7 @@ def execute(ctx: JobContext) -> None:
     _check_capacity(store, problems)
     _check_stock_coverage(store, problems)
     _check_forecast_gap(store, problems)
+    _check_tanshin_xbrl_gap(store, problems)
     _check_vwap_daily_coverage(store, _vwap_daily_r2(settings), problems, refetch=refetch)
     _check_macro_context_gaps(store, problems)
     _check_sector_daily_gaps(store, problems)

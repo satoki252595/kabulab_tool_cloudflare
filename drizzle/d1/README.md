@@ -16,6 +16,14 @@ Cloudflare D1 (`kabulab-cf`) 用のスキーマ生成物。生成は
 
 ## 適用先が 2 系統あることに注意
 
+### 0041 — 短信XBRLの原本不在台帳（2026-12-24 本番適用済み）
+
+`0041_tdnet_xbrl_source_absence.sql` は7列・主キー `doc_id` の空表を CREATE するだけ。
+既存表は変更しない。writer は pipeline の `tdnet_xbrl_backfill`、reader は同ジョブと
+`ops_check`。D1 REST `/query` で1回だけ適用し、適用前に対象表が無いこと、適用後に
+他の全表・索引の定義が不変で新表が0行であることを確認した（SQL 257B、SHA
+`9626b52110c40006a3201c90820cc9dc681edc006df5987ba0ebd6fafa85b01a`）。
+
 ### 0039 — 時点発行済株式数（2026-11-29 本番適用済み）
 
 `0039_military_leech.sql` は `yuho_issued_shares`（19列・索引3本）と

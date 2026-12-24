@@ -74,6 +74,9 @@ CORPORATE_ACTION_TYPES: frozenset[str] = frozenset(
 )
 
 KW_TANSHIN = "決算短信"
+# 「決算」を省いた題名も実在する（2026-07-31「2027年３月期 第１四半期短信〔日本基準〕
+# （連結）」など、2026-12-24 時点で XBRL 付きの開示に 3 件）。
+KW_TANSHIN_SHORT = "四半期短信"
 KW_FORECAST = "業績予想"
 KW_REVISION = "修正"
 KW_DIVIDEND = "配当"
@@ -149,7 +152,7 @@ def classify_title(title: str) -> str:
     （分割/併合/上場廃止/新規上場）は短信の次に判定する（§ Phase2）。
     どれにも該当しなければ「その他」。推定はせずキーワード一致のみ。
     """
-    if KW_TANSHIN in title:
+    if KW_TANSHIN in title or KW_TANSHIN_SHORT in title:
         return DOC_TYPE_TANSHIN
     if _mentions_split(title) or _mentions_consolidation(title):
         # 「株式分割に伴う配当予想の修正」のように分割を“言及”するだけで本体は修正、
