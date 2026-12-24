@@ -61,12 +61,17 @@
     "drizzle-orm": "^0.45.1",
     "hono": "^4.12.8",
     "kuromoji": "^0.1.2",
+    "pdfjs-dist": "5.6.205",
     "unpdf": "^1.6.2",
     "xlsx": "^0.18.5",
     "zod": "^4.3.6"
   },
   "pnpm": {
-    "onlyBuiltDependencies": []
+    "onlyBuiltDependencies": [],
+    "ignoredOptionalDependencies": [
+      "@napi-rs/canvas",
+      "node-readable-to-web-readable-stream"
+    ]
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.600.0",

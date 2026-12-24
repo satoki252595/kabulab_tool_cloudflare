@@ -8,9 +8,11 @@
  * - Engine 2 (辞書): 東北大評価極性辞書 + kuromoji の最小動作確認
  * - dispatch: タグ → エンジン振り分けの全列挙
  *
- * 実 PDF (バイナリ) は使わない。すべて手書きの合成テキストで挙動を固定。
+ * 実 PDF (バイナリ) は使わない。すべて手書きの合成テキストで挙動を固定
+ * (抽出器は、手書きの最小 PDF で固定)。
  * kuromoji 初期化 (~500-1000ms) があるため Engine 2 テストは少し遅い。
  */
+import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import * as unpdf from "unpdf";
 import { extractPdfText } from "../services/pdf-sentiment/extract-text.js";
@@ -41,6 +43,44 @@ it("PDF抽出器がArrayBufferをdetachしても原本の全文照合用bytesを
     proxy.mockRestore();
     text.mockRestore();
   }
+});
+
+/** 文字対応表を埋め込まず、名前だけで参照する 1 ページの PDF。短信のサマリーに多い形。 */
+function pdfNamingCMap(encoding: string, hex: string): Uint8Array {
+  const content = `BT /F1 12 Tf 20 100 Td <${hex}> Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    `<< /Type /Font /Subtype /Type0 /BaseFont /MS-Mincho /Encoding /${encoding} /DescendantFonts [6 0 R] >>`,
+    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MS-Mincho /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /DW 1000 /FontDescriptor 7 0 R >>",
+    "<< /Type /FontDescriptor /FontName /MS-Mincho /Flags 6 /FontBBox [0 -136 1000 859] /ItalicAngle 0 /Ascent 859 /Descent -140 /CapHeight 679 /StemV 78 >>",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(body);
+}
+
+describe("埋め込まれていない日本語の文字対応表", () => {
+  it.each([
+    ["90ms-RKSJ-H", "8c888e5a925a904d"],
+    ["UniJIS-UTF16-H", "6c7a7b9777ed4fe1"],
+    ["UniJIS-UCS2-H", "6c7a7b9777ed4fe1"],
+  ])("%s を名前で参照する本文を落とさない", async (encoding, hex) => {
+    expect(await extractPdfText(pdfNamingCMap(encoding, hex))).toBe("決算短信");
+  });
+
+  it("対応表の版 (pdfjs-dist) が unpdf の中の pdf.js と同じ", async () => {
+    const { version } = createRequire(import.meta.url)("pdfjs-dist/package.json") as { version: string };
+    expect((await unpdf.getResolvedPDFJS()).version).toBe(version);
+  });
 });
 
 describe("numbers.parseJpNumber", () => {
