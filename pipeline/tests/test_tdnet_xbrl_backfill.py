@@ -53,13 +53,23 @@ def _list(store, day: date, n: int, *, code: str = "10010", title: str = TITLE,
     return doc_id
 
 
-def _ledger(store, day: date, sha: str, *, code: str = "1001", doc_id: str | None) -> None:
+def _ledger(store, day: date, sha: str, *, doc_id: str | None, last: int = 1) -> None:
     store.query(
         "INSERT INTO jss_raw_files (sha256, r2_bucket, r2_key, source, datatype, scope, doc_id,"
         " code, data_date, ext, size_bytes, license_tag, convert_status, first_fetched_at,"
-        " last_fetched_at) VALUES (?, 'b', ?, 'TDnet', 'tdnet_xbrl', ?, ?, ?, ?, 'zip', 1,"
-        " 'factual-cite', '済', 1, 1)",
-        [sha, sha, code, doc_id, code, day.isoformat()],
+        " last_fetched_at) VALUES (?, 'b', ?, 'TDnet', 'tdnet_xbrl', '1001', ?, '1001', ?, 'zip',"
+        " 1, 'factual-cite', '済', 1, ?)",
+        [sha, sha, doc_id, day.isoformat(), last],
+    )
+
+
+def _forecast(store, day: date, doc_id: str) -> None:
+    store.query(
+        "INSERT INTO jss_financial_forecasts (code, doc_id, forecast_scope, consolidated,"
+        " source_period_end, source_disclosure_type, disclosed_at, source, license_tag, fetched_at)"
+        " VALUES ('1001', ?, 'current_year', '連結', '2026-09-30', '2Q', ?, 'TDnet',"
+        " 'factual-cite', 1)",
+        [doc_id, int(datetime(day.year, day.month, day.day, 15, tzinfo=JST).timestamp())],
     )
 
 
@@ -71,12 +81,11 @@ class TestGap:
         assert gap.unusable == ()
         return [item.doc_id for item in gap.missing]
 
-    def test_原本も財務の行も無い短信だけを新しい順に返す(self) -> None:
+    def test_財務にも会社予想にも無い短信だけを新しい順に返す(self) -> None:
         store = _FakeStore()
         early = _list(store, self.DAY, 1, hour=13)
         late = _list(store, self.DAY, 2, code="10020", hour=16)
-        kept = _list(store, self.DAY, 3)
-        _ledger(store, self.DAY, "a", doc_id=kept)
+        _forecast(store, self.DAY, _list(store, self.DAY, 3))
         in_financials = _list(store, self.DAY, 4, code="10030")
         store.query(
             "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated,"
@@ -94,22 +103,31 @@ class TestGap:
         doc_id = _list(store, self.DAY, 1, title="2027年３月期 第１四半期短信〔日本基準〕（連結）")
         assert self._missing(store) == [doc_id]
 
-    def test_書類IDの無い台帳行は件数が足りるときだけ保管済みとみなす(self) -> None:
+    def test_原本だけで数値の無い短信は1度だけ取り直す(self, caplog) -> None:
+        """原本の保管と数値の保存の間で止まった回は、原本だけが残る（2026-12-24 に実例）。"""
         store = _FakeStore()
-        _list(store, self.DAY, 1)
-        _ledger(store, self.DAY, "a", doc_id=None)
-        assert self._missing(store) == []
-        # 同じ会社が同じ日にもう 1 件出していれば、どちらが保管済みか決められない。
-        _list(store, self.DAY, 2, title=f"（訂正）「{TITLE}」の一部訂正について")
-        assert sorted(self._missing(store)) == [_doc(self.DAY, 1), _doc(self.DAY, 2)]
+        cut_off = _list(store, self.DAY, 1)
+        _ledger(store, self.DAY, "a", doc_id=cut_off)
+        # 2026-09-10 までの原本は書類 ID が無く、会社予想が入っていない。
+        unnamed = _list(store, self.DAY, 2)
+        _ledger(store, self.DAY, "b", doc_id=None)
+        assert sorted(self._missing(store)) == [cut_off, unnamed]
+        # 取り直しても数値が無ければ、毎晩は取り直さず、外したことを知らせる。
+        store.query("UPDATE jss_raw_files SET doc_id = ?, last_fetched_at = 2 WHERE sha256 = 'b'",
+                    [unnamed])
+        with caplog.at_level(logging.WARNING):
+            assert self._missing(store) == [cut_off]
+        assert unnamed in caplog.text
 
     def test_分割して読んでも取りこぼさない(self, monkeypatch) -> None:
         monkeypatch.setattr(tdnet_xbrl_gap, "_PAGE", 2)
         store = _FakeStore()
         docs = [_list(store, self.DAY, n, code=f"10{n:02d}0") for n in range(1, 8)]
-        for n, doc_id in enumerate(docs[:5]):
-            _ledger(store, self.DAY, f"sha{n}", code=f"10{n + 1:02d}", doc_id=doc_id)
-        assert sorted(self._missing(store)) == docs[5:]
+        for doc_id in docs[:3]:
+            _forecast(store, self.DAY, doc_id)
+        for n, doc_id in enumerate(docs[3:6]):
+            _ledger(store, self.DAY, f"sha{n}", doc_id=doc_id, last=2)
+        assert self._missing(store) == docs[6:]
 
     def test_取得先を特定できない行は黙って捨てない(self) -> None:
         store = _FakeStore()
