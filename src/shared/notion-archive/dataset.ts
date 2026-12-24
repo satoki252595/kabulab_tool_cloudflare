@@ -133,6 +133,11 @@ export interface ByStockInput {
    */
   deadlineMs?: number;
   /**
+   * 1 行の処理を始める直前に呼ばれる。途中で例外になったとき、どの行で止まったかを
+   * 呼び出し側が知るために使う (過去分の補完が、その次の行から続ける)。
+   */
+  onRowStart?: (key: string) => void;
+  /**
    * 行のページ作成/更新が成功した直後に呼ばれる。呼び出し側は (key,
    * pageId) を D1 に書き戻して `notion_page_id` を埋めるために使う
    * (ファイルプロキシで Notion から最新 signed URL を取得するための索引)。
@@ -1071,6 +1076,7 @@ async function runUpsertDisclosuresByStock(
       break;
     }
     const row = ordered[index];
+    input.onRowStart?.(row.key);
     const itemStarted = performance.now();
     const itemTiming = beginIrPdfItemTiming();
     let stockCacheLabel: StockCacheOutcome | "unresolved" = "unresolved";

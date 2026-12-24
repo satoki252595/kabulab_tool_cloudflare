@@ -1321,20 +1321,21 @@ class TestForecastGap:
 
 
 class TestIrPdfArchiveSlo:
-    """公開から 8〜40 日で notion_page_id が空の適時開示は SLO 違反。"""
+    """取込期間の始まり以降で、公開から 8 日を超えて notion_page_id が空の適時開示は SLO 違反。"""
 
     NOW = 1_800_000_000
     DAY = 86_400
+    START = 1_774_969_200  # 2026-04-01 00:00 JST
 
     def test_境界の内側だけを件数とtdnetIdで失敗にする(self) -> None:
         store = _FakeStore()
         rows = [
             ("edge8", self.NOW - 8 * self.DAY, None),
-            ("edge40", self.NOW - 40 * self.DAY, None),
-            ("mid", self.NOW - 20 * self.DAY, None),
+            ("over40", self.NOW - 41 * self.DAY, None),
+            ("first", self.START, None),
             ("blank", self.NOW - 15 * self.DAY, ""),
             ("just_young", self.NOW - 8 * self.DAY + 1, None),
-            ("just_old", self.NOW - 40 * self.DAY - 1, None),
+            ("before", self.START - 1, None),
             ("saved", self.NOW - 20 * self.DAY, "page-saved"),
         ]
         for tdnet_id, pubdate, page_id in rows:
@@ -1349,9 +1350,9 @@ class TestIrPdfArchiveSlo:
         text = problems[0]
         assert "[INC-20261008-kabulab_tool_cloudflare-ir-pdf-502]" in text
         assert "4 件" in text
-        for tdnet_id in ("edge8", "edge40", "mid", "blank"):
+        for tdnet_id in ("edge8", "over40", "first", "blank"):
             assert tdnet_id in text
-        for tdnet_id in ("just_young", "just_old", "saved"):
+        for tdnet_id in ("just_young", "before", "saved"):
             assert tdnet_id not in text
 
     def test_保管済みだけなら問題にしない(self) -> None:

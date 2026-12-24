@@ -67,7 +67,9 @@ TDnet 通信は `tdnet/client.ts` が全リクエストを直列化し最小間�
   設計判断。冪等・再開可能を必ず維持し、日次は `NOTION_BUDGET_MS` で
   打ち切る。予算は `notion_page_id` が空の行だけに使い、公開から
   `TDNET_PDF_RETAIN_DAYS` (40) 日以内の未保存を古い順に拾う。打ち切った
-  tdnetId はログに残す。backfill は無制限。銘柄ページと子 DB の ID は
+  tdnetId はログに残す。backfill は無制限。40 日を過ぎた未保存の PDF・本文は
+  `ir-pdf-backfill.yml` (毎日 00:10 JST、`pnpm ingest:ir-pdf-backfill`) が JPX に
+  残る原本から埋める。銘柄ページと子 DB の ID は
   D1 `ir_notion_stock_pages` に残し、次回からその銘柄の Notion 検索を省く。
   使う前に子 DB の parent.page_id が銘柄ページと一致するか GET で確かめる。
   写しが無い・版が違う・ページが無い/アーカイブ済み・親が違うか判定できないときだけ引き直す。
@@ -107,5 +109,6 @@ pnpm ingest:ir-tdnet                            # 手動キャッチアップ (�
 pnpm ingest:ir-tdnet --resume-from=YYYY-MM-DD --resume-to=YYYY-MM-DD # 保存D1から二次保管のみ再開（両端を含む）
 # 単一再開は上記日付に --resume-tdnet-id=<ID> --deadline-at=<1時間以内のUTC ISO時刻・ミリ秒付きZ> を両方付ける。
 # 保存行が一意でない・期限切れ・既知の元公式PDF名とredirect先が異なる場合は原本を代用しない。
+pnpm ingest:ir-pdf-backfill -- --since=YYYY-MM-DD --until=YYYY-MM-DD --limit=20 # PDF・本文の抜けを過去へさかのぼって埋める (通常は ir-pdf-backfill.yml)
 pnpm test / pnpm typecheck / pnpm lint
 ```

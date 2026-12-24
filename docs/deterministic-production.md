@@ -45,6 +45,12 @@
    - 過去分は `gh workflow run tdnet-xbrl-backfill.yml -f since=YYYY-MM-DD -f until=YYYY-MM-DD -f shards=3 -f budget_min=330`。処理済みは台帳で分かるので、同じ指定の再実行で続きから始まる。
    - Notion ④開示書類の抜けは別に `tdnet-disclosure-fill.yml`（毎日05:40 JST）が埋める。毎時の最終回は19:00で1回15分の打ち切りがあるため、19時以降の開示と決算集中日の残りは必ず抜ける前提で置く。過去分は `gh workflow run tdnet-disclosure-fill.yml -f since=YYYY-MM-DD -f budget_min=330`。上場・廃止の状態が古い開示で戻らないよう、終了日は指定せず前日までを対象にする。
 
+   - 開示のPDF原本と本文の抜けは `ir-pdf-backfill.yml`（毎日00:10 JST）が埋める。平日19:00の `catchup` は公開から40日以内の未保存だけを1回25分の予算で拾うので、決算集中日にあふれた分と、一覧だけ先に入れた過去分は拾い切れない前提で置く。
+     - 対象は `ir_disclosures` に行があり、Notionの行（PDF）か本文が無い開示。取込の条件（`unsavedDisclosureCondition`）は日次と共有する。2026-04-01より前は一部の月だけの行なので既定では触らない。
+     - 取得元はTDnet、無ければJPXの同じ会社・同じ公式ファイル名の原本だけ。別の書類で代用しない。両方に無いことを3日以上・48時間以上かけて確かめた開示は対象から外し、`ops_check` が終端として出し続ける。
+     - 銘柄IDで3つに分担し、同じ銘柄のNotion表を同時に触らない。過去分は `gh workflow run ir-pdf-backfill.yml -f budget_min=330`。保存済みはD1で分かるので、同じ指定の再実行で続きから始まる。
+     - `ops_check` の未保管の判定は、公開40日以内だけでなく2026-04-01以降の全件を数える（2026-12-24に変更）。40日を過ぎた約1.9万件が判定から外れて、欠けが見えないまま残っていたため。
+
 10. 原本と控えの置き場所は「画面・APIが都度読むものはR2、それ以外はpCloud」とする（正本は [設計書 §3.6](CF-CANONICAL-DESIGN.md)）。
    - 原本は取得時に `cloud_store/sink.py` が振り分ける。`--require-cloud` のジョブはpCloudの設定が無ければ開始前に止まる。保存はpCloudが返すSHA-1と手元の内容が一致したときだけ成功とする。
    - `pcloud-archive.yml`（毎週日曜05:20 JST、GitHub schedule）が、完了から7日たったNotion更新の控えをpCloudへ写し、pCloud保管とされている台帳の全行について実体の有無とサイズを照合し、目録（`目録/*.csv`）を作り直す。書類名はEDINETの提出一覧の原本とTDnetの開示一覧から引き、分からないものは空欄のままにする。

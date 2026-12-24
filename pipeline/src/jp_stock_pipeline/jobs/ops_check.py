@@ -116,19 +116,19 @@ CAPACITY_SQL = "SELECT bytes FROM jss_dataset_freshness WHERE dataset = ?"
 # INC-20261008-kabulab_tool_cloudflare-ir-pdf-502
 # 適時開示 PDF を Notion に残す前に TDnet 原本が消えると、ファイルプロキシは 502 になる。
 # 2026-10-08 02:38 JST の実測: 公開後 37 日は 206、41 日は 404。
-# 拾い直し上限 IR_PDF_RETAIN_DAYS=40 は src/cron/ir-catalog-tdnet.ts の
-# TDNET_PDF_RETAIN_DAYS と同じ値（確定 purge の 41 日の手前）。
-# SLO は「公開から 8 日（catchup 窓 7 日 + 起動が翌早朝へずれる分）を超え、
-# 40 日以内なのに notion_page_id が空」。40 日より古い NULL は purge 済みで
-# 戻せない。そこまで数えると毎日赤になり、このファイル冒頭が避ける
-# 「必ず鳴る判定」になる。
+# ただし JPX「上場会社情報サービス」には過去分が残る（2026-12-24 実測）。40 日を過ぎた
+# 未保管も `ir-pdf-backfill.yml` が埋めるので、判定は毎日取り込んでいる期間の始まり
+# (IR_PDF_COVERAGE_START。scripts/sync/ir-pdf-backfill.ts の COVERAGE_START と同じ日)
+# から全部を数える。以前は 40 日より古い分を数えず、約 1.9 万件の欠けが見えなかった。
+# SLO は「公開から 8 日（catchup 窓 7 日 + 起動が翌早朝へずれる分）を超えて
+# notion_page_id が空」。
 #
 # 原本の恒久不在（差替・取り下げで両経路 404）は、writer が台帳
 # `ir_pdf_source_absence` に観測を残す。異なる JST 日で3日以上・48時間以上
 # にわたって不在が続いた文書は「終端」として未保管の違反から分け、
 # 毎日 warning で出し続ける（黙らせない）。終端までは従来どおり違反。
 IR_PDF_SLO_MIN_AGE_DAYS = 8
-IR_PDF_RETAIN_DAYS = 40
+IR_PDF_COVERAGE_START = datetime(2026, 4, 1, tzinfo=JST)
 _DAY_SECONDS = 86_400
 _IR_PDF_INCIDENT = "[INC-20261008-kabulab_tool_cloudflare-ir-pdf-502]"
 _IR_PDF_GAP_WHERE = (
@@ -687,9 +687,9 @@ class TdnetListItem:
 
 
 def ir_pdf_gap_bounds(now_epoch: int) -> list[int]:
-    """pubdate の閉区間 [now-40日, now-8日] を返す。"""
+    """pubdate の閉区間 [取込期間の始まり, now-8日] を返す。"""
     return [
-        now_epoch - IR_PDF_RETAIN_DAYS * _DAY_SECONDS,
+        int(IR_PDF_COVERAGE_START.timestamp()),
         now_epoch - IR_PDF_SLO_MIN_AGE_DAYS * _DAY_SECONDS,
     ]
 
@@ -887,9 +887,9 @@ def _check_ir_pdf_archive(
         return
     if raw_n == 0:
         logger.info(
-            "適時開示 PDF の Notion 保管: 公開から %d〜%d 日の未保管は 0 件",
+            "適時開示 PDF の Notion 保管: %s 以降で公開から %d 日を超えた未保管は 0 件",
+            IR_PDF_COVERAGE_START.date(),
             IR_PDF_SLO_MIN_AGE_DAYS,
-            IR_PDF_RETAIN_DAYS,
         )
         _log_ir_pdf_terminal(store, bounds)
         return
@@ -912,8 +912,8 @@ def _check_ir_pdf_archive(
     rest = raw_n - len(ids)
     suffix = f" 他{rest}件" if rest > 0 else ""
     problems.append(
-        f"{_IR_PDF_INCIDENT} 公開から{IR_PDF_SLO_MIN_AGE_DAYS}日を超え"
-        f"{IR_PDF_RETAIN_DAYS}日以内で notion_page_id が NULL の適時開示が"
+        f"{_IR_PDF_INCIDENT} {IR_PDF_COVERAGE_START.date()} 以降の公開で"
+        f"{IR_PDF_SLO_MIN_AGE_DAYS}日を超えても notion_page_id が NULL の適時開示が"
         f" {raw_n} 件 (tdnetId={','.join(ids)}{suffix})"
     )
     _log_ir_pdf_terminal(store, bounds)
