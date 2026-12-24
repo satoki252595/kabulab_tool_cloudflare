@@ -166,6 +166,7 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "NetIncomeToShareholdersEquityRatio",
         "RateOfReturnOnEquityUSGAAPSummaryOfBusinessResults",
         "ProfitToEquityAttributableToOwnersOfParentRatioIFRS",
+        "NetIncomeToShareholdersEquityRatioUS",
         "NetIncomeToUnitholdersEquityRatioREIT",
     ),
     "cf_operating": (
@@ -175,6 +176,7 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "CashFlowsFromUsedInOperatingActivitiesIFRSSummaryOfBusinessResults",
         "CashFlowsFromUsedInOperatingActivitiesUSGAAPSummaryOfBusinessResults",
         "CashFlowsFromOperatingActivitiesIFRS",
+        "CashFlowsFromOperatingActivitiesUS",
     ),
     "cf_investing": (
         "CashFlowsFromInvestingActivities",
@@ -188,6 +190,7 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "CashFlowsFromUsedInInvestingActivitiesIFRSSummaryOfBusinessResults",
         "CashFlowsFromUsedInInvestingActivitiesUSGAAPSummaryOfBusinessResults",
         "CashFlowsFromInvestingActivitiesIFRS",
+        "CashFlowsFromInvestingActivitiesUS",
     ),
     "cf_financing": (
         "CashFlowsFromFinancingActivities",
@@ -196,6 +199,7 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "CashFlowsFromUsedInFinancingActivitiesIFRSSummaryOfBusinessResults",
         "CashFlowsFromUsedInFinancingActivitiesUSGAAPSummaryOfBusinessResults",
         "CashFlowsFromFinancingActivitiesIFRS",
+        "CashFlowsFromFinancingActivitiesUS",
     ),
     "dps": (
         "DividendPerShare",
