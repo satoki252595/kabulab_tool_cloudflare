@@ -13,6 +13,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MARGIN_DAILY_FORMAT,
+  marginChainMismatches,
   parseDailyMarginDates,
   parseDailyMarginText,
   selectDailyMarginRows,
@@ -275,5 +276,51 @@ describe("assertDailyMarginHeaders (公式列見出しの厳密検証)", () => {
   it("売買グループ見出しの欠落は STOP する", () => {
     const noGroup = FIXTURE.replace("合計 Total 売残高 Outstanding Sales 買残高 Outstanding Purchases\n", "");
     expect(() => parseDailyMarginText(noGroup, PROV)).toThrow(/グループ見出し/);
+  });
+
+  it("売買グループ見出しが 2 行に分かれた版 (2026-10-20 分の訂正版) も同じ値で読む", () => {
+    const split = FIXTURE.replace("合計 Total 売残高 Outstanding Sales 買残高 Outstanding Purchases\n",
+      "売残高 Outstanding Sales 買残高 Outstanding Purchases\n合計 Total\n");
+    expect(split).not.toBe(FIXTURE);
+    expect(parseDailyMarginText(split, PROV)).toEqual(parseDailyMarginText(FIXTURE, PROV));
+    expect(() => parseDailyMarginText(split.replace("\n合計 Total\n", "\n"), PROV)).toThrow(/グループ見出し/);
+  });
+});
+
+describe("marginChainMismatches (前の営業日の残高との照合)", () => {
+  const next = parseDailyMarginText(FIXTURE, PROV);
+  /** 翌日の「残高 − 前日比」から作った前の営業日。 */
+  const previous = (): typeof next => {
+    const day = structuredClone(next);
+    for (const { shares: s } of day.rows) {
+      for (const [balance, change] of [["sellOutstanding", "sellChg"], ["buyOutstanding", "buyChg"], ["negSell", "negSellChg"],
+        ["stdSell", "stdSellChg"], ["negBuy", "negBuyChg"], ["stdBuy", "stdBuyChg"]] as const) {
+        const diff = s[change];
+        if (diff !== null) s[balance] -= diff;
+      }
+    }
+    return day;
+  };
+
+  it("前日比どおりなら 0 件", () => {
+    expect(marginChainMismatches(previous(), next)).toEqual([]);
+  });
+
+  it("前の日の残高が 1 つでも違えば、その銘柄を返す", () => {
+    for (const balance of ["sellOutstanding", "buyOutstanding", "negSell", "stdSell", "negBuy", "stdBuy"] as const) {
+      const wrong = previous();
+      wrong.rows[0]!.shares[balance] += 100;
+      expect(marginChainMismatches(wrong, next), balance).toEqual([next.rows[0]!.sourceCode]);
+    }
+  });
+
+  it("片方の日にしか無い銘柄と、前日比が公表されていない列は比べない", () => {
+    const listedLater = previous();
+    listedLater.rows.shift();
+    expect(marginChainMismatches(listedLater, next)).toEqual([]);
+    const wrong = previous();
+    expect(next.rows[1]!.shares.sellChg).toBeNull();
+    wrong.rows[1]!.shares.sellOutstanding += 100;
+    expect(marginChainMismatches(wrong, next)).toEqual([]);
   });
 });

@@ -1,4 +1,7 @@
 // JPX 信用残高 (日次 mtall PDF) → Notion 一次データ保管 → R2 保存。
+// 一覧に残る 5 営業日分を毎回見て、保存していない日と、訂正版 (`_01`) が出た日も取り込む。
+// 5 営業日を過ぎて一覧から消えた日は `--capture=<Internet Archive の写しの URL>` で指定する。
+// 写しは、前後に保存した日と前日比が全銘柄で合うときだけ使う。
 // 週次版は公表廃止のため通常取込では使わない (旧 R2 オブジェクトは残すが読まない)。
 import "dotenv/config";
 import { createHash } from "node:crypto";
@@ -8,10 +11,18 @@ import {
   recordPrimaryData,
 } from "../../src/shared/notion-archive/index.js";
 import {
+  archivedDailyMarginSource,
   dailyMarginArchiveInput,
   fetchDailyMargin,
+  listDailyMarginSources,
+  type DailyMarginSource,
+  type MarginDailyData,
 } from "../../services/vwap-analysis/lib/margin.js";
-import { validateDailyMarginSnapshot } from "../../services/vwap-analysis/lib/margin-daily.js";
+import {
+  marginChainMismatches,
+  validateDailyMarginSnapshot,
+  type MarginDailySnapshot,
+} from "../../services/vwap-analysis/lib/margin-daily.js";
 import { r2GetVersion, r2Put } from "./lib/r2.js";
 import { sanitizeLogText } from "./lib/ingest-guard.js";
 import { installScheduledDeadline, nativeJobExecutionWindow, parseScheduledAt, scheduledMarginWindow, ScheduledSourceDeadlineError } from "../../src/shared/scheduled-admission.js";
@@ -146,24 +157,97 @@ export function planDailyMarginPuts(
   };
 }
 
+type MarginGuard = ReturnType<typeof marginDeadline>;
+
+/** 保存済みの基準日リスト (`margin/dates.json`)。形が違えば、何も取得・保存しないうちに止める。 */
+async function readMarginDates(guard: MarginGuard): Promise<{ etag: string | null; dates: string[] }> {
+  guard.assertActive();
+  const version = await r2GetVersion("margin/dates.json", guard.readOptions);
+  if (version === null) return { etag: null, dates: [] };
+  const dates: unknown = JSON.parse(version.body);
+  if (!Array.isArray(dates)) {
+    throw new Error(`margin dates.json の形状が不正です (配列でない): ${version.body.slice(0, 80)}`);
+  }
+  return { etag: version.etag, dates };
+}
+
+async function readMarginSnapshot(date: string, guard: MarginGuard): Promise<MarginDailySnapshot> {
+  guard.assertActive();
+  const version = await r2GetVersion(`margin/daily/${date}.json`, guard.readOptions);
+  if (version === null) throw new Error(`margin dates.json にある日の保存がありません: ${date}`);
+  return JSON.parse(version.body) as MarginDailySnapshot;
+}
+
+/** 一覧のうち、保存していない日と、保存後に別の版へ差し替わった日。 */
+async function pendingSources(saved: readonly string[], guard: MarginGuard): Promise<DailyMarginSource[]> {
+  const listed = await listDailyMarginSources();
+  const pending: DailyMarginSource[] = [];
+  for (const source of listed) {
+    if (!saved.includes(source.basisDate)
+        || (await readMarginSnapshot(source.basisDate, guard)).sourceUrl !== source.url) pending.push(source);
+  }
+  // 新しい日も訂正も無ければ、最新の 1 日を取り直して保存済みと同じことを確かめる (祝日)。
+  return pending.length > 0 ? pending : listed.slice(-1);
+}
+
+/** 今回取った日とその前後に保存した日を、前日比で照合する。 */
+async function chainProblems(fetched: ReadonlyMap<string, MarginDailyData>, saved: readonly string[], guard: MarginGuard): Promise<string[]> {
+  const dates = [...new Set([...saved, ...fetched.keys()])].sort();
+  const load = async (date: string): Promise<MarginDailySnapshot> => {
+    const data = fetched.get(date);
+    return data === undefined ? readMarginSnapshot(date, guard) : data.snapshot;
+  };
+  const problems: string[] = [];
+  for (let i = 1; i < dates.length; i++) {
+    const [previous, next] = [dates[i - 1]!, dates[i]!];
+    if (!fetched.has(previous) && !fetched.has(next)) continue;
+    const codes = marginChainMismatches(await load(previous), await load(next));
+    if (codes.length > 0) problems.push(`${previous}→${next} 前日比が${codes.length}銘柄で合いません (例 ${codes.slice(0, 3).join(",")})`);
+  }
+  return problems;
+}
+
 export async function main(): Promise<void> {
-  const guard = marginDeadline(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const guard = marginDeadline(argv);
   try {
-  const requested = parseDateArg(process.argv.slice(2));
-  guard.assertSource();
-  const data = await fetchDailyMargin(requested, guard.assertSource);
-  // 全 PUT (R2) より前に検証する — 保管失敗時の部分保存を防ぐため。
-  validateDailyMarginSnapshot(data.snapshot);
+    guard.assertSource();
+    const requested = parseDateArg(argv);
+    const captures = argv.filter((arg) => arg.startsWith("--capture=")).map((arg) => archivedDailyMarginSource(arg.slice("--capture=".length)));
+    if (captures.length > 0 && requested !== undefined) throw new Error("margin --date と --capture は同時に指定できません");
+    const { dates: saved } = await readMarginDates(guard);
+    let sources = captures;
+    if (requested !== undefined) {
+      sources = (await listDailyMarginSources()).filter((source) => source.basisDate.replaceAll("-", "") === requested);
+      if (sources.length === 0) throw new Error(`margin 一覧に該当基準日がありません: ${requested}`);
+    } else if (captures.length === 0) sources = await pendingSources(saved, guard);
+
+    const fetched = new Map<string, MarginDailyData>();
+    const problems: string[] = [];
+    for (const source of sources) {
+      try {
+        guard.assertSource();
+        const data = await fetchDailyMargin(source, guard.assertSource);
+        // 全 PUT (R2) より前に検証する — 保管失敗時の部分保存を防ぐため。
+        validateDailyMarginSnapshot(data.snapshot);
+        fetched.set(data.snapshot.basisDate, data);
+      } catch (error) {
+        // 読めない 1 日のために、読めた日の保存まで止めない。最後に失敗として知らせる。
+        problems.push(`${source.basisDate} ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    problems.push(...await chainProblems(fetched, saved, guard));
+    if (captures.length > 0 && problems.length > 0) throw new Error(`margin 写しは保存しません: ${problems.join(" / ")}`);
+    for (const data of fetched.values()) await saveDailyMargin(data, guard);
+    if (problems.length > 0) throw new Error(`margin 未完 (読めた日は保存済み): ${problems.join(" / ")}`);
+  } finally { guard.restore(); }
+}
+
+async function saveDailyMargin(data: MarginDailyData, guard: MarginGuard): Promise<void> {
   const basis = data.snapshot.basisDate;
 
   // dates.json を snapshot 含む全 PUT より前に read/validate する。
-  guard.assertActive();
-  const datesVersion = await r2GetVersion("margin/dates.json", guard.readOptions);
-  const savedRaw = datesVersion === null ? null : datesVersion.body;
-  const saved: unknown = savedRaw === null ? [] : JSON.parse(savedRaw);
-  if (!Array.isArray(saved)) {
-    throw new Error(`margin dates.json の形状が不正です (配列でない): ${(savedRaw ?? "").slice(0, 80)}`);
-  }
+  const { etag: datesEtag, dates: saved } = await readMarginDates(guard);
   const merged = mergeDailyMarginDates(saved, basis);
 
   const input = dailyMarginArchiveInput(data);
@@ -208,7 +292,7 @@ export async function main(): Promise<void> {
   if (putDates) {
     const datesJson = JSON.stringify(merged);
     guard.assertActive();
-    await r2Put("margin/dates.json", datesJson, datesVersion === null ? null : datesVersion.etag, undefined, guard.readOptions);
+    await r2Put("margin/dates.json", datesJson, datesEtag, undefined, guard.readOptions);
     guard.assertActive();
     const datesReadbackVersion = await r2GetVersion("margin/dates.json", guard.readOptions);
     const datesReadback = datesReadbackVersion === null ? null : datesReadbackVersion.body;
@@ -220,7 +304,6 @@ export async function main(): Promise<void> {
   console.info(
     `margin daily ingest: basis=${basis} pub=${data.snapshot.publicationDate} rows=${data.snapshot.rows.length} page=${archived.pageId}`
   );
-  } finally { guard.restore(); }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

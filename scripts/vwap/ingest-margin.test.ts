@@ -8,6 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DailyMarginSource } from "../../services/vwap-analysis/lib/margin.js";
 import {
   mergeDailyMarginDates,
   parseDateArg,
@@ -112,7 +113,23 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
     corruptReadback?: boolean;
     /** true なら dates.json の readback を破損させる。 */
     corruptDatesReadback?: boolean;
+    /** JPX の一覧に載っている日。未指定なら 2026-09-28 だけ。 */
+    listed?: DailyMarginSource[];
+    /** 基準日ごとの PDF の明細。"unreadable" なら解析に失敗させる。 */
+    rowsByDate?: Record<string, unknown[] | "unreadable">;
   }
+
+  const listed = (basisDate: string, revision = ""): DailyMarginSource => ({ basisDate,
+    url: `https://www.jpx.co.jp/markets/statistics-equities/margin/x-att/${basisDate.replaceAll("-", "")}_mtall${revision}.pdf` });
+  /** 売残高だけが動く 1 銘柄の明細 (残高, 前日比)。 */
+  const row = (balance: number, change: number | null) => ({ sourceCode: "10010", shares: { sellOutstanding: balance, sellChg: change,
+    negSell: balance, negSellChg: change, buyOutstanding: 0, buyChg: 0, stdSell: 0, stdSellChg: 0, negBuy: 0, negBuyChg: 0, stdBuy: 0, stdBuyChg: 0 } });
+  /** R2 に保存済みの日。 */
+  const savedDays = (days: Record<string, { rows?: unknown[]; revision?: string }>) => ({
+    "margin/dates.json": JSON.stringify(Object.keys(days)),
+    ...Object.fromEntries(Object.entries(days).map(([date, { rows = [], revision }]) =>
+      [`margin/daily/${date}.json`, JSON.stringify({ sourceUrl: listed(date, revision).url, rows })])),
+  });
 
   async function runMain(opts: RunOpts = {}) {
     vi.resetModules();
@@ -132,13 +149,20 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
       pdfBytes: PDF,
       pdfUrl: "https://www.jpx.co.jp/x.pdf",
     };
-    const fetchDailyMargin = vi.fn(async () => data);
+    const fetchDailyMargin = vi.fn(async (source: DailyMarginSource) => {
+      const rows = opts.rowsByDate?.[source.basisDate];
+      if (rows === "unreadable") throw new Error("合成した解析失敗");
+      return { ...data, pdfUrl: source.url, snapshot: { ...data.snapshot, basisDate: source.basisDate,
+        sourceUrl: opts.listed === undefined && source.retrievedFrom === undefined ? data.snapshot.sourceUrl : source.url,
+        ...(rows === undefined ? {} : { rows }) } };
+    });
     vi.doMock("../../services/vwap-analysis/lib/margin.js", async (importOriginal) => {
       const actual =
         await importOriginal<typeof import("../../services/vwap-analysis/lib/margin.js")>();
       return {
         ...actual,
         fetchDailyMargin,
+        listDailyMarginSources: vi.fn(async () => opts.listed ?? [{ basisDate: "2026-09-28", url: data.pdfUrl }]),
         dailyMarginArchiveInput: vi.fn(
           () => ({ key: "k", files: [{ filename: FILENAME }] }) as never
         ),
@@ -199,7 +223,7 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
     }
     const infoCalls = info.mock.calls.map((c) => String(c[0]));
     info.mockRestore();
-    return { order, r2Put, recordPrimaryData, fetchDailyMargin, infoCalls, data, rejected };
+    return { order, r2Put, recordPrimaryData, fetchDailyMargin, infoCalls, data, rejected, store };
   }
 
   it("CF予定日は平日17〜17:10受付/17:30終了。遅配は原本・保存を始めない", async () => {
@@ -235,13 +259,13 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
   });
 
   it("原本保管が全 R2 PUT より先、dates.json は全 PUT より先に読む", async () => {
-    const { order, rejected, r2Put } = await runMain({
-      seed: { "margin/dates.json": JSON.stringify(["2026-09-25"]) },
-    });
+    const { order, rejected, r2Put } = await runMain({ seed: savedDays({ "2026-09-25": {} }) });
     expect(rejected).toBeNull();
     expect(r2Put.mock.calls[0][2]).toBeNull();
     expect(r2Put.mock.calls[1][2]).toBe("observed-version");
     expect(order).toEqual([
+      "get:margin/dates.json",
+      "get:margin/daily/2026-09-25.json",
       "get:margin/dates.json",
       "archive",
       "get:margin/daily/2026-09-28.json",
@@ -284,6 +308,7 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
     const { r2Put, infoCalls, rejected } = await runMain({
       seed: {
         "margin/daily/2026-09-28.json": JSON.stringify(snap),
+        "margin/daily/2026-09-25.json": JSON.stringify({ rows: [] }),
         "margin/dates.json": JSON.stringify(["2026-09-25", "2026-09-28"]),
       },
     });
@@ -331,7 +356,7 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
 
   it("R2 readback が一致しなければ STOP する", async () => {
     const { rejected } = await runMain({
-      seed: { "margin/dates.json": JSON.stringify(["2026-09-25"]) },
+      seed: savedDays({ "2026-09-25": {} }),
       corruptReadback: true,
     });
     expect(String(rejected)).toMatch(/readback 不一致/);
@@ -339,9 +364,81 @@ describe("main (検証 → 原本保管 → 実体確認 → R2 PUT の順序)",
 
   it("dates.json の readback が一致しなければ STOP する", async () => {
     const { rejected } = await runMain({
-      seed: { "margin/dates.json": JSON.stringify(["2026-09-25"]) },
+      seed: savedDays({ "2026-09-25": {} }),
       corruptDatesReadback: true,
     });
     expect(String(rejected)).toMatch(/dates\.json readback 不一致/);
+  });
+
+  const fetchedDates = (run: Awaited<ReturnType<typeof runMain>>) => run.fetchDailyMargin.mock.calls.map(([source]) => source.basisDate);
+  const datesOf = (run: Awaited<ReturnType<typeof runMain>>) => JSON.parse(run.store.get("margin/dates.json")!);
+
+  it("一覧に残っている未保存の日を、古い順に全部取り込む", async () => {
+    const run = await runMain({
+      listed: ["2026-10-12", "2026-10-13", "2026-10-14"].map((date) => listed(date)),
+      seed: savedDays({ "2026-10-12": { rows: [row(100, 0)] } }),
+      rowsByDate: { "2026-10-13": [row(130, 30)], "2026-10-14": [row(120, -10)] },
+    });
+    expect(run.rejected).toBeNull();
+    expect(fetchedDates(run)).toEqual(["2026-10-13", "2026-10-14"]);
+    expect(datesOf(run)).toEqual(["2026-10-12", "2026-10-13", "2026-10-14"]);
+  });
+
+  it("保存後に訂正版が出た日は取り直して置き換え、ほかの日は取り直さない", async () => {
+    const run = await runMain({
+      listed: [listed("2026-10-19"), listed("2026-10-20", "_01"), listed("2026-10-21")],
+      seed: savedDays({ "2026-10-19": { rows: [row(100, 0)] }, "2026-10-20": { rows: [row(70, -30)] }, "2026-10-21": { rows: [row(115, 5)] } }),
+      rowsByDate: { "2026-10-20": [row(110, 10)] },
+    });
+    expect(run.rejected).toBeNull();
+    expect(fetchedDates(run)).toEqual(["2026-10-20"]);
+    expect(JSON.parse(run.store.get("margin/daily/2026-10-20.json")!)).toMatchObject({ sourceUrl: listed("2026-10-20", "_01").url, rows: [row(110, 10)] });
+  });
+
+  it("前の営業日と前日比が合わなければ、保存したうえで失敗として知らせる", async () => {
+    const run = await runMain({ listed: [listed("2026-10-14")], seed: savedDays({ "2026-10-12": { rows: [row(100, 0)] } }),
+      rowsByDate: { "2026-10-14": [row(120, -10)] } });
+    expect(String(run.rejected)).toMatch(/保存済み.*2026-10-12→2026-10-14 前日比が1銘柄で合いません \(例 10010\)/);
+    expect(datesOf(run)).toEqual(["2026-10-12", "2026-10-14"]);
+  });
+
+  it("読めない日があっても、読めた日は保存してから失敗として知らせる", async () => {
+    const run = await runMain({ listed: [listed("2026-10-13"), listed("2026-10-14")],
+      rowsByDate: { "2026-10-13": "unreadable", "2026-10-14": [row(120, -10)] } });
+    expect(String(run.rejected)).toMatch(/保存済み.*2026-10-13 合成した解析失敗/);
+    expect(datesOf(run)).toEqual(["2026-10-14"]);
+  });
+
+  it("--date は一覧にある 1 日だけを取り、無い日は最新で代用しない", async () => {
+    const days = [listed("2026-10-13"), listed("2026-10-14")];
+    expect(fetchedDates(await runMain({ argv: ["--date=20261013"], listed: days }))).toEqual(["2026-10-13"]);
+    const absent = await runMain({ argv: ["--date=20261012"], listed: days });
+    expect(String(absent.rejected)).toMatch(/一覧に該当基準日がありません: 20261012/);
+    expect(absent.fetchDailyMargin).not.toHaveBeenCalled();
+  });
+
+  describe("--capture (一覧から消えた日の写し)", () => {
+    const capture = (date: string) => `https://web.archive.org/web/20261015060942id_/${listed(date).url}`;
+    const seed = savedDays({ "2026-10-12": { rows: [row(100, 0)] }, "2026-10-14": { rows: [row(120, -10)] } });
+
+    it("前後の営業日と全銘柄で合えば取り込み、取得先を残す", async () => {
+      const run = await runMain({ argv: [`--capture=${capture("2026-10-13")}`], seed, rowsByDate: { "2026-10-13": [row(130, 30)] } });
+      expect(run.rejected).toBeNull();
+      expect(run.fetchDailyMargin.mock.calls[0]![0]).toEqual({ ...listed("2026-10-13"), retrievedFrom: capture("2026-10-13") });
+      expect(datesOf(run)).toEqual(["2026-10-12", "2026-10-13", "2026-10-14"]);
+    });
+
+    it.each([["合わない", [row(131, 31)]], ["読めない", "unreadable" as const]])("%s写しは、保管もしない", async (_label, rows) => {
+      const run = await runMain({ argv: [`--capture=${capture("2026-10-13")}`], seed, rowsByDate: { "2026-10-13": rows } });
+      expect(String(run.rejected)).toMatch(/写しは保存しません: 2026-10-13/);
+      expect(run.recordPrimaryData).not.toHaveBeenCalled();
+      expect(run.r2Put).not.toHaveBeenCalled();
+    });
+
+    it("--date とは同時に指定できない", async () => {
+      const run = await runMain({ argv: ["--date=20261013", `--capture=${capture("2026-10-13")}`], seed });
+      expect(String(run.rejected)).toMatch(/同時に指定できません/);
+      expect(run.fetchDailyMargin).not.toHaveBeenCalled();
+    });
   });
 });
