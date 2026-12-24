@@ -1287,6 +1287,22 @@ describe("原本完了とは独立した保存価格queue", () => {
     expect(saved[`/pages/${args.archivePageId}`]).toMatchObject({ "保有明細状態": { select: { name: "明細原本照合済" } }, "保有価格状態": { select: { name: "実行中（結果未確定）" } } });
   });
 
+  it("再開情報が別に取得したZIPを指すsourceは、未確定にせず要確認へ外して次回以降を止めない", async () => {
+    await seedPublishedSource();
+    const path = `/pages/${args.archivePageId}`, sourcePage = saved[path] as Record<string, unknown>, before = structuredClone(saved), variant = "9".repeat(64);
+    const info = { ...restartInfo(sourcePage, "保有価格"), zipSha256: variant };
+    sourcePage["保有価格再開情報"] = { rich_text: [{ text: { content: JSON.stringify(info) } }] };
+    const loader = vi.fn(async () => ready), run = () => resumePendingShareholdingsPrices({ sourceDb, maxRows: 100, shouldStop: () => false, budget: budget(), loadSources: loader });
+    const result = await run();
+    expect(result).toMatchObject({ usedRows: 0, resumed: 0, held: 1, pending: false });
+    expect(result.review.sources).toEqual([{ archivePageId: args.archivePageId, source, status: "held", pending: false, reason: expect.stringContaining(variant) }]);
+    expect(loader).not.toHaveBeenCalled(); expect(saved[rowPath]).toEqual(before[rowPath]);
+    const after = saved[path] as Record<string, unknown>;
+    expect(after["保有価格状態"]).toEqual({ select: { name: "要確認" } }); expect(restartInfo(after, "保有価格")).toEqual(info);
+    for (const name of ["保有明細状態", "保有明細理由", "保有明細再開情報"]) expect(after[name]).toEqual((before[path] as Record<string, unknown>)[name]);
+    expect(await run()).toMatchObject({ usedRows: 0, resumed: 0, held: 1, pending: false, review: { queueSize: 0 } });
+  });
+
   it("未有効化snapshotは予算待ちへ誤分類せず要確認としてsource完了を保持する", async () => {
     await seedPublishedSource();
     expect(await resumePendingShareholdingsPrices({ sourceDb, maxRows: 100, shouldStop: () => false, budget: budget(),
