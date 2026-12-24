@@ -27,13 +27,13 @@ import {
   INDICATOR_GROSS_TURNOVER_KEY,
   INDICATOR_NET_BALANCE_KEY,
   extractInvestorTypeCsvLinks,
-  fetchLatestIndexFuturesOiFile,
-  fetchLatestInvestorTypeCsvData,
+  fetchInvestorTypeCsvData,
   indexFuturesOiArchiveInput,
   indexFuturesOiToObservations,
   investorTypeCsvArchiveInput,
   investorTypeRowsToObservations,
   isPeriodNotYetPublished,
+  listIndexFuturesOiLinks,
   parseIndexFuturesOiGrid,
   parseIndexFuturesOiWorkbook,
   parseInvestorTypeCsv,
@@ -452,39 +452,59 @@ function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 }
 
-describe("fetchLatestIndexFuturesOiFile (索引 JSON の選択, fetch 差し替え)", () => {
+describe("listIndexFuturesOiLinks (索引 JSON の選択, fetch 差し替え)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("最新年の最新 TradeDate の指数先物ファイルを選ぶ", async () => {
+  const YEAR_LIST = {
+    UpdateDate: "2026/09/24 15:31",
+    TableDatas: [
+      { Year: "2024", Jsonfile: "/x/open_interest_2024.json" },
+      { Year: "2025", Jsonfile: "/x/open_interest_2025.json" },
+      { Year: "2026", Jsonfile: "/x/open_interest_2026.json" },
+    ],
+  };
+  const week = (TradeDate: string, IndexFutures = `/f/${TradeDate}_indexfut_oi_by_tp.xlsx`) => ({
+    TradeDate, IndexFutures, IndexOptions: "", SecuritiesOptions: "",
+  });
+  /** 年別の週一覧を配信し、呼ばれた URL の末尾を記録する。 */
+  function stubYears(years: Record<string, unknown[]>): string[] {
     const calls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
-      calls.push(url);
-      if (url.endsWith("open_interest_yearlist.json")) {
-        return jsonResponse({
-          UpdateDate: "2026/09/24 15:31",
-          TableDatas: [
-            { Year: "2025", Jsonfile: "/x/open_interest_2025.json" },
-            { Year: "2026", Jsonfile: "/x/open_interest_2026.json" },
-          ],
-        });
-      }
-      if (url.endsWith("open_interest_2026.json")) {
-        return jsonResponse({
-          UpdateDate: "2026/09/24 15:31",
-          TableDatas: [
-            { TradeDate: "20260911", IndexFutures: "/f/20260911_indexfut_oi_by_tp.xlsx", IndexOptions: "", SecuritiesOptions: "" },
-            { TradeDate: "20260918", IndexFutures: "/f/20260918_indexfut_oi_by_tp.xlsx", IndexOptions: "", SecuritiesOptions: "" },
-          ],
-        });
-      }
-      return new Response(new Uint8Array([0x50, 0x4b]), { status: 200 });
+      const file = url.slice(url.lastIndexOf("/") + 1);
+      calls.push(file);
+      if (file === "open_interest_yearlist.json") return jsonResponse(YEAR_LIST);
+      return jsonResponse({ UpdateDate: "x", TableDatas: years[file.slice("open_interest_".length, -".json".length)] });
     });
-    const out = await fetchLatestIndexFuturesOiFile();
-    expect(out.tradeDate).toBe("2026-09-18");
-    expect(out.url).toBe("https://www.jpx.co.jp/f/20260918_indexfut_oi_by_tp.xlsx");
-    expect(calls).toHaveLength(3);
+    return calls;
+  }
+
+  it("最新年の一覧から、基準日の新しい順に件数分だけ返す (xlsx は取りに行かない)", async () => {
+    const calls = stubYears({ "2026": [week("20260911"), week("20260918"), week("20260904")] });
+    expect(await listIndexFuturesOiLinks(2)).toEqual([
+      { tradeDate: "2026-09-18", url: "https://www.jpx.co.jp/f/20260918_indexfut_oi_by_tp.xlsx" },
+      { tradeDate: "2026-09-11", url: "https://www.jpx.co.jp/f/20260911_indexfut_oi_by_tp.xlsx" },
+    ]);
+    expect(calls).toEqual(["open_interest_yearlist.json", "open_interest_2026.json"]);
+  });
+
+  it("年初で最新年の週が足りなければ、足りるまで前の年の一覧も読む", async () => {
+    const calls = stubYears({ "2026": [week("20260109")], "2025": [week("20251226"), week("20251219"), week("20251212")] });
+    expect((await listIndexFuturesOiLinks(3)).map((l) => l.tradeDate)).toEqual(["2026-01-09", "2025-12-26", "2025-12-19"]);
+    expect(calls).toEqual(["open_interest_yearlist.json", "open_interest_2026.json", "open_interest_2025.json"]);
+  });
+
+  it("使う週にファイルのパスが無い・同じ基準日が 2 件あるなら throw する", async () => {
+    stubYears({ "2026": [week("20260918"), week("20260911", "")] });
+    await expect(listIndexFuturesOiLinks(2)).rejects.toThrow(/tradeDate=20260911 に指数先物ファイルのパスがありません/);
+    stubYears({ "2026": [week("20260918"), week("20260918", "/f/other.xlsx")] });
+    await expect(listIndexFuturesOiLinks(2)).rejects.toThrow(/同じ基準日 20260918 が索引に複数あり/);
+  });
+
+  it("年の週次一覧が空なら throw する", async () => {
+    stubYears({ "2026": [] });
+    await expect(listIndexFuturesOiLinks(1)).rejects.toThrow(/2026年の週次一覧が空です/);
   });
 
   it("Year が YYYY 形式でなければ throw する (NaN 比較で古い年を黙って選ばない)", async () => {
@@ -497,55 +517,42 @@ describe("fetchLatestIndexFuturesOiFile (索引 JSON の選択, fetch 差し替�
         ],
       })
     );
-    await expect(fetchLatestIndexFuturesOiFile()).rejects.toThrow(/Year が YYYY 形式ではありません/);
+    await expect(listIndexFuturesOiLinks(1)).rejects.toThrow(/Year が YYYY 形式ではありません/);
   });
 
   it("TradeDate が YYYYMMDD 形式でなければ throw する", async () => {
-    vi.stubGlobal("fetch", async (url: string) =>
-      url.endsWith("open_interest_yearlist.json")
-        ? jsonResponse({ UpdateDate: "x", TableDatas: [{ Year: "2026", Jsonfile: "/x/open_interest_2026.json" }] })
-        : jsonResponse({
-            UpdateDate: "x",
-            TableDatas: [{ TradeDate: "2026/09/18", IndexFutures: "/f/a.xlsx", IndexOptions: "", SecuritiesOptions: "" }],
-          })
-    );
-    await expect(fetchLatestIndexFuturesOiFile()).rejects.toThrow(/TradeDate が YYYYMMDD 形式ではありません/);
+    stubYears({ "2026": [week("2026/09/18")] });
+    await expect(listIndexFuturesOiLinks(1)).rejects.toThrow(/TradeDate が YYYYMMDD 形式ではありません/);
   });
 });
 
-describe("fetchLatestInvestorTypeCsvData (一覧→CSV, fetch 差し替え)", () => {
+describe("fetchInvestorTypeCsvData (1 週分の CSV, fetch 差し替え)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  const INDEX_HTML = `
-    <table class="overtable fixedhead"><tr><td>
-      <a href="/markets/statistics-derivatives/sector/t13vrt000001yi1d-att/Tousi_DV_W_20260907_20260911.csv" rel="external"><img alt="icon-csv" /></a>
-    </td></tr></table>
-    <a href="/markets/statistics-derivatives/sector/tvdivq00000020o8-att/Tousi_DV_W_20261001_20261005.csv" class="link-csv" rel="external">「投資部門別取引状況」サンプルファイル（ＣＳＶ版）</a>
-  `;
+  const LINK = {
+    url: "https://www.jpx.co.jp/markets/statistics-derivatives/sector/t13vrt000001yi1d-att/Tousi_DV_W_20260907_20260911.csv",
+    periodFrom: "2026-09-07",
+    periodTo: "2026-09-11",
+  };
 
-  it("サンプルリンクの日付の方が新しくても、実データの最新週 CSV を取得・解析する", async () => {
+  it("渡されたリンクの CSV だけを取得・解析する", async () => {
     const fetched: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       fetched.push(url);
-      if (url.endsWith("/sector/index.html")) return new Response(INDEX_HTML, { status: 200 });
       return new Response(syntheticCsv([ROW_301_11_SHORT, ROW_301_60_LONG]), { status: 200 });
     });
-    const data = await fetchLatestInvestorTypeCsvData();
-    expect(data.link.periodTo).toBe("2026-09-11");
+    const data = await fetchInvestorTypeCsvData(LINK);
+    expect(data.link).toEqual(LINK);
     expect(data.rows).toHaveLength(2);
-    expect(fetched[1]).toContain("Tousi_DV_W_20260907_20260911.csv");
+    expect(fetched).toEqual([LINK.url]);
   });
 
   it("ファイル名の対象週と CSV 内の対象週が違えば throw する", async () => {
     const otherWeek = "301,1,2026091,20260831,20260904,60,1,50,0,60,10,110";
-    vi.stubGlobal("fetch", async (url: string) =>
-      url.endsWith("/sector/index.html")
-        ? new Response(INDEX_HTML, { status: 200 })
-        : new Response(syntheticCsv([otherWeek]), { status: 200 })
-    );
-    await expect(fetchLatestInvestorTypeCsvData()).rejects.toThrow(/ファイル名の対象週 .* と CSV 内の対象週 .* が一致しません/);
+    vi.stubGlobal("fetch", async () => new Response(syntheticCsv([otherWeek]), { status: 200 }));
+    await expect(fetchInvestorTypeCsvData(LINK)).rejects.toThrow(/ファイル名の対象週 .* と CSV 内の対象週 .* が一致しません/);
   });
 });
 

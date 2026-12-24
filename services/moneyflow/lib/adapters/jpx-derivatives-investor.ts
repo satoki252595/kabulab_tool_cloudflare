@@ -37,13 +37,16 @@
  * - 近似フラグは全指標 true (先物の代金は想定元本で実際に動くお金ではない・ゼロサム・
  *   グロス・残高のいずれかで、「お金の流れ」そのものではないため)。実測推定は「実測」
  *
+ * ## 取り損ねた週
+ * 最新の週だけを見ていると、公表から次の公表までの間に失敗が続いた週は二度と入らない
+ * (2026-09-14〜18 週の投資部門別と 2026-10-02 の建玉が実際に欠けた)。そこで毎回、投資部門別は
+ * 一覧に載っている全週 (直近 5 週)、建玉は直近 {@link JPX_DERIV_FUTURES_OI_WEEKS} 週を見て、
+ * 一次データに無い週も取り込む ({@link withMissedWeeks})。一覧から消えた週は取り直せない。
+ *
  * ## 取得回数 (JPX は高頻度の自動取得を控えるよう求めている)
- * - weekly: `resolve()` は一覧 HTML を 1 回。未保管の週なら `fetch()` が
- *   `fetchLatestInvestorTypeCsvData()` で一覧 HTML をもう 1 回 + CSV を 1 回取る
- *   (取得元モジュールに「リンクを指定して CSV だけ取る」関数が無いため)
- * - futures-oi: 取得元モジュールに「索引 JSON だけ読んで最新基準日を返す」関数が無いため、
- *   `resolve()` で `fetchLatestIndexFuturesOiFile()` (年一覧 JSON + 週一覧 JSON + xlsx の 3 回。解析はしない) を
- *   呼び、`fetch()` はそのバイト列を返す (二重に取りに行かない)。解析は保管後の `toObservations()` で行う
+ * - weekly: `resolve()` は一覧 HTML を 1 回。`fetch()` は未保管の週だけ CSV を 1 回取る
+ * - futures-oi: `resolve()` は年一覧 JSON + 週一覧 JSON の 2 回 (年初だけ前年分も読んで 3 回)。
+ *   `fetch()` は未保管の週だけ xlsx を 1 回取る。解析は保管後の `toObservations()` で行う
  */
 import {
   INDICATOR_DEFINITIONS,
@@ -53,24 +56,32 @@ import {
   JPX_DERIV_INVESTOR_NAMES,
   JPX_DERIV_PRODUCT_NAMES,
   extractInvestorTypeCsvLinks,
+  fetchIndexFuturesOiFile,
+  fetchInvestorTypeCsvData,
   fetchInvestorTypeIndexHtml,
-  fetchLatestIndexFuturesOiFile,
-  fetchLatestInvestorTypeCsvData,
   investorTypeCsvArchiveInput,
+  listIndexFuturesOiLinks,
   parseIndexFuturesOiWorkbook,
   parseInvestorTypeCsv,
   type FuturesOiRow,
+  type IndexFuturesOiLink,
+  type InvestorTypeCsvLink,
   type InvestorTypeRow,
   type MoneyflowIndicatorDefinition as JpxDerivModuleIndicatorDef,
   type MoneyflowPrimaryFile as JpxDerivModulePrimaryFile,
 } from "../sources/jpx-derivatives-investor.js";
-import type { IndicatorDefInput, PrimaryFile } from "../../../../src/shared/notion-archive/index.js";
+import {
+  findBackupRowsByKeys,
+  type IndicatorDefInput,
+  type PrimaryFile,
+} from "../../../../src/shared/notion-archive/index.js";
 import { isoWeekLabelOf, isoWeekToDateRange } from "../iso-week.js";
 import {
   requireSpecFile,
   type FetchedBatch,
   type MoneyflowSourceSpec,
   type ObservationDraft,
+  type ResolvedBatch,
   type SpecFile,
 } from "../source-spec.js";
 
@@ -83,6 +94,9 @@ export const JPX_DERIV_FUTURES_OI_SPEC_NAME = "jpx-derivatives-investor-futures-
  * 約 13 日。大型連休・年末年始で数日遅れても 20 日前後なので、1 回分の公表遅れも許して 35 日。
  */
 export const JPX_DERIV_MAX_AGE_DAYS = 35;
+
+/** 建玉で取り損ねを探す範囲 (週)。索引には数年分が載るので、四半期分に区切る。 */
+export const JPX_DERIV_FUTURES_OI_WEEKS = 13;
 
 /**
  * weekly spec で記録する商品 (帳票種別コード → 取得元モジュールの商品名)。**固定規則**。
@@ -382,6 +396,25 @@ function toPrimaryFiles(files: readonly JpxDerivModulePrimaryFile[]): PrimaryFil
   return files.map((f) => ({ filename: f.filename, bytes: f.bytes, contentType: f.contentType }));
 }
 
+/**
+ * 最新の週に、一次データへまだ保管していない過去の週を足す。`batches` は新しい順。
+ * 定時実行 (期限あり) は 1 回に古い 1 週だけ (投資部門別は 1 週で 484 行を書くため)、
+ * 手動実行は全部。dry-run は Notion を読まないので最新の週だけ。
+ */
+async function withMissedWeeks(
+  specName: string,
+  batches: readonly ResolvedBatch[],
+  dryRun: boolean | undefined,
+  deadlineMs: number | undefined
+): Promise<ResolvedBatch> {
+  const [latest, ...older] = batches;
+  if (!latest) throw new Error(`[${specName}] 対象の週がありません`);
+  if (dryRun === true) return latest;
+  const archived = new Set((await findBackupRowsByKeys("moneyflow", older.map((b) => b.key))).map((r) => r.key));
+  const missed = older.filter((b) => !archived.has(b.key));
+  return { ...latest, rest: deadlineMs === undefined ? missed : missed.slice(-1) };
+}
+
 // ---------------------------------------------------------------------------
 // weekly: 投資部門別取引状況 (週間) CSV
 // ---------------------------------------------------------------------------
@@ -495,42 +528,39 @@ export function jpxDerivWeeklyToObservations(input: { key: string; files: readon
   return out;
 }
 
+/** 一覧ページの 1 週分を、取込の 1 バッチにする。CSV は `fetch()` で初めて取りに行く。 */
+function weeklyBatch(link: InvestorTypeCsvLink): ResolvedBatch {
+  const key = jpxDerivBatchKey(JPX_DERIV_WEEKLY_SPEC_NAME, link.periodTo);
+  return {
+    key,
+    async fetch(): Promise<FetchedBatch> {
+      const archive = investorTypeCsvArchiveInput(await fetchInvestorTypeCsvData(link));
+      for (const f of archive.files) {
+        if (f.contentType !== CSV_CONTENT_TYPE || !WEEKLY_CSV_FILENAME_RE.test(f.filename)) {
+          throw new Error(
+            `[${JPX_DERIV_WEEKLY_SPEC_NAME}] 取得元モジュールが想定外のファイルを返しました: ${f.filename} (${f.contentType})`
+          );
+        }
+      }
+      return {
+        key,
+        source: archive.source,
+        metadata: { ...archive.metadata, csvUrl: link.url, moduleArchiveKey: archive.key },
+        files: toPrimaryFiles(archive.files),
+      };
+    },
+  };
+}
+
 export const jpxDerivativesInvestorWeeklySpec: MoneyflowSourceSpec = {
   name: JPX_DERIV_WEEKLY_SPEC_NAME,
   indicators: JPX_DERIV_WEEKLY_INDICATORS,
-  async resolve(now) {
+  async resolve(now, dryRun, deadlineMs) {
     const links = extractInvestorTypeCsvLinks(await fetchInvestorTypeIndexHtml());
-    const link = links[0];
-    if (!link) throw new Error(`[${JPX_DERIV_WEEKLY_SPEC_NAME}] 一覧ページに CSV リンクがありません`);
-    assertJpxDerivFresh(JPX_DERIV_WEEKLY_SPEC_NAME, link.periodTo, now);
-    const key = jpxDerivBatchKey(JPX_DERIV_WEEKLY_SPEC_NAME, link.periodTo);
-    return {
-      key,
-      async fetch(): Promise<FetchedBatch> {
-        // 取得元モジュールに「リンクを指定して CSV だけ取る」関数が無いため、一覧をもう一度読んで
-        // 最新週の CSV を取る。resolve 後に一覧が変わっていたら (新しい週の掲載等) 別のバッチなので止める。
-        const data = await fetchLatestInvestorTypeCsvData();
-        if (data.link.url !== link.url) {
-          throw new Error(
-            `[${JPX_DERIV_WEEKLY_SPEC_NAME}] resolve 後に一覧ページの最新 CSV が変わりました (${link.url} → ${data.link.url})。再実行してください`
-          );
-        }
-        const archive = investorTypeCsvArchiveInput(data);
-        for (const f of archive.files) {
-          if (f.contentType !== CSV_CONTENT_TYPE || !WEEKLY_CSV_FILENAME_RE.test(f.filename)) {
-            throw new Error(
-              `[${JPX_DERIV_WEEKLY_SPEC_NAME}] 取得元モジュールが想定外のファイルを返しました: ${f.filename} (${f.contentType})`
-            );
-          }
-        }
-        return {
-          key,
-          source: archive.source,
-          metadata: { ...archive.metadata, csvUrl: data.link.url, moduleArchiveKey: archive.key },
-          files: toPrimaryFiles(archive.files),
-        };
-      },
-    };
+    const latest = links[0];
+    if (!latest) throw new Error(`[${JPX_DERIV_WEEKLY_SPEC_NAME}] 一覧ページに CSV リンクがありません`);
+    assertJpxDerivFresh(JPX_DERIV_WEEKLY_SPEC_NAME, latest.periodTo, now);
+    return withMissedWeeks(JPX_DERIV_WEEKLY_SPEC_NAME, links.map(weeklyBatch), dryRun, deadlineMs);
   },
   toObservations: jpxDerivWeeklyToObservations,
 };
@@ -599,30 +629,41 @@ export function jpxDerivFuturesOiToObservations(input: { key: string; files: rea
   }));
 }
 
+/**
+ * 索引の 1 週分を、取込の 1 バッチにする。xlsx は `fetch()` で初めて取りに行き、**解析しない**。
+ * 解析は run-spec が一次データを実体保管した後の `toObservations()` で行う — 様式が変わった週でも
+ * 原本を先に Notion へ残し (ルール6)、解析の失敗はその後に throw させるため。
+ * 索引の TradeDate とシート内の基準日の一致は、ファイル名の日付を介して toObservations が検証する。
+ */
+function futuresOiBatch(link: IndexFuturesOiLink): ResolvedBatch {
+  const key = jpxDerivBatchKey(JPX_DERIV_FUTURES_OI_SPEC_NAME, link.tradeDate);
+  const filename = `jpx-futures-oi-indexfut-${link.tradeDate}.xlsx`;
+  if (!OI_XLSX_FILENAME_RE.test(filename)) {
+    throw new Error(`[${JPX_DERIV_FUTURES_OI_SPEC_NAME}] 索引の TradeDate からファイル名を作れません: ${filename}`);
+  }
+  return {
+    key,
+    async fetch(): Promise<FetchedBatch> {
+      const bytes = await fetchIndexFuturesOiFile(link);
+      return {
+        key,
+        source: link.url,
+        metadata: { tradeDate: link.tradeDate, xlsxUrl: link.url, bytes: bytes.byteLength },
+        files: [{ filename, bytes, contentType: XLSX_CONTENT_TYPE }],
+      };
+    },
+  };
+}
+
 export const jpxDerivativesInvestorFuturesOiSpec: MoneyflowSourceSpec = {
   name: JPX_DERIV_FUTURES_OI_SPEC_NAME,
   indicators: JPX_DERIV_FUTURES_OI_INDICATORS,
-  async resolve(now) {
-    // 取得元モジュールに索引 JSON だけを読む関数が無いため、xlsx 本体まで取得してキーを決める。
-    // ここでは xlsx を **解析しない** (`fetchLatestIndexFuturesOiFile()` は取得だけ)。解析は
-    // run-spec が一次データを実体保管した後の `toObservations()` で行う — 様式が変わった週でも
-    // 原本を先に Notion へ残し (ルール6)、解析の失敗はその後に throw させるため
-    // (`fetchLatestIndexFuturesOiData()` を使うと、様式変更の週は resolve で止まり原本が残らない)。
-    // 索引の TradeDate とシート内の基準日の一致は、ファイル名の日付を介して toObservations が検証する。
-    const latest = await fetchLatestIndexFuturesOiFile();
+  async resolve(now, dryRun, deadlineMs) {
+    const links = await listIndexFuturesOiLinks(JPX_DERIV_FUTURES_OI_WEEKS);
+    const latest = links[0];
+    if (!latest) throw new Error(`[${JPX_DERIV_FUTURES_OI_SPEC_NAME}] 索引に指数先物のファイルがありません`);
     assertJpxDerivFresh(JPX_DERIV_FUTURES_OI_SPEC_NAME, latest.tradeDate, now);
-    const key = jpxDerivBatchKey(JPX_DERIV_FUTURES_OI_SPEC_NAME, latest.tradeDate);
-    const filename = `jpx-futures-oi-indexfut-${latest.tradeDate}.xlsx`;
-    if (!OI_XLSX_FILENAME_RE.test(filename)) {
-      throw new Error(`[${JPX_DERIV_FUTURES_OI_SPEC_NAME}] 索引の TradeDate からファイル名を作れません: ${filename}`);
-    }
-    const batch: FetchedBatch = {
-      key,
-      source: latest.url,
-      metadata: { tradeDate: latest.tradeDate, xlsxUrl: latest.url, bytes: latest.bytes.byteLength },
-      files: [{ filename, bytes: latest.bytes, contentType: XLSX_CONTENT_TYPE }],
-    };
-    return { key, fetch: async () => batch };
+    return withMissedWeeks(JPX_DERIV_FUTURES_OI_SPEC_NAME, links.map(futuresOiBatch), dryRun, deadlineMs);
   },
   toObservations: jpxDerivFuturesOiToObservations,
 };
