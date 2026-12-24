@@ -1012,7 +1012,10 @@ async function publishHoldings(args: PublishHoldingsArgs, pricePhase?: { snapsho
       }
       const expected = Object.fromEntries(Object.entries(properties).filter(([name]) => VALUATION_COLUMNS.has(name)));
       if (existing.properties["価格照合済"]?.checkbox === true) {
-        if (!pricePhase?.info.previousPricePass) assertProperties(existing.properties, expected);
+        // 価格付けの途中で止まった書類を再開すると、済みの行は当時の銘柄一覧・価格snapshotを根拠に持つ。
+        // 値と根拠は1回のPATCHで揃って書かれているので、新しい根拠と突き合わせず確定済みとして残す。
+        if (pricePhase) classifyPriceReadback([priceReadbackRow(existing)], 1);
+        else assertProperties(existing.properties, expected);
         windowRows.push(existing); result.unchanged++;
         continue;
       }

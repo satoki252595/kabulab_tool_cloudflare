@@ -1239,6 +1239,28 @@ describe("原本完了とは独立した保存価格queue", () => {
     expect(saved[`/pages/${args.archivePageId}`]).toMatchObject({ "保有価格状態": { select: { name: "価格照合完了" } } });
   });
 
+  it("途中まで価格を付けた書類を別の日の根拠で再開しても、済みの行を書き換えず完了へ進む", async () => {
+    vi.mocked(qualifyHoldingValuation).mockResolvedValue(qualified());
+    await seedPublishedSource({ codeList: evidence, prices: [evidence] });
+    const previous = structuredClone(saved[rowPath]), later = qualified();
+    vi.mocked(qualifyHoldingValuation).mockResolvedValue({ ...later, identity: { ...later.identity, asOf: "2026-12-01", row: 9 },
+      priceSource: { ...later.priceSource, gzipSha256: "4".repeat(64), capturedAt: "2026-12-01T00:00:00Z" } });
+    vi.mocked(notionRequest).mockClear();
+    expect(await resumePendingShareholdingsPrices({ sourceDb, maxRows: 100, shouldStop: () => false, budget: budget(), loadSources: async () => ({ ...ready, snapshotId: "later-snapshot" }) }))
+      .toMatchObject({ resumed: 1, held: 0, pending: false });
+    expect(saved[rowPath]).toEqual(previous);
+    expect(vi.mocked(notionRequest).mock.calls.some(([method, path]) => method === "PATCH" && path === rowPath)).toBe(false);
+    expect(saved[`/pages/${args.archivePageId}`]).toMatchObject({ "保有価格状態": { select: { name: "価格照合完了" } } });
+  });
+
+  it("価格照合済みなのに株価が無い行は、完了と扱わず止める", async () => {
+    vi.mocked(qualifyHoldingValuation).mockResolvedValue(qualified());
+    await seedPublishedSource({ codeList: evidence, prices: [evidence] });
+    Object.assign(testProperties(saved[rowPath]), { "株価": { number: null } });
+    await expect(resumePendingShareholdingsPrices({ sourceDb, maxRows: 100, shouldStop: () => false, budget: budget(), loadSources: async () => ready })).rejects.toThrow("株価がありません");
+    expect(saved[`/pages/${args.archivePageId}`]).toMatchObject({ "保有価格状態": { select: { name: "実行中（結果未確定）" } } });
+  });
+
   it.each([
     new Error("PRICE_ACK_UNKNOWN"),
     new HoldingPriceIssuerMismatch({ symbol: "8418.T", expectedEnglishName: "Yamaguchi Finacial Group,Inc.", observedEnglishName: "Yamaguchi Financial Group, Inc.",
