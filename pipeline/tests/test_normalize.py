@@ -256,6 +256,21 @@ class TestSelectionLogic:
         assert tidy_to_financial_record(tidy_frame([]), "7203", prov()) is None
 
 
+def test_損益計算書が独自の項目名でも経常利益を指標の表から読む() -> None:
+    """独自の項目名は読めないが、主要な経営指標等の表には公式の項目名で必ず載る。"""
+    now = {"context_ref": "CurrentYearDuration", "consolidated": "連結"}
+    before = {"context_ref": "Prior1YearDuration", "consolidated": "連結"}
+    summary = "OrdinaryIncomeLossSummaryOfBusinessResults"
+    rows = [
+        {"element": "NetIncome", "value": "7"} | now,
+        {"element": "CurrentPeriodEndDateDEI", "value": "2026-03-31"},
+        {"element": "OrdinaryProfitPL", "value": "50"} | now,
+        {"element": summary, "value": "40"} | before,
+        {"element": summary, "value": "50"} | now,
+    ]
+    assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).ordinary_income == 50.0
+
+
 class TestRevenueUnderOtherNames:
     """損益計算書のいちばん上を「売上高」と呼ばない会社 (鉄道・証券・建設・REIT など)。"""
 
