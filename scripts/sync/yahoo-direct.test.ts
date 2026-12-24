@@ -13,14 +13,23 @@ import { installStockSyncDeadline } from "../../src/shared/stock-sync-window.js"
 const now = Date.parse("2026-10-14T09:00:00Z"), target = "https://query1.finance.yahoo.com/v8/finance/chart/7203.T";
 const COOLDOWN_READ_DIAG_TAG = "[INC-20261029-kabulab_tool_cloudflare-yahoo-cooldown-read-fail]";
 
-function cooldownReadDiag(log: { mock: { calls: unknown[][] } }): Record<string, unknown> {
-  expect(log.mock.calls).toHaveLength(1);
-  const line = String(log.mock.calls[0]?.[0]);
+function cooldownReadDiag(log: { mock: { calls: unknown[][] } }, lines = 1): Record<string, unknown> {
+  expect(log.mock.calls).toHaveLength(lines);
+  const line = String(log.mock.calls.at(-1)?.[0]);
   expect(line.startsWith(`${COOLDOWN_READ_DIAG_TAG} `)).toBe(true);
   expect(line).not.toMatch(/\r|\n/);
   const detail: unknown = JSON.parse(line.slice(COOLDOWN_READ_DIAG_TAG.length + 1));
   if (typeof detail !== "object" || detail === null || Array.isArray(detail)) throw new Error("diag is not an object");
   return detail as Record<string, unknown>;
+}
+/** 読み直しの待ち時間 (2秒・10秒) だけを早送りする。 */
+async function skipWaits<T>(run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const settled = run().then((value) => () => value, (error: unknown) => () => { throw error; });
+    await vi.runAllTimersAsync();
+    return (await settled)();
+  } finally { vi.useRealTimers(); }
 }
 let d1: FinmathD1;
 const direct = vi.mocked(yahooFetchDirect);
@@ -67,17 +76,18 @@ describe("Actions株式の明示direct transport", () => {
     if (fault === "missing") d1.sqlite.exec("DELETE FROM yahoo_proxy_cooldown");
     if (fault === "malformed") { d1.sqlite.exec("PRAGMA ignore_check_constraints=ON"); d1.sqlite.exec("UPDATE yahoo_proxy_cooldown SET retry_at_ms=-1"); }
     if (fault === "unknown") vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("private SQL/token must not escape")));
-    const rejected = createStockYahooDirectTransport()(target).then(() => undefined, (error: unknown) => error);
-    await expect(rejected).resolves.toEqual(new YahooSharedCooldownError());
-    const error = await rejected;
+    const error = await skipWaits(() => createStockYahooDirectTransport()(target).then(() => undefined, (caught: unknown) => caught));
+    expect(error).toEqual(new YahooSharedCooldownError());
     expect(error).toBeInstanceOf(YahooSharedCooldownError);
     expect(error).not.toHaveProperty("cause");
     expect(direct).not.toHaveBeenCalled();
-    const detail = cooldownReadDiag(log);
+    // 応答を受け取る前の通信断だけ3回まで読む。行の欠損・不正は1回で止める。
+    const attempts = fault === "unknown" ? 3 : 1;
+    const detail = cooldownReadDiag(log, attempts);
     expect(detail.kind).toBe(kind);
     expect(detail.error_name).toBe("Error");
     expect(detail.error_message).toBe(message);
-    expect(detail.attempt).toBe(1);
+    expect(detail.attempt).toBe(attempts);
     expect(detail.elapsed_ms).toEqual(expect.any(Number));
     expect(detail.http_status).toBe(httpStatus);
     expect(detail.cause_name).toBeUndefined();
@@ -139,8 +149,45 @@ describe("Actions株式の明示direct transport", () => {
   it("Chartの共有DB不明でQuoteSummaryのD1再IOも送らない", async () => {
     const native = vi.fn().mockRejectedValue(new Error("D1 result unknown"));
     vi.stubGlobal("fetch", native);
-    await expect(fetchStockRawData("7203", "5y", { transport: createStockYahooDirectTransport() }))
+    await expect(skipWaits(() => fetchStockRawData("7203", "5y", { transport: createStockYahooDirectTransport() })))
       .rejects.toBeInstanceOf(YahooSharedCooldownError);
+    // Chartの前の読み取り3回だけ。QuoteSummaryの分は送らない。
+    expect(native).toHaveBeenCalledTimes(3); expect(direct).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["接続リセット", () => new TypeError("fetch failed", { cause: new Error("read ECONNRESET") })],
+    ["タイムアウト", () => new DOMException("The operation was aborted due to timeout", "TimeoutError")],
+  ])("共有readの%sが1回なら読み直して、その銘柄も残りの銘柄も続ける", async (_label, fault) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const d1Fetch = vi.mocked(globalThis.fetch);
+    d1Fetch.mockRejectedValueOnce(fault());
+    direct.mockImplementation(async () => new Response("{}", { status: 200 }));
+    const transport = createStockYahooDirectTransport();
+    expect((await skipWaits(() => transport(target))).status).toBe(200);
+    expect((await transport(target)).status).toBe(200);
+    expect(d1Fetch).toHaveBeenCalledTimes(3); // 失敗1 + 読み直し1 + 次の銘柄1
+    expect(direct).toHaveBeenCalledTimes(2);
+    expect(cooldownReadDiag(log)).toMatchObject({ kind: "exception", attempt: 1 });
+  });
+
+  it("読み直した行が停止中なら、Yahooへ送らず停止として返す", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError("fetch failed"));
+    d1.sqlite.prepare("UPDATE yahoo_proxy_cooldown SET retry_at_ms=?,upstream_status=429").run(now + 120_000);
+    const response = await skipWaits(() => createStockYahooDirectTransport()(target));
+    expect(response.status).toBe(429);
+    expect(response.headers.get("X-Kabulab-Yahoo-Cooldown")).toBe("active");
+    expect(direct).not.toHaveBeenCalled();
+  });
+
+  it("待つ間にsource期限を過ぎたら、読み直さず期限の停止を返す", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const native = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    vi.stubGlobal("fetch", native);
+    const before = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => {})
+      .mockImplementation(() => { throw new Error("source deadline"); });
+    await expect(skipWaits(() => createStockYahooDirectTransport()(target, before))).rejects.toThrow("source deadline");
     expect(native).toHaveBeenCalledTimes(1); expect(direct).not.toHaveBeenCalled();
   });
 

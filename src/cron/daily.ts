@@ -66,7 +66,7 @@ import type { StockCorporateDiagnostics } from "../shared/yahoo/stock-corporate-
 import { collectOfficialRightsCustody, type OfficialRightsCustody } from "./rights-official-custody.js";
 import { confirmedCloseOnDate, diagnoseConfirmedCloses, selectConfirmedCloses } from "./macro-session.js";
 import { marketClosure } from "../shared/market-calendar.js";
-import { captureMacroJpLeg, loadMacroJpLeg, macroJpCacheKey, type MacroJpLeg, type MacroJpLegStore } from "./macro-jp-leg.js";
+import { captureMacroJpLeg, loadMacroJpLeg, macroJpCacheKey, recoverMacroJpLeg, type MacroJpLeg, type MacroJpLegStore } from "./macro-jp-leg.js";
 import { INC_FINANCIALS_STALE_TAG, formatConfirmedHoldDiag, formatMacroGateHoldLines, formatMissingJpLegHoldLine, formatNullBandHoldLog, formatStockSessionDiag, type MacroGateHoldLogInput } from "./inc-financials-stale-diag.js";
 import { finishNullBarsSummaryLine, logFreshCloseNullBars, startNullBarsRun } from "./inc-stock-sync-null-bars-diag.js";
 
@@ -3627,7 +3627,7 @@ function chartValueFromConfirmed(
   return { price: close.value, prevClose: close.prev, date: close.date };
 }
 
-/** 欠けた日 d の draft。chart は取得済み 1mo の日付 d だけ。JP leg も d だけ。 */
+/** 欠けた日 d の draft。chart は取得済み 1mo の日付 d だけ。JP leg も d の値だけ (翌営業日の原本から復元した d を含む)。 */
 function draftForGapDay(
   date: string,
   captured: ReadonlyMap<MarketContextChartSymbol, MacroChartCapture>,
@@ -3699,7 +3699,11 @@ async function reconcileMissingMarketContext(
   for (const date of missing) {
     const note = fill ? "" : "（MACRO_CONTEXT_GAP_FILL は無効。書き込まない）";
     console.warn(`${INC_FINANCIALS_STALE_TAG} マクロ欠け日 検出: ${date}${note}`);
-    const jp = await loadMacroJpLeg(jpLegStore, date);
+    let jp = await loadMacroJpLeg(jpLegStore, date);
+    if (jp === null) {
+      jp = await recoverMacroJpLeg(jpLegStore, date);
+      if (jp !== null) console.info(`${INC_FINANCIALS_STALE_TAG} マクロ欠け日 復元: ${date} の日本側は翌営業日の保存原本 ${jp.reference.cacheKey} から`);
+    }
     const draft = draftForGapDay(date, captured, jp);
     const gate = decideMarketContextGate(draft, date);
     if (!gate.ok || gate.key !== date) {

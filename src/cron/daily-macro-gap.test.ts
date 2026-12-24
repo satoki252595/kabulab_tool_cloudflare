@@ -354,6 +354,26 @@ describe("429 で欠けたマクロ日を次の定時 run が検出する", () =
     expect(filled.inserts().some((row) => /do nothing/i.test(row.sql))).toBe(false);
   });
 
+  it("夕方の原本が無い日は、翌営業日の保存原本から復元した d の値だけで INSERT する", async () => {
+    const infos: string[] = [];
+    vi.spyOn(console, "info").mockImplementation((message) => { infos.push(String(message)); });
+    vi.mocked(jpLegModule.loadMacroJpLeg).mockImplementation(async (_store, date) => date === GAP_DAY ? null : jpLeg(date));
+    const recover = vi.spyOn(jpLegModule, "recoverMacroJpLeg").mockImplementation(async (_store, date) => jpLeg(date));
+    schedule(NEXT_DAY);
+    setFill("1");
+    mockCharts(null);
+    const present = new Set(jointOpenDates(NEXT_DAY).filter((date) => date !== GAP_DAY));
+    const next = gapDb(present);
+    expect(await runMarketContextSync(next.db, store)).toBe(true);
+    expect(recover.mock.calls.map(([, date]) => date)).toEqual([GAP_DAY]);
+    const gap = next.inserts().find((row) => row.params[0] === GAP_DAY);
+    if (gap === undefined) throw new Error("テスト: 欠け日の INSERT が無い");
+    expect(gap.params).toContain(NIKKEI[GAP_DAY]);
+    expect(gap.params).not.toContain(NIKKEI[NEXT_DAY]);
+    expect(infos).toContainEqual(expect.stringContaining(`${TAG} マクロ欠け日 復元: ${GAP_DAY}`));
+    recover.mockRestore();
+  });
+
   it("MACRO_CONTEXT_GAP_FILL が 0 と 1 以外なら取得前に停止する", async () => {
     schedule(NEXT_DAY);
     vi.stubEnv("MACRO_CONTEXT_GAP_FILL", "yes");

@@ -83,7 +83,8 @@ HTTP応答は実upstream status/stage、共有停止はshared-cooldownとして�
 
 各logical APIの前に、proxyと同じD1単一行`yahoo_proxy_cooldown`を読む。
 既存のSessions未使用bindingとRESTはprimaryを読む（[D1の読取整合性とRESTの制約](https://developers.cloudflare.com/d1/best-practices/read-replication/)）。
-欠損・不正・結果不明はYahooへ進まず専用source STOP、観測429/503と認証の型付き停止は同じMAX更新で期限を短縮しない。
+応答を受け取る前の通信断（接続リセット・タイムアウト）だけは、このSELECTを最大3回まで読み直す。それでも読めないとき、
+および行の欠損・不正・HTTPエラーは、Yahooへ進まず専用source STOP、観測429/503と認証の型付き停止は同じMAX更新で期限を短縮しない。
 保存結果不明でも元Chart/QuoteSummaryのstatus・bytesをcaptureしてmarkerを残し、原本閉鎖後に停止する。
 新規source期限と23:30/native job由来のhard期限、既開始HTTPのabort、原本物理照合後だけのD1保存は維持する。
 readからYahoo開始までのcross-host原子性や、既に開始した別hostのIO停止は保証しない。

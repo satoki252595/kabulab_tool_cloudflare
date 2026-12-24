@@ -6,7 +6,7 @@ import { fetchChart, parseChartResponse } from "../shared/yahoo/client.js";
 import { guardChartBars } from "../shared/yahoo/bar-sanity.js";
 import { fetchNikkeiVi } from "../shared/yahoo/nikkei-vi.js";
 import { recordPrimaryData, verifyArchivedAttachments } from "../shared/notion-archive/index.js";
-import { captureMacroJpLeg, loadMacroJpLeg, macroJpCacheKey, qualifyMacroJpRaw, type MacroJpLegStore } from "./macro-jp-leg.js";
+import { captureMacroJpLeg, loadMacroJpLeg, macroJpCacheKey, qualifyMacroJpRaw, recoverMacroJpLeg, type MacroJpLegStore } from "./macro-jp-leg.js";
 import type { YahooRawCapture } from "../shared/yahoo/client.js";
 vi.mock("../shared/yahoo/nikkei-vi.js", async (original) => ({ ...await original<typeof import("../shared/yahoo/nikkei-vi.js")>(), fetchNikkeiVi: vi.fn() }));
 vi.mock("../shared/notion-archive/index.js", async (original) => ({ ...await original<typeof import("../shared/notion-archive/index.js")>(), recordPrimaryData: vi.fn(), verifyArchivedAttachments: vi.fn() }));
@@ -14,21 +14,23 @@ vi.mock("../shared/yahoo/client.js", async (original) => ({ ...await original<ty
 const date = "2026-09-29";
 const enc = new TextEncoder();
 /** SYMBOLIC mechanism fixture: real bars, test-only closed-session metadata (not a captured evening proof). */
-function n225Raw(change?: (raw: ReturnType<typeof JSON.parse>) => void): YahooRawCapture {
+function n225Raw(change?: (raw: ReturnType<typeof JSON.parse>) => void, day = date): YahooRawCapture {
   const j = JSON.parse(readFileSync(new URL("./__fixtures__/macro-canonical/n225-20260930.json", import.meta.url), "utf8"));
   const r = j.chart.result[0];
-  r.timestamp.pop();
-  for (const quote of r.indicators.quote) for (const values of Object.values(quote)) (values as unknown[]).pop();
-  for (const quote of r.indicators.adjclose) quote.adjclose.pop();
+  while (r.timestamp.at(-1) * 1000 >= Date.parse(`${day}T15:30:00+09:00`)) {
+    r.timestamp.pop();
+    for (const quote of r.indicators.quote) for (const values of Object.values(quote)) (values as unknown[]).pop();
+    for (const quote of r.indicators.adjclose) quote.adjclose.pop();
+  }
   const sec = (s: string) => Date.parse(s) / 1000;
-  r.meta.currentTradingPeriod.regular = { start: sec(`${date}T09:00:00+09:00`), end: sec(`${date}T15:30:00+09:00`) };
-  r.meta.regularMarketTime = sec(`${date}T15:30:00+09:00`);
+  r.meta.currentTradingPeriod.regular = { start: sec(`${day}T09:00:00+09:00`), end: sec(`${day}T15:30:00+09:00`) };
+  r.meta.regularMarketTime = sec(`${day}T15:30:00+09:00`);
   change?.(j);
-  return { symbol: "^N225", status: 200, receivedAt: `${date}T09:00:00Z`, url: "https://test.invalid/symbolic", headers: {}, bytes: enc.encode(JSON.stringify(j)) };
+  return { symbol: "^N225", status: 200, receivedAt: `${day}T09:00:00Z`, url: "https://test.invalid/symbolic", headers: {}, bytes: enc.encode(JSON.stringify(j)) };
 }
-function viRaw(tick = `${date}T15:50:00+09:00`, rawDate = date) {
-  const state = { symbolInfo: { RESPONSE: { ohlc: { DPP: "30", PRP: "29", DYWP: "1", DYRP: "3.45", ZXD: rawDate, "DPP:T": tick } } } };
-  return { status: 200, receivedAt: `${date}T09:00:01Z`, bytes: enc.encode(`<title>SYMBOLIC TEST ONLY</title><script>window.__INITIAL_STATE__=${JSON.stringify(state)};</script>`) };
+function viRaw(tick = `${date}T15:50:00+09:00`, rawDate = date, price = 30, previous = 29) {
+  const state = { symbolInfo: { RESPONSE: { ohlc: { DPP: String(price), PRP: String(previous), DYWP: String(price - previous), DYRP: "3.45", ZXD: rawDate, "DPP:T": tick } } } };
+  return { status: 200, receivedAt: `${rawDate}T09:00:01Z`, bytes: enc.encode(`<title>SYMBOLIC TEST ONLY</title><script>window.__INITIAL_STATE__=${JSON.stringify(state)};</script>`) };
 }
 function memoryStore() {
   const objects = new Map<string, string>();
@@ -101,7 +103,8 @@ describe("日本引け原本の翌朝持越し", () => {
     expect(inserts[0].params[0]).toBe(date);
     const composite = vi.mocked(recordPrimaryData).mock.calls.at(-1)![0];
     expect(composite.files?.map((file) => file.filename).sort()).toEqual(["macro-GSPC-attempt0.json", "macro-NIY-attempt0.json", "macro-VIX-attempt0.json", "macro-manifest.json"]);
-    expect(verifyArchivedAttachments).toHaveBeenCalledTimes(3);
+    // 夕方の保管・朝の再読・翌朝の米3件の保管に、欠け日09-28の復元で当日原本をもう一度照合した分。
+    expect(verifyArchivedAttachments).toHaveBeenCalledTimes(4);
   });
   it.each([
     ["forming", (j: ReturnType<typeof JSON.parse>) => { j.chart.result[0].meta.regularMarketTime -= 60; }],
@@ -180,5 +183,74 @@ describe("日本引け原本の翌朝持越し", () => {
     vi.mocked(store.put).mockRejectedValue(new Error("R2 unknown"));
     await expect(captureMacroJpLeg({ date, runId: "test2", n225: n225Raw(), n225ArchivePages: ["test-n225-page"], store })).rejects.toThrow("R2 unknown");
     expect(store.put).toHaveBeenCalledTimes(1);
+  });
+});
+/** 夕方の応答で前営業日の終値だけが空だと、当日の原本を保存できず翌朝の行が欠けた (2026-12-16・12-23)。 */
+describe("前営業日の終値だけが空の夕方", () => {
+  const PREV = "2026-09-28", NEXT = "2026-09-30";
+  const PREV_CLOSE = 65877.6171875, CLOSE = 65481.26953125, NEXT_CLOSE = 66252.96875;
+  /** 09-28の夕方には09-25の終値も見えていた (値は同じfixtureの chartPreviousClose)。 */
+  const withFriday = (j: ReturnType<typeof JSON.parse>) => {
+    const r = j.chart.result[0], close = r.meta.chartPreviousClose;
+    r.timestamp.unshift(Date.parse("2026-09-25T00:00:00Z") / 1000);
+    for (const quote of r.indicators.quote) for (const [name, values] of Object.entries(quote)) (values as unknown[]).unshift(name === "volume" ? 0 : close);
+    for (const quote of r.indicators.adjclose) quote.adjclose.unshift(close);
+  };
+  const blankClose = (day: string) => (j: ReturnType<typeof JSON.parse>) => {
+    const r = j.chart.result[0], i = r.timestamp.indexOf(Date.parse(`${day}T00:00:00Z`) / 1000);
+    if (i < 0) throw new Error(`テスト: ${day} の bar が無い`);
+    r.indicators.quote[0].close[i] = null;
+    r.indicators.adjclose[0].adjclose[i] = null;
+  };
+  async function evening(store: MacroJpLegStore, day: string, change: (j: ReturnType<typeof JSON.parse>) => void, price: number, previous: number) {
+    vi.setSystemTime(new Date(`${day}T09:00:01Z`));
+    const raw = viRaw(`${day}T15:50:00+09:00`, day, price, previous);
+    vi.mocked(fetchNikkeiVi).mockImplementation(async (options) => {
+      await options?.onRaw?.(raw);
+      return { price, previousClose: previous, change: price - previous, changePct: 3.45, date: day, latestTimestamp: `${day}T15:50:00+09:00` };
+    });
+    return captureMacroJpLeg({ date: day, runId: `test-${day}`, n225: n225Raw(change, day), n225ArchivePages: ["test-n225-page"], store });
+  }
+  it("前営業日の保存原本にある確定終値で保存し、出所をmanifestに残して翌朝も同じ値になる", async () => {
+    const { store, objects } = memoryStore();
+    expect(await evening(store, PREV, withFriday, 27, 28)).toMatchObject({ ok: true });
+    expect(await evening(store, date, blankClose(PREV), 30, 27)).toMatchObject({ ok: true });
+    const manifest = JSON.parse(atob(JSON.parse(objects.get(macroJpCacheKey(date))!).archive.manifestBase64).replace(/[^\x20-\x7e]/g, ""));
+    expect(manifest.n225.prevCloseFrom).toBe(macroJpCacheKey(PREV));
+    vi.setSystemTime(new Date(`${date}T21:00:01Z`));
+    expect(await loadMacroJpLeg(store, date)).toMatchObject({
+      n225: { value: CLOSE, prev: PREV_CLOSE, date }, nikkeiVi: 30, reference: { kind: "archived-jp-leg" } });
+    objects.delete(macroJpCacheKey(PREV));
+    await expect(loadMacroJpLeg(store, date)).rejects.toThrow(/HOLD/);
+  });
+  it("前営業日の原本も無ければVIを取得せずHOLD", async () => {
+    const { store } = memoryStore();
+    expect(await evening(store, date, blankClose(PREV), 30, 27)).toMatchObject({ ok: false, reason: expect.stringContaining("前日終値") });
+    expect(fetchNikkeiVi).not.toHaveBeenCalled();
+    expect(store.put).not.toHaveBeenCalled();
+  });
+  it("保存できなかった日は翌営業日の原本から、その日の日付つき終値と日経VIの前日終値で復元する", async () => {
+    const { store } = memoryStore();
+    expect(await recoverMacroJpLeg(store, date)).toBeNull();
+    expect(await evening(store, NEXT, () => {}, 27, 30)).toMatchObject({ ok: true });
+    vi.mocked(fetchNikkeiVi).mockClear();
+    const leg = await recoverMacroJpLeg(store, date);
+    expect(leg).toMatchObject({ n225: { value: CLOSE, prev: PREV_CLOSE, date }, nikkeiVi: 30, nikkeiViDate: date,
+      reference: { kind: "next-session-jp-leg", expectedDate: date, cacheKey: macroJpCacheKey(NEXT) } });
+    expect(leg!.n225.value).not.toBe(NEXT_CLOSE);
+    expect(fetchNikkeiVi).not.toHaveBeenCalled();
+    // 翌営業日 (10-01) の原本がまだ無い日は復元しない。
+    expect(await recoverMacroJpLeg(store, NEXT)).toBeNull();
+  });
+  it("翌営業日の原本でも前日終値が空なら、前営業日の保存原本にある終値だけを使う", async () => {
+    const { store, objects } = memoryStore();
+    expect(await evening(store, NEXT, blankClose(PREV), 27, 30)).toMatchObject({ ok: true });
+    expect(await recoverMacroJpLeg(store, date)).toBeNull();
+    const later = objects.get(macroJpCacheKey(NEXT))!;
+    objects.delete(macroJpCacheKey(NEXT));
+    expect(await evening(store, PREV, withFriday, 27, 28)).toMatchObject({ ok: true });
+    objects.set(macroJpCacheKey(NEXT), later);
+    vi.setSystemTime(new Date(`${NEXT}T21:00:01Z`));
+    expect(await recoverMacroJpLeg(store, date)).toMatchObject({ n225: { value: CLOSE, prev: PREV_CLOSE, date } });
   });
 });
