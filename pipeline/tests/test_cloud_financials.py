@@ -29,6 +29,7 @@ from test_local_store import _FinancialsDb
 from jp_stock_pipeline.cloud_store import financials as F
 from jp_stock_pipeline.cloud_store import schema as S
 from jp_stock_pipeline.cloud_store.d1 import D1Error
+from jp_stock_pipeline.jobs.edinet_dps_history import _apply_history
 from jp_stock_pipeline.licensing import LicenseTag
 from jp_stock_pipeline.models import (
     DataQuality,
@@ -355,6 +356,53 @@ class TestCorrectionReplacement:
             ],
         )
         assert store.fin_rows()[0]["stock_id"] is None
+
+
+NEXT_YEAR = datetime(2027, 6, 25, 15, 0, tzinfo=JST)
+
+
+def _dividend_from_next_annual_report(store: FakeStore, value: float) -> None:
+    """翌年の有報の「過去の期の配当」を、本番と同じ処理で入れる。"""
+    _apply_history(
+        store,
+        {
+            "code": "7203", "stock_id": 11, "doc_id": "S100NEXT", "license_tag": "commercial-ok",
+            "disclosed_at": int(NEXT_YEAR.timestamp()), "data_date": "2027-06-25",
+        },
+        [{"fiscal_period_end": date(2026, 3, 31), "consolidated": "単体", "value": value}],
+        raw_sha256="c" * 64, raw_page_id=None, fetched_at=int(NEXT_YEAR.timestamp()),
+    )
+
+
+class TestDividendOnlyRow:
+    """後年の有報が作った配当だけの行は、その期の有報を退けない。"""
+
+    @pytest.mark.parametrize("history_first", [True, False])
+    @pytest.mark.parametrize(("own", "expected"), [(60.0, 60.0), (None, 30.0)])
+    def test_the_report_of_the_period_wins_in_either_order(
+        self, history_first, own, expected
+    ) -> None:
+        """配当は、その期の有報に無いときだけ後年の値を残す。"""
+        store = FakeStore()
+        report = _record(consolidated="単体", net_sales=1000.0, eps=120.5, dps_actual=own)
+        if history_first:
+            _dividend_from_next_annual_report(store, 30.0)
+            _write(store, report)
+        else:
+            _write(store, report)
+            _dividend_from_next_annual_report(store, 30.0)
+        (row,) = store.fin_rows()
+        assert (row["net_sales"], row["eps"], row["dps_actual"]) == (1000.0, 120.5, expected)
+        assert (row["doc_id"], row["raw_sha256"]) == ("S100AAAA", "a" * 64)
+        assert row["disclosed_at"] == int(report.disclosed_at.timestamp())
+
+    def test_a_newer_correction_with_only_a_dividend_is_still_protected(self) -> None:
+        """会計基準まで分かる行は、値が配当だけでも、その期の書類そのもの。"""
+        store = FakeStore()
+        _write(store, _record(dps_actual=60.0, disclosed_at=NEXT_YEAR), doc_id="S100BBBB")
+        _write(store, _record(net_sales=1000.0, dps_actual=50.0))
+        (row,) = store.fin_rows()
+        assert (row["net_sales"], row["dps_actual"], row["doc_id"]) == (None, 60.0, "S100BBBB")
 
 
 class TestLicenseTag:
