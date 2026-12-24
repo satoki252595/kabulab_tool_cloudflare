@@ -310,12 +310,36 @@ export async function upsertStockTextRow(args: {
       (existing !== null && created.id.replaceAll("-", "").toLowerCase() === existing.replaceAll("-", "").toLowerCase())) {
     throw new NotionUnknownResultError("有報テキストの新規行ACKが不正 (旧行保持・追加送信なし)");
   }
-  for (const part of rest) {
-    await notionRequest("PATCH", `/blocks/${created.id}/children`, {
-      children: part,
-    }, { singleAttempt: true });
-  }
+  for (const part of rest) await appendTextBlocks(created.id, part);
   return { rowPageId: created.id, outcome: "recorded", ...(existing === null ? {} : { replacedPageId: existing }) };
+}
+
+/** 本文の続きを足す。結果不明は再送せず、未実行が確定している 429 だけ待って送り直す。 */
+async function appendTextBlocks(rowPageId: string, children: unknown[]): Promise<void> {
+  await notionRequest("PATCH", `/blocks/${rowPageId}/children`, { children },
+    { singleAttempt: true, resendRejected: true });
+}
+
+/**
+ * 前回の実行が途中で切れた行 (保存済みの本文が、期待する本文の先頭部分だけ) へ
+ * 残りを足す。1 ブロックでも違う行・全部そろった行には何も送らない。
+ * 足した時だけ true。全文の照合は呼出元が続けて行う。
+ */
+export async function completeStockTextRow(
+  rowPageId: string,
+  sections: StockTextSection[]
+): Promise<boolean> {
+  const expected = buildTextBodyBlocks(sections) as HeadingBlock[];
+  const saved = await readTextBlocks(rowPageId);
+  const same = (a: HeadingBlock, b: HeadingBlock) => a.type === b.type &&
+    blockText((a.heading_2 ?? a.heading_3 ?? a.code)?.rich_text, false) ===
+      blockText((b.heading_2 ?? b.heading_3 ?? b.code)?.rich_text, false);
+  if (saved.length === 0 || saved.length >= expected.length ||
+      !saved.every((block, i) => same(block, expected[i]!))) return false;
+  for (const part of chunk(expected.slice(saved.length), CHILDREN_PER_REQUEST)) {
+    await appendTextBlocks(rowPageId, part);
+  }
+  return true;
 }
 
 /** 呼出元が新本文・D1 pointerを確定した後だけ呼ぶ。結果不明時は再送しない。 */
@@ -331,7 +355,8 @@ export async function retireStockTextRow(rowPageId: string): Promise<void> {
       throw new NotionUnknownResultError("有報テキスト退役のACK/読戻しが不一致 (結果不明・再送なし)");
     }
   };
-  assertRetired(await notionRequest("PATCH", `/pages/${rowPageId}`, { archived: true }, { singleAttempt: true }));
+  assertRetired(await notionRequest("PATCH", `/pages/${rowPageId}`, { archived: true },
+    { singleAttempt: true, resendRejected: true }));
   assertRetired(await notionRequest("GET", `/pages/${rowPageId}`));
 }
 
@@ -372,6 +397,11 @@ export async function readStockTextRow(
   rowPageId: string,
   strictNative = false
 ): Promise<StockTextSection[]> {
+  return parseStockTextBlocks(await readTextBlocks(rowPageId), rowPageId, strictNative);
+}
+
+/** 行の本文ブロックを全ページ終端まで読む。 */
+async function readTextBlocks(rowPageId: string): Promise<HeadingBlock[]> {
   const blocks: HeadingBlock[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
@@ -390,10 +420,9 @@ export async function readStockTextRow(
       assertCursorProgress(seenCursors, res.next_cursor as string);
     }
     blocks.push(...res.results);
-    if (res.has_more === false) break;
+    if (res.has_more === false) return blocks;
     cursor = res.next_cursor as string;
   }
-  return parseStockTextBlocks(blocks, rowPageId, strictNative);
 }
 
 /** 全ページ終端まで取得済みの本文を復元する。保存した native POST も通信なしで同じ検証へ渡せる。 */

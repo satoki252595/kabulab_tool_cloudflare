@@ -275,6 +275,20 @@ describe("notion-archive stock-text", () => {
       expect(appended.children).toHaveLength(81);
     });
 
+    it("追記の429は待って同じ分だけ送り直し、行は作り直さない", async () => {
+      const many = Array.from({ length: 60 }, (_, i) => ({ itemName: `項目${i}`, sectionKey: `k${i}`, text: "本文" }));
+      route("POST", "/v1/databases/db-7203/query", [dbQuery([])]);
+      route("POST", "/v1/pages", [{ id: "row-new" }]);
+      route("PATCH", "/v1/blocks/row-new/children", [
+        new Response("{}", { status: 429, headers: { "Retry-After": "0" } }), {},
+      ]);
+      const { upsertStockTextRow } = await load();
+      expect(await upsertStockTextRow({ dbId: "db-7203", doc, sections: many }))
+        .toEqual({ rowPageId: "row-new", outcome: "recorded" });
+      expect(calls.map((call) => call.init.method)).toEqual(["POST", "POST", "PATCH", "PATCH"]);
+      expect(calls[3]?.init.body).toBe(calls[2]?.init.body);
+    });
+
     it("forceでも旧行を保持し、新行と退役候補だけを返す", async () => {
       route("POST", "/v1/databases/db-7203/query", [dbQuery(["row-old"])]);
       route("POST", "/v1/pages", [{ id: "row-new" }]);
@@ -315,6 +329,38 @@ describe("notion-archive stock-text", () => {
       })).rejects.toThrow("キー重複");
       expect(calls).toHaveLength(1);
       expect(calls[0]?.url).toBe("https://api.notion.com/v1/databases/db-7203/query");
+    });
+  });
+
+  describe("completeStockTextRow", () => {
+    // 1 + 130×2 = 261 ブロック。作成時に100、追記で100と61。
+    const many = Array.from({ length: 130 }, (_, i) => ({ itemName: `項目${i}`, sectionKey: `k${i}`, text: `本文${i}` }));
+    type Block = { type: string } & Record<string, { rich_text: Array<{ text: { content: string } }> }>;
+    /** Notion が返す形 (plain_text 付き) にする。 */
+    const saved = (blocks: unknown[]) => (blocks as Block[]).map((block, i) => ({ id: `b${i}`, type: block.type,
+      [block.type]: { rich_text: block[block.type]!.rich_text.map((rich) => ({ plain_text: rich.text.content, text: rich.text })) } }));
+
+    it("作成分だけで切れた行へ、残りだけを順番どおりに足す", async () => {
+      const { buildTextBodyBlocks, completeStockTextRow } = await load();
+      const blocks = buildTextBodyBlocks(many);
+      route("GET", "/v1/blocks/row-1/children", [childrenPage(saved(blocks.slice(0, 100)))]);
+      route("PATCH", "/v1/blocks/row-1/children", [{}, {}]);
+      expect(await completeStockTextRow("row-1", many)).toBe(true);
+      const sent = calls.slice(1).map((call) => (JSON.parse(String(call.init.body)) as { children: unknown[] }).children);
+      expect(sent.map((part) => part.length)).toEqual([100, 61]);
+      expect(sent.flat()).toEqual(blocks.slice(100));
+    });
+
+    it.each(["全部そろった行", "途中の1ブロックが違う行", "別の本文が後ろに続く行", "空の行"])("%sには何も送らない", async (kind) => {
+      const { buildTextBodyBlocks, completeStockTextRow } = await load();
+      const blocks = saved(buildTextBodyBlocks(many));
+      const other = saved(buildTextBodyBlocks([{ itemName: "別項目", sectionKey: "other", text: "別の本文" }]));
+      const body = kind === "全部そろった行" ? blocks
+        : kind === "途中の1ブロックが違う行" ? [...blocks.slice(0, 50), other[2], ...blocks.slice(51, 100)]
+        : kind === "別の本文が後ろに続く行" ? [...blocks.slice(0, 100), other[1]] : [];
+      route("GET", "/v1/blocks/row-1/children", [childrenPage(body)]);
+      expect(await completeStockTextRow("row-1", many)).toBe(false);
+      expect(calls.map((call) => call.init.method)).toEqual(["GET"]);
     });
   });
 

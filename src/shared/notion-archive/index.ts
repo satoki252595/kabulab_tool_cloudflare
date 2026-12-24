@@ -17,6 +17,7 @@ export {
   findStockTextRowId,
   readStockTextRow,
   upsertStockTextRow,
+  completeStockTextRow,
   retireStockTextRow,
   buildTextBodyBlocks,
   STOCK_TEXT_DB_TITLE,
