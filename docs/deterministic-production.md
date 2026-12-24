@@ -39,7 +39,7 @@
 8. 自社株買い関連開示のPDF原本は `tdnet-buyback-archive.yml`（毎日20:40 JST、GitHub schedule）が、TDnet原本の保持期間（約40日）のうちにR2 `kabulab-cf/tdnet-buyback-pdf/` へ退避し、台帳 `ir_buyback_pdf_archive` とNotion日別バッチ（ルール6）へ記録する。取得上限（株数・金額・期間）は本文の定型表からの決定的抽出のみで、抽出不能はNULLのまま理由を分ける。原本確定不能は `unavailable` 行、一過性失敗は無記録で翌日以降が回収する。読み取りは jss-api-private の `/v1/buyback-pdfs`。
 
 9. 短信XBRLの取り込み漏れは `tdnet-xbrl-backfill.yml`（毎日22:10 JST、GitHub schedule）が翌日以降に埋める。`tdnet_hourly` は1回30分で止まるため、決算集中日（1日2,000件超）は処理しきれない前提で置く。
-   - 対象は「`ir_disclosures` にXBRL付きの短信としてあるのに、`jss_raw_files` にも `jss_financials` にも書類IDが無い」もの（`jobs/tdnet_xbrl_gap.py` の1か所で定義し、`ops_check` も同じ判定を使う）。
+   - 対象は「`ir_disclosures` にXBRL付きの短信としてあるのに、数値の行（`jss_financials` と `jss_financial_forecasts`）のどちらにも書類IDが無い」もの（`jobs/tdnet_xbrl_gap.py` の1か所で定義し、`ops_check` も同じ判定を使う）。原本が `jss_raw_files` にあるだけでは済みとしない。保存の途中で止まった回と、書類IDの無い2026-09-10までの原本には、数値か会社予想が無い。2回以上取得しても数値の無い書類は、警告に出して外す。
    - 取得元はJPX「上場会社情報サービス」の `https://www2.jpx.co.jp/disc/{5桁コード}/{ファイル名}`。TDnet本体は約1か月で消えるが、こちらには過去分が残る（2026年4月〜12月の抜き取り42件中41件）。保管済み18件とSHA-256が全て一致した（2026-12-24）。当日分は未掲載（404）なので前日までを対象にする。
    - 保存は `tdnet_hourly` と同じ関数を通す。既存行より古い開示は上書きしない（開示日時の比較）。
    - 過去分は `gh workflow run tdnet-xbrl-backfill.yml -f since=YYYY-MM-DD -f until=YYYY-MM-DD -f shards=3 -f budget_min=330`。処理済みは台帳で分かるので、同じ指定の再実行で続きから始まる。

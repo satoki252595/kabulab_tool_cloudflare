@@ -4,22 +4,28 @@
 使うため、判定をここ 1 箇所に置く。
 
 「未取得」= TDnet 一覧の写し `ir_disclosures` に XBRL 付きの短信としてあるのに、
-原本台帳 `jss_raw_files` にも財務の行 `jss_financials` にも書類 ID が無いもの。
-`_FORECAST_GAP_SQL` のような「取り込んだ短信の中の欠け」とは違い、取り込み自体が
-無かった短信を数える（2026-11-12・13 の決算集中日に約 1,000 件が欠けたまま、
-取り込んだ分だけを見る点検では気付けなかった）。
+財務の行 `jss_financials` にも会社予想 `jss_financial_forecasts` にも書類 ID が
+無いもの。`_FORECAST_GAP_SQL` のような「取り込んだ短信の中の欠け」とは違い、
+取り込み自体が無かった短信を数える（2026-11-12・13 の決算集中日に約 1,000 件が
+欠けたまま、取り込んだ分だけを見る点検では気付けなかった）。
+
+原本台帳 `jss_raw_files` にあるだけでは取得済みとしない。保存は原本→数値の順なので、
+途中で止まった回は原本だけが残る。2026-09-10 までの原本は書類 ID が無く、会社予想を
+書類に結び付けられなかった。どちらも取り直せば埋まる（原本は SHA256 で重複しない）。
+2 回以上取得しても数値が無い書類は、毎晩取り直しても変わらないので警告に出して外す。
 """
 
 from __future__ import annotations
 
+import logging
 import re
-from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from datetime import time as clock
 from urllib.parse import urlsplit
 
+from ..cloud_store import financial_forecasts, financials
 from ..cloud_store.d1 import D1Store
 from ..collectors.tdnet_yanoshin import (
     DOC_TYPE_TANSHIN,
@@ -29,6 +35,8 @@ from ..collectors.tdnet_yanoshin import (
     normalize_company_code,
 )
 from ..models import JST, Source
+
+logger = logging.getLogger(__name__)
 
 DATATYPE = "tdnet_xbrl"
 # 再取得と点検が見る期間。TDnet の開示は四半期ごとに集中するので、前の集中日から
@@ -45,17 +53,19 @@ _CANDIDATE_SQL = (
     " AND xbrl_url IS NOT NULL AND xbrl_url <> '' AND title LIKE '%短信%'"
     " AND id > ? ORDER BY id LIMIT ?"
 )
-_LEDGER_SQL = (
-    "SELECT sha256, doc_id, scope, data_date FROM jss_raw_files"
+_FETCHED_TWICE_SQL = (
+    "SELECT DISTINCT doc_id FROM jss_raw_files"
     f" WHERE source = '{Source.TDNET.value}' AND datatype = '{DATATYPE}'"
+    " AND last_fetched_at > first_fetched_at"
     " AND data_date >= ? AND data_date <= ?"
-    " AND sha256 > ? ORDER BY sha256 LIMIT ?"
+    " AND doc_id > ? ORDER BY doc_id LIMIT ?"
 )
-_FINANCIAL_SQL = (
-    "SELECT DISTINCT doc_id FROM jss_financials"
+_REFLECTED_SQL = tuple(
+    f"SELECT DISTINCT doc_id FROM {table}"
     f" WHERE source = '{Source.TDNET.value}'"
     " AND disclosed_at >= ? AND disclosed_at < ?"
     " AND doc_id > ? ORDER BY doc_id LIMIT ?"
+    for table in (financials.TABLE, financial_forecasts.TABLE)
 )
 
 
@@ -123,30 +133,6 @@ def parse_listed(row: dict) -> TanshinXbrl:
     )
 
 
-def select_missing(
-    listed: Iterable[TanshinXbrl], *, held: set[str], unnamed: Counter[tuple[str, str]]
-) -> list[TanshinXbrl]:
-    """原本も財務の行も無い短信を、新しい開示から順に返す。
-
-    `unnamed` は書類 ID が空の台帳行の件数（銘柄コード・開示日ごと）。2026-09-10
-    までの収集は書類 ID を台帳へ渡していなかった。同じ銘柄・同じ日の短信が
-    その件数以内なら全て保管済みとみなす。足りないときは、どれが保管済みかを
-    決められないので全て対象に残す（保存は SHA256 で重複を避けるため、保管済みの
-    分は取り直しても増えず、台帳の書類 ID が埋まる）。
-    """
-    groups: dict[tuple[str, str], list[TanshinXbrl]] = defaultdict(list)
-    for item in listed:
-        if item.doc_id not in held:
-            groups[(item.code, item.disclosed_date.isoformat())].append(item)
-    missing = [
-        item
-        for key, items in groups.items()
-        if unnamed[key] < len(items)
-        for item in items
-    ]
-    return sorted(missing, key=lambda item: (item.disclosed_at, item.doc_id), reverse=True)
-
-
 def load_gap(store: D1Store, since: date, until: date) -> TanshinXbrlGap:
     """開示日が since〜until（両端を含む JST 日付）の未取得の短信を調べる。"""
     if since > until:
@@ -161,23 +147,30 @@ def load_gap(store: D1Store, since: date, until: date) -> TanshinXbrlGap:
             listed.append(parse_listed(row))
         except ValueError as exc:
             unusable.append(f"id={row['id']}: {exc}")
-    held: set[str] = set()
-    unnamed: Counter[tuple[str, str]] = Counter()
-    dates = [since.isoformat(), until.isoformat()]
-    for row in _paged(store, _LEDGER_SQL, dates, key="sha256", first=""):
-        if row["doc_id"]:
-            held.add(row["doc_id"])
-        else:
-            unnamed[(row["scope"], row["data_date"])] += 1
-    held.update(
+    reflected = {
         row["doc_id"]
-        for row in _paged(store, _FINANCIAL_SQL, epochs, key="doc_id", first="")
+        for sql in _REFLECTED_SQL
+        for row in _paged(store, sql, epochs, key="doc_id", first="")
+    }
+    dates = [since.isoformat(), until.isoformat()]
+    fetched_twice = {
+        row["doc_id"] for row in _paged(store, _FETCHED_TWICE_SQL, dates, key="doc_id", first="")
+    }
+    unreflected = sorted(
+        (item for item in listed if item.doc_id not in reflected),
+        key=lambda item: (item.disclosed_at, item.doc_id),
+        reverse=True,
     )
+    missing = [item for item in unreflected if item.doc_id not in fetched_twice]
+    valueless = [item.doc_id for item in unreflected if item.doc_id in fetched_twice]
+    if valueless:
+        logger.warning(
+            "短信XBRL: 2回以上取得しても数値が無く、対象から外した書類 %d 件 (doc_id=%s)",
+            len(valueless), ",".join(valueless[:10]),
+        )
     return TanshinXbrlGap(
-        listed=len(listed) + len(unusable),
-        missing=tuple(select_missing(listed, held=held, unnamed=unnamed)),
-        unusable=tuple(unusable),
+        listed=len(listed) + len(unusable), missing=tuple(missing), unusable=tuple(unusable)
     )
 
 
-__all__ = ["LOOKBACK_DAYS", "TanshinXbrl", "TanshinXbrlGap", "load_gap", "parse_listed", "select_missing"]
+__all__ = ["LOOKBACK_DAYS", "TanshinXbrl", "TanshinXbrlGap", "load_gap", "parse_listed"]
