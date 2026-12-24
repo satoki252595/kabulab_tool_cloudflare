@@ -137,6 +137,23 @@ describe("durable single-attempt Node holdings journal", () => {
     expect(fs.readFileSync(journal()).equals(prefix)).toBe(true); expect(native).toHaveBeenCalledTimes(2);
   });
 
+  it("429は実行されなかった応答としてclientへ返し、待って送り直した分も同じjournalへ残す", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const native = vi.fn().mockResolvedValueOnce(new Response("{}", { status: 429, headers: { "Retry-After": "1" } }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ object: "page", id: "a" }), { status: 200 }));
+      vi.stubGlobal("fetch", native);
+      const { notionRequest } = await import("../../src/shared/notion-archive/client.js");
+      const running = guardedHoldingsMutation(out, "busy-control", () =>
+        notionRequest("PATCH", "/pages/a", { properties: {} }, { singleAttempt: true, resendRejected: true }));
+      await vi.runAllTimersAsync();
+      expect(await running).toEqual({ object: "page", id: "a" });
+      expect(events().map(event => [event.phase, event.attempt, event.status])).toEqual([["send-intent", 1, undefined], ["response-headers", 1, 429],
+        ["send-intent", 2, undefined], ["response-headers", 2, 200], ["action-returned", undefined, undefined]]);
+      expect(JSON.parse(fs.readFileSync(out, "utf8")).writes).toBe(2); expect(fs.existsSync(pending())).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("old pending/output bytes are preserved without starting the action", async () => {
     const old = '{"writes":[{"method":"PATCH"}],"noAutomaticReplay":true}\n';
     fs.writeFileSync(pending(), old); const action = vi.fn(async () => "must not run");

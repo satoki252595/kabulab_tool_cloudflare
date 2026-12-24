@@ -70,6 +70,8 @@ export async function guardedHoldingsMutation<T>(out: string, label: string, act
       const timeout = AbortSignal.timeout(30_000);
       const response = await native(request, { redirect: "manual", signal: AbortSignal.any([request.signal, timeout]) });
       if (attempt !== undefined) append({ phase: "response-headers", attempt, time: new Date().toISOString(), status: response.status });
+      // 429 は実行されなかったことが確かな応答。結果不明とは分け、送り直すかどうかは共有clientの指定に任せる。
+      if (response.status === 429) return response;
       assert.equal(response.status, 200);
       return response;
     } catch {

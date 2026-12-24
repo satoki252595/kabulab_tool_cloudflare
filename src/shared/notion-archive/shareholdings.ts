@@ -65,9 +65,10 @@ const canonical: Record<string, Record<string, unknown>> = {
 
 /** 既存property/option IDを維持するので、27587行の数値を書き換えない。 */
 /**
- * 毎日の保有明細の経路で使う単発要求。未実行が確定した 429 だけは待って送り直し、
- * 結果不明は従来どおり再送しない。混雑の 1 回で有報の取込全体が止まり、checkpoint が
- * 未確定のまま翌日以降も止まり続けるのを防ぐ。明示の修復・置換は単発のまま使わない。
+ * 毎日の保有明細の経路と、途中から再実行できる出典SHAの付け替えで使う単発要求。
+ * 未実行が確定した 429 だけは待って送り直し、結果不明は従来どおり再送しない。混雑の
+ * 1 回で有報の取込全体が止まり、checkpoint が未確定のまま翌日以降も止まり続けるのを防ぐ。
+ * 明示の置換・隔離は単発のまま使わない。
  */
 const DAILY_ONCE = { singleAttempt: true, resendRejected: true } as const;
 
@@ -323,7 +324,7 @@ export function qualifyHoldingPatchJournal(input: HoldingPatchJournal): { attemp
   assert.deepEqual(sends.map(v => v.attempt), sends.map((_, i) => i + 1));
   const headers = events.filter(v => v.phase === "response-headers");
   assert.equal(events.length, sends.length + headers.length + 1);
-  assert.deepEqual(headers.map(v => v.attempt), sends.slice(0, -1).map(v => v.attempt)); assert(headers.every(v => v.status === 200));
+  assert.deepEqual(headers.map(v => v.attempt), sends.slice(0, -1).map(v => v.attempt)); assert(headers.every(v => v.status === 200 || v.status === 429)); // 429 は未実行が確定した送信
   assert.equal(stopped.phase, "stopped-no-replay"); assert.equal(stopped.attempt, last.attempt); assert.equal(stopped.fullReadbackVerified, false);
   const intent = JSON.parse(input.intent), body = JSON.parse(input.request);
   assert.equal(intent.method, "PATCH"); assert.equal(intent.path, `/v1/pages/${input.before.id}`);
@@ -1833,12 +1834,12 @@ async function restampHoldingRows(info: RecoveryInfo, parsed: ShareholdingsExtra
     const { "出典原本SHA256": _stamp, ...expectedExceptStamp } = expectedChecked;
     void _stamp;
     assertProperties(existing.properties, expectedExceptStamp);
-    const fresh = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
+    const fresh = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`);
     assertSameHoldingPage(fresh, existing);
     const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${existing.id}`,
-      { properties: { "出典原本SHA256": rt(zipSha256) } }, { singleAttempt: true });
+      { properties: { "出典原本SHA256": rt(zipSha256) } }, DAILY_ONCE);
     assert.equal(ack.object, "page"); assert.equal(ack.id.replaceAll("-", ""), existing.id.replaceAll("-", ""), "出典SHA付け替えPATCH ACKが別行です");
-    const readback = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
+    const readback = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`);
     assertProperties(readback.properties, expectedChecked);
     for (const [name, value] of Object.entries(existing.properties)) {
       if (name === "出典原本SHA256") continue;
@@ -1941,7 +1942,7 @@ export async function rebindPriceSourceToArchived(args: {
 }): Promise<{ archivePageId: string; docId: string; rows: number; restamped: number; fromZipSha256: string; toZipSha256: string }> {
   const holdingsDbId = notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
   const dbId = await recoveryDatabase();
-  const before = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  const before = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`);
   assert.equal(before.properties["保有明細状態"]?.select?.name, "明細原本照合済", "明細原本が未確定のsourceは価格の束縛を付け替えません");
   const priceStatus = before.properties["保有価格状態"]?.select?.name;
   assert.ok(priceStatus === "再開待ち" || priceStatus === "要確認" || priceStatus === "実行中（結果未確定）", "価格queueに無いsourceは対象ではありません");
@@ -1964,7 +1965,7 @@ export async function rebindPriceSourceToArchived(args: {
     "明細行の出典SHAが再開情報・保管済み原本のどちらでもありません");
   const { priced, unpriced } = classifyPriceReadback(target.map(priceReadbackRow), info.parsed);
   const restamped = await restampHoldingRows(info, parsed, file.sha256);
-  const fresh = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  const fresh = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`);
   assertSameHoldingPage(fresh, before);
   const binding = { zipSha256: file.sha256, zipBytes: file.byteLength };
   const properties: Record<string, HoldingProperty> = {
@@ -1973,7 +1974,7 @@ export async function rebindPriceSourceToArchived(args: {
     "保有価格理由": rt(`別取得ZIP (SHA ${info.zipSha256}) の束縛を保管済み原本へ付け替え (保管原本の再解析facts・全${info.parsed}行の読戻し照合済み。価格照合済${priced}件・未価格${unpriced}件)`),
     "保有価格再開情報": rt(JSON.stringify({ ...info, ...binding })),
   };
-  const actual = await sendRecoveryProperties(args.archivePageId, dbId, properties, { singleAttempt: true });
+  const actual = await sendRecoveryProperties(args.archivePageId, dbId, properties, DAILY_ONCE);
   for (const [name, value] of Object.entries(before.properties)) if (!Object.hasOwn(properties, name)) {
     assert.deepEqual(stableProperty(actual.properties[name]), stableProperty(value), "束縛の付け替えで他propsを変更しません");
   }
