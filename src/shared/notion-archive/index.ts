@@ -36,7 +36,7 @@ export type {
 } from "./archive.js";
 export { NotionFileTooLargeError } from "./file-upload.js";
 export { NotionConfigError, notionEnv } from "./env.js";
-export { upsertDisclosuresByStock } from "./dataset.js";
+export { fetchArchivedIrPdf, upsertDisclosuresByStock } from "./dataset.js";
 export type {
   ByStockInput,
   ByStockRow,
