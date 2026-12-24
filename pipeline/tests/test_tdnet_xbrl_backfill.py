@@ -253,6 +253,31 @@ class TestBackfill:
             self._run(monkeypatch, tmp_path, store, process)
         assert len(calls) == mod.MAX_CONSECUTIVE_ABSENT
 
+    def test_前の回で無かった書類は後へ回し置き場所の変更とは数えない(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """2026-12-25 の続きの回は、前の回の 404 が先頭に 10 件並び、6 分で止まった。"""
+        store = _FakeStore()
+        gone = [_list(store, self.DAY, n, code=f"10{n:02d}0") for n in range(11, 26)]
+        found = _list(store, date(2026, 12, 21), 1)
+        for doc_id in gone:
+            source_absence.record(store, source_absence.TDNET_XBRL, doc_id=doc_id, code="1011",
+                                  now=NOW - timedelta(days=1))
+        calls = []
+
+        def process(_ctx, record, url, kw):
+            calls.append(record.doc_id)
+            if record.doc_id != found:
+                raise FetchError("取得失敗", status_code=404)
+            return True
+
+        ctx = self._run(monkeypatch, tmp_path, store, process)
+        assert calls[0] == found
+        assert sorted(calls[1:]) == sorted(gone)
+        assert (ctx.processed, ctx.failed) == (1, 0)
+        rows = store.query("SELECT DISTINCT observed_days FROM tdnet_xbrl_source_absence")
+        assert rows == [{"observed_days": 2}]
+
     @pytest.mark.parametrize("error", [
         FetchError("取得失敗", status_code=403), FetchError("通信失敗"), RawUploadError("保管不明"),
     ])

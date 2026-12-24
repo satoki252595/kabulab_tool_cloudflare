@@ -11,7 +11,8 @@
 - 保存は `tdnet_hourly` と同じ関数を通す（原本→③→D1）。過去の書類が新しい値を
   上書きしないのは、既にある開示日時の比較による。
 - JPX に無い (404) 書類は台帳 `tdnet_xbrl_source_absence` に観測を残し、複数日
-  続いたものだけを恒久不在として対象から分ける。値は作らない。
+  続いたものだけを恒久不在として対象から分ける。値は作らない。それまでの間は、
+  前の回で無かった書類をほかの書類の後で確かめ直す。
 - 分担 (`--shard`) は銘柄コード単位。同じ会社の本体と訂正を別の処理が同時に
   書かないため。
 - 時間の上限に来たら次の書類へ進まず、残り件数を出して終わる。処理済みは
@@ -57,6 +58,7 @@ DEFAULT_BUDGET_MINUTES = 150.0
 # 取得元への GET の最小間隔。1 件の保存に数秒かかるため、効くのは 404 が続くとき。
 MIN_FETCH_INTERVAL_SECONDS = 1.0
 # これだけ続けて 404 なら、書類が無いのではなく置き場所が変わったとみて止める。
+# 前の回で既に無かった書類の 404 は数えない（続きから始める回では先頭に固まる）。
 MAX_CONSECUTIVE_ABSENT = 10
 # 保存先（pCloud / D1）の失敗がこれだけ続いたら、残りも同じ結果になるので止める。
 MAX_CONSECUTIVE_STORE_FAILURES = 3
@@ -186,6 +188,7 @@ def _backfill(
     master_map, master_map_ok = _load_master_map(ctx)
     ctx.cloud.prefetch_stock_ids(sorted({item.code for item in targets}))
     observed_absent = source_absence.open_doc_ids(store, source_absence.TDNET_XBRL)
+    targets = sorted(targets, key=lambda item: item.doc_id in observed_absent)
     pace = _Pace(MIN_FETCH_INTERVAL_SECONDS)
     day: date | None = None
     sha_map: dict[str, str] | None = None
@@ -214,7 +217,7 @@ def _backfill(
             if exc.status_code != 404:
                 raise  # 拒否・障害のまま次の書類を取りに行かない。
             not_found += 1
-            absent_run += 1
+            absent_run += target.doc_id not in observed_absent
             if absent_run >= MAX_CONSECUTIVE_ABSENT:
                 raise RuntimeError(
                     f"JPX が {absent_run} 件続けて 404。置き場所が変わった可能性があるため止める"
