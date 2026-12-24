@@ -1,8 +1,9 @@
 /** Real6963 CSV bytes; archive pages/manifest below are explicit offline protocol projections. */
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { readSavedEdinetZip, SavedEdinetZipQualificationError, SavedEdinetZipMissingError } from "../services/edinet/archive.js";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { readLegacySavedEdinetZip, readSavedEdinetZip, SavedEdinetZipIdentityMissingError, SavedEdinetZipQualificationError, SavedEdinetZipMissingError } from "../services/edinet/archive.js";
+import { edinetArchiveMetadata } from "../services/edinet/archive-metadata.js";
 import { inputFingerprint } from "../../../../src/shared/notion-archive/archive.js";
 const io = vi.hoisted(() => ({ db: vi.fn(), row: vi.fn(), files: vi.fn(), download: vi.fn() }));
 vi.mock("../../../../src/shared/notion-archive/archive.js", async original => ({
@@ -82,4 +83,42 @@ it.each(["archived", "parent", "metadata-only"])("%s is never classified as a mi
   const error = await readSavedEdinetZip("S100YF41", 5).then(() => null, error => error);
   expect(error).toBeInstanceOf(SavedEdinetZipQualificationError); expect(error).not.toBeInstanceOf(SavedEdinetZipMissingError);
   expect(io.download).not.toHaveBeenCalled();
+});
+
+it("a typed row without any document identity is distinguished from a contradictory one", async () => {
+  io.row.mockResolvedValue(page({ edinetDocType: 5 }));
+  await expect(readSavedEdinetZip("S100YF41", 5)).rejects.toBeInstanceOf(SavedEdinetZipIdentityMissingError);
+  io.row.mockResolvedValue(page({ docID: "S100YF42", edinetDocType: 5 }));
+  const error = await readSavedEdinetZip("S100YF41", 5).then(() => null, error => error);
+  expect(error).toBeInstanceOf(SavedEdinetZipQualificationError); expect(error).not.toBeInstanceOf(SavedEdinetZipIdentityMissingError);
+  expect(io.download).not.toHaveBeenCalled();
+});
+
+describe("legacy row (Key=docID, both ZIPs attached)", () => {
+  const primary = JSON.parse(readFileSync(new URL("./fixtures/information-edit-basis-3776/native-entry.json", import.meta.url), "utf8")).doc;
+  const identity = edinetArchiveMetadata(primary, primary.periodEnd), docID: string = primary.docID;
+  const attached = [`${docID}_xbrl.zip`, `${docID}_csv.zip`].map(name => ({ name, kind: "file", url: `offline-${name}` }));
+  it("returns the type1 attachment together with the submission time recorded in the same row", async () => {
+    io.row.mockResolvedValue(page(identity, docID)); io.files.mockResolvedValue(attached);
+    expect(await readLegacySavedEdinetZip(docID)).toEqual({ pageId: "3e1d74ff84cd812ebc79f7aff3f2d7ca", bytes, submitDateTime: primary.submitDateTime });
+    expect(io.row.mock.calls[0][1]).toEqual({ property: "Key", title: { equals: docID } });
+    expect(io.download.mock.calls.map(call => call[0])).toEqual([attached[0]]);
+  });
+  it.each([
+    ["no submission time", { ...identity, submitDateTime: null }],
+    ["another document", { ...identity, docID: "S100YF41" }],
+    ["a typed row", { ...identity, edinetDocType: 1 }],
+    ["an incomplete identity", { docID, submitDateTime: primary.submitDateTime, periodEnd: primary.periodEnd }],
+  ])("%s stops before any file read", async (_name, metadata) => {
+    io.row.mockResolvedValue(page(metadata, docID)); io.files.mockResolvedValue(attached);
+    await expect(readLegacySavedEdinetZip(docID)).rejects.toBeInstanceOf(SavedEdinetZipQualificationError);
+    expect(io.files).not.toHaveBeenCalled(); expect(io.download).not.toHaveBeenCalled();
+  });
+  it("a row without the type1 attachment or no row at all is not replaced by the CSV", async () => {
+    io.row.mockResolvedValue(page(identity, docID)); io.files.mockResolvedValue(attached.slice(1));
+    await expect(readLegacySavedEdinetZip(docID)).rejects.toBeInstanceOf(SavedEdinetZipQualificationError);
+    io.row.mockResolvedValue(null);
+    await expect(readLegacySavedEdinetZip(docID)).rejects.toBeInstanceOf(SavedEdinetZipMissingError);
+    expect(io.download).not.toHaveBeenCalled();
+  });
 });

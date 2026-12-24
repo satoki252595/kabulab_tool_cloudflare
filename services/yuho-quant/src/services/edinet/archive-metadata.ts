@@ -30,7 +30,9 @@ export function edinetArchiveNativeMetadata(metadata: Record<string, unknown>): 
   if (Object.hasOwn(rawPrimary, "edinetDocType") && rawPrimary.edinetDocType !== metadata.edinetDocType) conflicts.push("primary.edinetDocType");
   if (Object.hasOwn(metadata, "version")) conflicts.push("version"); // No versioned wrapper contract has been qualified.
   if (Object.hasOwn(metadata, "rawSecCode") && metadata.rawSecCode !== primary.secCode) conflicts.push("rawSecCode");
-  if (Object.hasOwn(metadata, "stockCode") && metadata.stockCode !== secCodeToTicker(primary.secCode)) conflicts.push("stockCode");
+  // 上場前後は一覧の証券コードが空で届く。空だったことを rawSecCode に残した行の stockCode は、別の公式資料で確かめた値で矛盾ではない。
+  const unassigned = primary.secCode === null && metadata.rawSecCode === null;
+  if (Object.hasOwn(metadata, "stockCode") && !unassigned && metadata.stockCode !== secCodeToTicker(primary.secCode)) conflicts.push("stockCode");
   if (conflicts.length > 0) throw new EdinetArchiveMetadataError([...new Set(conflicts)]);
   return { ...metadata, ...Object.fromEntries(nativeFields.map(key => [key, primary[key]])) };
 }

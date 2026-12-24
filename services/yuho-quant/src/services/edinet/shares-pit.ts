@@ -206,11 +206,16 @@ function deiValue(native: Native, prefix: string, name: string): string | null {
   return hits[0][2].trim();
 }
 
-const STEM_RE = /^XBRL\/PublicDoc\/(jpcrp030000-asr|jpcrp040300-q1r|jpcrp040300-q2r|jpcrp040300-q3r|jpcrp040300-ssr)-\d{3}_(E\d{5}-\d{3})_(\d{4}-\d{2}-\d{2})_\d{2}_(\d{4}-\d{2}-\d{2})\.xbrl$/;
+const STEM_RE = /^XBRL\/PublicDoc\/(jpcrp030000-asr|jpcrp040000-asr|jpcrp040300-q1r|jpcrp040300-q2r|jpcrp040300-q3r|jpcrp040300-ssr)-\d{3}_(E\d{5}-\d{3})_(\d{4}-\d{2}-\d{2})_(\d{2})_(\d{4}-\d{2}-\d{2})\.xbrl$/;
+/** 表紙の提出日と EDINET の提出日時のずれを、同じ書類の予定日とみなす上限。 */
+const MAX_COVER_DATE_GAP_DAYS = 7;
 const STEM_DOC_TYPES: Record<string, readonly string[]> = {
   "jpcrp030000-asr": ["120", "130"],
+  // 第四号様式 (法24条3項に基づく有価証券報告書。上場直前の提出など)
+  "jpcrp040000-asr": ["120", "130"],
   "jpcrp040300-q1r": ["140", "150"],
-  "jpcrp040300-q2r": ["140", "150"],
+  // 半期報告書 (160/170) を第2四半期の様式名のまま提出する会社がある
+  "jpcrp040300-q2r": ["140", "150", "160", "170"],
   "jpcrp040300-q3r": ["140", "150"],
   "jpcrp040300-ssr": ["160", "170"],
 };
@@ -236,13 +241,20 @@ export function parseSharesPit(
   const instanceFile = publics[0];
   const stem = STEM_RE.exec(instanceFile);
   if (stem === null) return held("対象様式の stem ではありません", null);
-  const [, stemKind, stemEntity, periodEnd, stemSubmitDate] = stem;
+  const [, stemKind, stemEntity, periodEnd, revision, stemSubmitDate] = stem;
   if (!STEM_DOC_TYPES[stemKind].includes(identity.docTypeCode)) {
     return held(`stem ${stemKind} と docTypeCode ${identity.docTypeCode} が不一致です`, periodEnd);
   }
   if (stemEntity !== `${identity.edinetCode}-000`) return held("stem の提出者が不一致です", periodEnd);
-  if (!isDate(periodEnd) || stemSubmitDate !== submit[1]) {
-    return held("stem の期間末/提出日が一覧メタと不一致です", periodEnd);
+  if (!isDate(periodEnd) || !isDate(stemSubmitDate)) return held("stem の期間末/提出日が日付ではありません", periodEnd);
+  if (stemSubmitDate !== submit[1]) {
+    // 表紙の提出日は予定日のまま書かれ、実際の提出と数日ずれることがある。書類は docID で取得し、
+    // 提出者・期間末・証券コードも照合するので、原報/訂正の版数が合い、ずれが小さければ同じ書類として扱う。
+    const original = ["120", "140", "160"].includes(identity.docTypeCode);
+    const days = Math.abs(Date.parse(stemSubmitDate) - Date.parse(submit[1])) / 86_400_000;
+    if ((revision === "01") !== original || days > MAX_COVER_DATE_GAP_DAYS) {
+      return held("stem の期間末/提出日が一覧メタと不一致です", periodEnd);
+    }
   }
   const instanceBytes = entries.get(instanceFile);
   if (instanceBytes === undefined) return held("instance が欠測です", periodEnd);
@@ -264,7 +276,7 @@ export function parseSharesPit(
     return held("DEI の証券コードが不一致または未割当です", periodEnd);
   }
   if (fiscalYearEnd === null || !isDate(fiscalYearEnd)) return held("DEI の事業年度末を確定できません", periodEnd);
-  if (stemKind === "jpcrp030000-asr" && fiscalYearEnd !== periodEnd) {
+  if (stemKind.endsWith("-asr") && fiscalYearEnd !== periodEnd) {
     return held("有報の事業年度末と stem 期間末が不一致です", periodEnd);
   }
   const filingCtx = lookupContext(natives, "FilingDateInstant");
@@ -344,6 +356,8 @@ export function parseSharesPit(
     } else {
       return held(`発行済株式の文脈次元が想定外です: ${element}`, periodEnd);
     }
+    // 「提出日現在」が実際の提出より後の日付なら、その時点の実績ではないので保存しない。期末現在だけを使う。
+    if (element === EL_ISSUED_FILING_DATE && filingDate > submit[1]) continue;
     candidates.push({
       metric: "issued",
       basisKind: element === EL_ISSUED_PERIOD_END ? "period-end" : "filing-date",
