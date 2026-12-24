@@ -29,7 +29,7 @@ import { yuhoEnv } from "../../services/yuho-quant/src/env.js";
 import { captureListSnapshot } from "../../services/yuho-quant/src/services/edinet/list-snapshot.js";
 import { downloadDocument, EdinetDocumentFetchError } from "../../services/yuho-quant/src/services/edinet/client.js";
 import { recordEdinetZip, readSavedEdinetZip, checkDocsCustody, SavedEdinetZipMissingError } from "../../services/yuho-quant/src/services/edinet/archive.js";
-import { edinetArchiveMetadata } from "../../services/yuho-quant/src/services/edinet/archive-metadata.js";
+import { edinetArchiveMetadata, edinetArchiveNativeMetadata } from "../../services/yuho-quant/src/services/edinet/archive-metadata.js";
 import { resolveReportPeriodEnd, secCodeToTicker, type EdinetDoc } from "../../services/yuho-quant/src/services/edinet/types.js";
 import { unzip } from "../../services/yuho-quant/src/services/edinet/zip.js";
 import { parseSharesPit, type SharesPitIdentity } from "../../services/yuho-quant/src/services/edinet/shares-pit.js";
@@ -289,8 +289,10 @@ async function backfillAnnual(args: readonly string[]): Promise<0 | 1> {
         addOutcome(tally, await ingestFromListDoc(db, doc, processed, { retryHeld }));
         continue;
       }
-      const submit = saved.metadata.submitDateTime;
-      if (typeof submit !== "string" || saved.metadata.docID !== row.docId) {
+      // 一覧の生メタを `primary` に包んで保管した行もある (2026-10-03 の type 別保管)。
+      const native = edinetArchiveNativeMetadata(saved.metadata);
+      const submit = native.submitDateTime;
+      if (typeof submit !== "string" || native.docID !== row.docId) {
         console.warn(`[edinet-shares] 保存メタの提出日時を確定できません doc=${row.docId}`);
         tally.errors++;
         continue;
