@@ -44,6 +44,7 @@
    - 保存は `tdnet_hourly` と同じ関数を通す。既存行より古い開示は上書きしない（開示日時の比較）。
    - 過去分は `gh workflow run tdnet-xbrl-backfill.yml -f since=YYYY-MM-DD -f until=YYYY-MM-DD -f shards=3 -f budget_min=330`。処理済みは台帳で分かるので、同じ指定の再実行で続きから始まる。
    - Notion ④開示書類の抜けは別に `tdnet-disclosure-fill.yml`（毎日05:40 JST）が埋める。毎時の最終回は19:00で1回15分の打ち切りがあるため、19時以降の開示と決算集中日の残りは必ず抜ける前提で置く。過去分は `gh workflow run tdnet-disclosure-fill.yml -f since=YYYY-MM-DD -f budget_min=330`。上場・廃止の状態が古い開示で戻らないよう、終了日は指定せず前日までを対象にする。
+   - EDINET側（一覧・CSV/XBRL・PDFの原本と④の行）の抜けは `edinet-fill.yml`（毎日05:50 JST）が埋める。`edinet_daily` は動かなかった日へ自分では戻らないため（2026-07-06・07-13〜17・10-05は丸ごと、10-19は途中から無かった）。過去分は `gh workflow run edinet-fill.yml -f since=YYYY-MM-DD -f until=YYYY-MM-DD -f limit=3000 -f budget_min=330`。`edinet_daily` と同時に動かない設定なので、21:00の定時に重ならない時間に起動する。
 
    - 開示のPDF原本と本文の抜けは `ir-pdf-backfill.yml`（毎日00:10 JST）が埋める。平日19:00の `catchup` は公開から40日以内の未保存だけを1回25分の予算で拾うので、決算集中日にあふれた分と、一覧だけ先に入れた過去分は拾い切れない前提で置く。
      - 対象は `ir_disclosures` に行があり、Notionの行（PDF）か本文が無い開示。取込の条件（`unsavedDisclosureCondition`）は日次と共有する。2026-04-01より前は一部の月だけの行なので既定では触らない。
