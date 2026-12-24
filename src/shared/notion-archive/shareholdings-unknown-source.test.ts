@@ -3,8 +3,8 @@ const sourceDb = createReportedSourceTestDb().db;
 /** Real source snapshots; the restartable healthy checkpoint is an explicitly declared test mutation. */
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HOLDINGS_DESCRIPTION, resumePendingShareholdings, publishVerifiedShareholdings, rebindUnknownSourceToArchived, restampReboundSourceRows } from "./shareholdings.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOLDINGS_DESCRIPTION, resumePendingShareholdings, publishVerifiedShareholdings, rebindPriceSourceToArchived, rebindUnknownSourceToArchived, restampReboundSourceRows } from "./shareholdings.js";
 import { notionRequest } from "./client.js";
 import { queryUniqueRow, recordPrimaryData } from "./archive.js";
 import { listPageFiles } from "./page-file.js";
@@ -316,5 +316,88 @@ describe("normal unknown source isolation", () => {
       zip: readFileSync(new URL("../../../services/yuho-quant/src/tests/fixtures/holdings-pending1911/1911-S100Y1XP.zip", import.meta.url)), archivePageId: healthy.id, maxRows: 1 })).rejects.toThrow("S100XT0W");
     expect(vi.mocked(notionRequest).mock.calls.some(([method, path]) => method === "GET" && path === `/pages/${healthy.id}`)).toBe(true);
     expect(mutations).toEqual([]);
+  });
+});
+
+describe("別に取得したZIPを指したままの価格queueを保管済み原本へ付け替える", () => {
+  // 実在の完了source (1897) を、明細・価格の再開情報と全行の出典SHAだけ別取得のSHAへ投影する明示mutation。
+  const archivedSha = "270f9135134788be8d380060a04dc546f982fcee1ff1954cd97b51c1b2e48c0f", variantSha = "f".repeat(64);
+  type Text = Array<{ plain_text: string; text: { content: string } }>;
+  type Row = { id: string; properties: Record<string, { rich_text?: Text; number?: number | null; checkbox?: boolean }> };
+  const text = (value?: { rich_text?: Text }) => (value?.rich_text ?? []).map(part => part.plain_text).join("");
+  const restart = (name: string) => JSON.parse(text(healthy.properties[name]));
+  const bind = (name: string, change: Record<string, unknown>) => { healthy.properties[name].rich_text = rt(JSON.stringify({ ...restart(name), ...change })); };
+  let store: Row[], original: Row[], rowPatches: string[], native: ReturnType<typeof vi.spyOn>;
+  const own = () => store.filter(row => text(row.properties["出典文書ID"]) === "S100XT0W");
+  beforeEach(() => {
+    healthy = read("1897-source-complete.json"); rowPatches = [];
+    for (const name of ["保有明細再開情報", "保有価格再開情報"]) bind(name, { zipSha256: variantSha });
+    store = structuredClone(read("1897-period-complete.json").rows) as Row[];
+    for (const row of own()) row.properties["出典原本SHA256"].rich_text = rt(variantSha) as never;
+    original = structuredClone(store);
+    const base = vi.mocked(notionRequest).getMockImplementation()!;
+    vi.mocked(notionRequest).mockImplementation(async (method, path, body, requestOptions) => {
+      const row = store.find(candidate => sameId(path.split("/").at(-1)!, candidate.id));
+      if (method === "POST" && path.endsWith("/query") && sameId(path.split("/")[2], schema.id)) return { object: "list", results: structuredClone(store), has_more: false, next_cursor: null } as never;
+      if (row && method === "GET") return structuredClone(row) as never;
+      if (row && method === "PATCH") {
+        const properties = (body as { properties: Record<string, { rich_text: Text }> }).properties;
+        expect(Object.keys(properties)).toEqual(["出典原本SHA256"]);
+        rowPatches.push(row.id); row.properties["出典原本SHA256"].rich_text = rt(properties["出典原本SHA256"].rich_text.map(part => part.text.content).join("")) as never;
+        return { object: "page", id: row.id } as never;
+      }
+      return base(method, path, body, requestOptions);
+    });
+    native = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(Uint8Array.from(bytes("1897-S100XT0W.zip"))));
+  });
+  afterEach(() => { native.mockRestore(); });
+
+  it.each(["再開待ち", "要確認", "実行中（結果未確定）"])("%sから、行の出典SHAと両方の再開情報だけを変えて再開待ちへ戻す", async status => {
+    healthy.properties["保有価格状態"].select.name = status;
+    const before = structuredClone(healthy), detail = restart("保有明細再開情報"), price = restart("保有価格再開情報");
+    expect(await rebindPriceSourceToArchived({ archivePageId: healthy.id })).toEqual({ archivePageId: healthy.id, docId: "S100XT0W",
+      rows: 8, restamped: 8, fromZipSha256: variantSha, toZipSha256: archivedSha });
+    expect(rowPatches).toHaveLength(8);
+    expect(own().every(row => text(row.properties["出典原本SHA256"]) === archivedSha)).toBe(true);
+    for (const [index, row] of store.entries()) for (const [name, value] of Object.entries(row.properties)) {
+      if (name !== "出典原本SHA256") expect(value).toEqual(original[index].properties[name]);
+    }
+    expect(mutations).toHaveLength(1);
+    expect(restart("保有明細再開情報")).toEqual({ ...detail, zipSha256: archivedSha });
+    expect(restart("保有価格再開情報")).toEqual({ ...price, zipSha256: archivedSha });
+    expect(healthy.properties["保有価格状態"].select.name).toBe("再開待ち");
+    expect(text(healthy.properties["保有価格理由"])).toContain(variantSha);
+    for (const [name, value] of Object.entries(before.properties)) {
+      if (!["保有明細再開情報", "保有価格状態", "保有価格理由", "保有価格再開情報"].includes(name)) expect(healthy.properties[name]).toEqual(value);
+    }
+  });
+
+  it("途中まで付け替えて止まった後も、残りの行から同じ指定で再実行できる", async () => {
+    for (const row of own().slice(0, 3)) row.properties["出典原本SHA256"].rich_text = rt(archivedSha) as never;
+    expect(await rebindPriceSourceToArchived({ archivePageId: healthy.id })).toMatchObject({ rows: 8, restamped: 5 });
+    expect(rowPatches).toHaveLength(5); expect(mutations).toHaveLength(1);
+  });
+
+  it.each([
+    ["価格を途中まで進めた", () => bind("保有価格再開情報", { nextHoldingOffset: 1 }), "途中まで進めた"],
+    ["既に保管済み原本を指す", () => { for (const name of ["保有明細再開情報", "保有価格再開情報"]) bind(name, { zipSha256: archivedSha }); }, "既に保管済み原本"],
+    ["明細と価格で指すZIPが違う", () => bind("保有明細再開情報", { zipSha256: archivedSha }), "原本束縛が一致しません"],
+    ["保管原本からfactsを再現できない", () => { for (const name of ["保有明細再開情報", "保有価格再開情報"]) bind(name, { factsSha256: "0".repeat(64) }); }, "再解析facts"],
+    ["明細が未確定", () => { healthy.properties["保有明細状態"].select.name = "要確認"; }, "明細原本が未確定"],
+    ["行がどちらの取得でもない出典SHAを持つ", () => { own()[7].properties["出典原本SHA256"].rich_text = rt("0".repeat(64)) as never; }, "どちらでもありません"],
+    ["株価だけが書かれた行がある", () => { own()[7].properties["株価"].number = 100; }, "株価だけ"],
+    ["行が欠けている", () => { store.splice(store.indexOf(own()[0]), 1); }, "行数が原表"],
+  ] as const)("%s sourceは、行も再開情報も書かずに止める", async (_name, change, message) => {
+    change();
+    const before = structuredClone(healthy);
+    await expect(rebindPriceSourceToArchived({ archivePageId: healthy.id })).rejects.toThrow(message);
+    expect(rowPatches).toEqual([]); expect(mutations).toEqual([]); expect(healthy).toEqual(before);
+  });
+
+  it("出典SHA以外が原表と違う行に当たったら、再開情報を元のまま残して止める", async () => {
+    own()[7].properties["保有株数"].number = 1;
+    const before = structuredClone(healthy);
+    await expect(rebindPriceSourceToArchived({ archivePageId: healthy.id })).rejects.toThrow();
+    expect(rowPatches).not.toContain(own()[7].id); expect(mutations).toEqual([]); expect(healthy).toEqual(before);
   });
 });

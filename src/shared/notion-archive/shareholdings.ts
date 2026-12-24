@@ -1367,6 +1367,27 @@ function qualifyRecoveryPage(page: HoldingPage, archivePageId: string, dbId: str
   assert.equal(key.title.map(part => { assert.equal(part.type, "text"); assert.equal(part.plain_text, part.text?.content); return part.plain_text; }).join(""), `${source.docId}:type1`);
 }
 
+/** 再開markerを1回送り、同じ行の読戻しで指定propsの一致まで確かめる。大きさは送る前に見る。 */
+async function sendRecoveryProperties(archivePageId: string, dbId: string, properties: Record<string, HoldingProperty>,
+  options: typeof DAILY_ONCE | { singleAttempt: true }): Promise<HoldingPage> {
+  // The old recovery tail is preserved, so check the whole marker rather than assuming diagnostic headroom.
+  for (const property of Object.values(properties)) if (property.rich_text !== undefined) {
+    assert.ok(property.rich_text.length <= 100, "保有再開情報のrich_textが100要素を超えます。値を削らず送信を停止します");
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify({ properties })) <= 400_000,
+    "保有再開markerが400000 bytesの送信予算を超えます。値を削らず送信を停止します");
+  const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${archivePageId}`, { properties }, options);
+  assert.equal(ack.object, "page"); assert.equal(ack.id.replaceAll("-", ""), archivePageId.replaceAll("-", ""), "保有再開markerのPATCH ACKが別行です");
+  const actual = await notionRequest<HoldingPage>("GET", `/pages/${archivePageId}`);
+  assert.equal(actual.object, "page"); assert.equal(actual.id.replaceAll("-", ""), archivePageId.replaceAll("-", ""), "保有再開markerのreadbackが別行です");
+  assert.equal(actual.parent.type, "database_id");
+  assert.equal(actual.parent.database_id.replaceAll("-", ""), dbId.replaceAll("-", ""));
+  assert.equal(actual.archived, false);
+  assert.equal(actual.in_trash, false);
+  assertProperties(actual.properties, properties);
+  return actual;
+}
+
 async function recordRecoveryInfo(archivePageId: string, info: RecoveryInfo, status: string, reason: string, price: boolean, previousOffset?: number, sourceExpected?: HoldingPage, pricePreflight = false, priceRestartFrom?: HoldingPage,
   rebindFrom?: { zipSha256: string; zipBytes: number }): Promise<HoldingPage> {
   if (pricePreflight) assert.ok(price && (status === "再開待ち" || status === "要確認") && previousOffset === undefined);
@@ -1467,22 +1488,7 @@ async function recordRecoveryInfo(archivePageId: string, info: RecoveryInfo, sta
         parsed: info.parsed, factsSha256: info.factsSha256, priceQueueVersion: 1, nextHoldingOffset: 0, unavailableRows: 0 })) });
     }
   }
-  // The old recovery tail is preserved, so check the whole marker rather than assuming diagnostic headroom.
-  for (const property of Object.values(properties)) if (property.rich_text !== undefined) {
-    assert.ok(property.rich_text.length <= 100, "保有再開情報のrich_textが100要素を超えます。値を削らず送信を停止します");
-  }
-  assert.ok(Buffer.byteLength(JSON.stringify({ properties })) <= 400_000,
-    "保有再開markerが400000 bytesの送信予算を超えます。値を削らず送信を停止します");
-  const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${archivePageId}`, { properties },
-    info.patchResolution === undefined ? DAILY_ONCE : { singleAttempt: true });
-  assert.equal(ack.object, "page"); assert.equal(ack.id.replaceAll("-", ""), archivePageId.replaceAll("-", ""), "保有再開markerのPATCH ACKが別行です");
-  const actual = await notionRequest<HoldingPage>("GET", `/pages/${archivePageId}`);
-  assert.equal(actual.object, "page"); assert.equal(actual.id.replaceAll("-", ""), archivePageId.replaceAll("-", ""), "保有再開markerのreadbackが別行です");
-  assert.equal(actual.parent.type, "database_id");
-  assert.equal(actual.parent.database_id.replaceAll("-", ""), dbId.replaceAll("-", ""));
-  assert.equal(actual.archived, false);
-  assert.equal(actual.in_trash, false);
-  assertProperties(actual.properties, properties);
+  const actual = await sendRecoveryProperties(archivePageId, dbId, properties, info.patchResolution === undefined ? DAILY_ONCE : { singleAttempt: true });
   if (info.notApplicable !== undefined) {
     // Typed absence changes only the source diagnostic. Keep every other property, including prices and original files.
     assert.equal(actual.created_time, before.created_time);
@@ -1654,7 +1660,14 @@ export async function resumePendingShareholdingsPrices(args: {
         result.review.sources.push({ archivePageId: page.id, source: info.source, status: "held", reason: saved.reason, pending: retry }); continue;
       }
       assert.equal(saved.archivePageId.replaceAll("-", ""), page.id.replaceAll("-", ""));
-      assert.equal(saved.sha256, info.zipSha256); assert.equal(saved.bytes.length, info.zipBytes);
+      if (saved.sha256 !== info.zipSha256) {
+        // 再開情報が別取得のZIPを指すだけで、何も送っていない。結果未確定にすると後続も毎日止まるので、この1件だけ外す。
+        const reason = `価格の再開情報が保管済み原本とは別の取得のZIP (SHA ${info.zipSha256}) を指しています。rebind-price-source で照合してください`;
+        await recordRecoveryInfo(page.id, info, "要確認", reason, true, undefined, undefined, true);
+        result.held++;
+        result.review.sources.push({ archivePageId: page.id, source: info.source, status: "held", reason, pending: false }); continue;
+      }
+      assert.equal(saved.bytes.length, info.zipBytes);
       const parsed = parseShareholdingsData(saved.bytes, info.source);
       assert.equal(parsed.status, "ok"); assert.equal(parsed.holderScope, "filer_only");
       assert.equal(parsed.holdings.length, info.parsed, "価格phaseで原表の明細集合が変更されています");
@@ -1730,6 +1743,15 @@ export function classifyPriceReadback(
   return { priced, unpriced: rows.length - priced };
 }
 
+function priceReadbackRow(page: HoldingPage): PriceReadbackRow {
+  return {
+    originalVerified: page.properties["原本照合済"]?.checkbox === true,
+    priceVerified: page.properties["価格照合済"]?.checkbox === true,
+    price: typeof page.properties["株価"]?.number === "number" ? page.properties["株価"].number : null,
+    value: typeof page.properties["保有時価"]?.number === "number" ? page.properties["保有時価"].number : null,
+  };
+}
+
 /**
  * 保有価格が「実行中（結果未確定）」のsourceを、明細行の読戻し照合が
  * 済んだ場合だけ「再開待ち」へ戻す明示CLI専用の遷移。価格の再計算や
@@ -1753,16 +1775,81 @@ export async function reopenUnknownPriceSource(args: {
   qualifyRecoveryPage(before, args.archivePageId, dbId, info.source);
   const rows = await readHoldingPeriodRows(notionEnv.NOTION_STOCK_HOLDINGS_DB_ID(), info.source);
   const target = rows.filter((page) => richValue(page.properties["出典文書ID"]) === info.source.docId);
-  const { priced, unpriced } = classifyPriceReadback(target.map((page) => ({
-    originalVerified: page.properties["原本照合済"]?.checkbox === true,
-    priceVerified: page.properties["価格照合済"]?.checkbox === true,
-    price: typeof page.properties["株価"]?.number === "number" ? page.properties["株価"].number : null,
-    value: typeof page.properties["保有時価"]?.number === "number" ? page.properties["保有時価"].number : null,
-  })), info.parsed);
+  const { priced, unpriced } = classifyPriceReadback(target.map(priceReadbackRow), info.parsed);
   await recordRecoveryInfo(args.archivePageId, info, "再開待ち",
     `価格列の読戻し照合済み (照合済${priced}件・未価格${unpriced}件)。未確定を解消して再開待ちへ戻す`,
     true, info.nextHoldingOffset);
   return { archivePageId: args.archivePageId, docId: info.source.docId, priced, unpriced };
+}
+
+/** 保管済みtype1原本の manifest (1ファイル)。通信はしない。 */
+function archivedHoldingsFile(page: HoldingPage, source: ShareholdingsSource): { originalFilename?: string; byteLength: number; sha256: string } {
+  const metadata = edinetArchiveNativeMetadata(JSON.parse(richValue(page.properties["Metadata"]))) as HoldingsArchiveMetadata;
+  assert.equal(metadata._fileManifest?.version, 1); assert.equal(metadata._fileManifest?.files.length, 1);
+  const file = metadata._fileManifest!.files[0];
+  assert.equal(file.originalFilename, edinetArchiveFilename(source.docId, 1));
+  return file;
+}
+
+/** 保管済み原本の実bytesを読み、再解析した明細が再開情報の全factsと一致することを確かめる。 */
+async function readArchivedHoldings(page: HoldingPage, info: RecoveryInfo, file: { originalFilename?: string; byteLength: number; sha256: string }, label: string): Promise<ShareholdingsExtraction> {
+  const files = await listPageFiles(page.id, "Files");
+  assert.equal(files.length, 1); assert.equal(files[0].kind, "file"); assert.equal(files[0].name, file.originalFilename);
+  const archived = Buffer.from(await downloadArchivedFile(files[0], label, { maxBytes: HOLDINGS_ZIP_MAX_BYTES }));
+  assert.equal(createHash("sha256").update(archived).digest("hex"), file.sha256, "保管原本の実bytesがmanifestと不一致です");
+  assert.equal(archived.length, file.byteLength);
+  const parsed = parseShareholdingsData(archived, info.source, { qualifySource: entries => verifyHoldingsSourceEntries(entries, info.source) });
+  assert.equal(parsed.status, "ok", "保管原本の再解析で保有明細を再現できません");
+  assert.equal(parsed.holderScope, "filer_only");
+  assert.equal(parsed.holdings.length, info.parsed, "保管原本の再解析件数が再開情報と不一致です");
+  assert.equal(holdingsFactsSha256(parsed.holdings), info.factsSha256, "保管原本の再解析factsが再開情報と不一致です");
+  return parsed;
+}
+
+/**
+ * 明細行の `出典原本SHA256` だけを保管済み原本のSHAへ付け替え、全行を読み戻す。
+ * 出典SHA以外が原表と一致しない行が1つでもあれば、その行より先へは進まない。
+ * 他の列は変えないので、途中で止まっても同じ指定で続きから再実行できる。
+ */
+async function restampHoldingRows(info: RecoveryInfo, parsed: ShareholdingsExtraction, zipSha256: string): Promise<number> {
+  const holdingsDbId = notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
+  const rows = await readHoldingPeriodRows(holdingsDbId, info.source);
+  const resolved = resolveHoldingRows(info.source, info.ownerName, parsed.holdings, parsed.holdings, rows);
+  assert.equal(resolved.status, "ready", "明細行の対応付けが成立しません");
+  let restamped = 0;
+  for (const [index, choice] of resolved.selected.entries()) {
+    const existing = choice.existing;
+    assert.ok(existing !== null && !choice.migrateLegacy, "全明細の既存照合済み行が揃っていません");
+    assert.equal(existing.properties["原本照合済"]?.checkbox, true, "原本照合済みでない行があります");
+    const holding = parsed.holdings[index];
+    const expected = { ...holdingProperties(info.source, info.ownerName, holding), ...sourceProperties(parsed, holding, zipSha256) };
+    const expectedChecked = Object.fromEntries(Object.entries(expected).filter(([name]) => !VALUATION_COLUMNS.has(name)));
+    const actualStamp = richValue(existing.properties["出典原本SHA256"]);
+    if (actualStamp === zipSha256) {
+      assertProperties(existing.properties, expectedChecked);
+      continue;
+    }
+    assert.match(actualStamp, /^[a-f0-9]{64}$/, "既存行の出典原本SHA256が不正です");
+    const { "出典原本SHA256": _stamp, ...expectedExceptStamp } = expectedChecked;
+    void _stamp;
+    assertProperties(existing.properties, expectedExceptStamp);
+    const fresh = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
+    assertSameHoldingPage(fresh, existing);
+    const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${existing.id}`,
+      { properties: { "出典原本SHA256": rt(zipSha256) } }, { singleAttempt: true });
+    assert.equal(ack.object, "page"); assert.equal(ack.id.replaceAll("-", ""), existing.id.replaceAll("-", ""), "出典SHA付け替えPATCH ACKが別行です");
+    const readback = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
+    assertProperties(readback.properties, expectedChecked);
+    for (const [name, value] of Object.entries(existing.properties)) {
+      if (name === "出典原本SHA256") continue;
+      assert.deepEqual(stableProperty(readback.properties[name]), stableProperty(value), "出典SHA付け替えで他propsを変更しません");
+    }
+    restamped++;
+  }
+  const freshRows = await readHoldingPeriodRows(holdingsDbId, info.source);
+  const verified = verifyCompletedHoldingsSource(info.source, info.ownerName, parsed, zipSha256, freshRows);
+  assert.ok(verified.status === "verified", `付け替え後の全行読戻しが未成立です。${verified.status === "held" ? verified.reason : ""}`);
+  return restamped;
 }
 
 /**
@@ -1786,23 +1873,11 @@ export async function rebindUnknownSourceToArchived(args: {
   qualifyRecoveryPage(before, args.archivePageId, dbId, info.source);
   // 同定・等価性を含む資格を満たさない未知sourceはここで止まる (隔離判定と同一基準)。
   await qualifyUnknownHoldingsSource(before, dbId);
-  const metadata = edinetArchiveNativeMetadata(JSON.parse(richValue(before.properties["Metadata"]))) as HoldingsArchiveMetadata;
-  assert.equal(metadata._fileManifest?.version, 1); assert.equal(metadata._fileManifest?.files.length, 1);
-  const file = metadata._fileManifest!.files[0];
-  assert.equal(file.originalFilename, edinetArchiveFilename(info.source.docId, 1));
+  const file = archivedHoldingsFile(before, info.source);
   if (file.sha256 === info.zipSha256 && file.byteLength === info.zipBytes) {
     throw new Error("再開情報は既に保管済み原本のSHAを束縛しています。通常の未確定解決を使ってください");
   }
-  const files = await listPageFiles(before.id, "Files");
-  assert.equal(files.length, 1); assert.equal(files[0].kind, "file"); assert.equal(files[0].name, file.originalFilename);
-  const archived = Buffer.from(await downloadArchivedFile(files[0], "rebind対象の保管原本", { maxBytes: HOLDINGS_ZIP_MAX_BYTES }));
-  assert.equal(createHash("sha256").update(archived).digest("hex"), file.sha256, "保管原本の実bytesがmanifestと不一致です");
-  assert.equal(archived.length, file.byteLength);
-  const parsed = parseShareholdingsData(archived, info.source, { qualifySource: entries => verifyHoldingsSourceEntries(entries, info.source) });
-  assert.equal(parsed.status, "ok", "保管原本の再解析で保有明細を再現できません");
-  assert.equal(parsed.holderScope, "filer_only");
-  assert.equal(parsed.holdings.length, info.parsed, "保管原本の再解析件数が再開情報と不一致です");
-  assert.equal(holdingsFactsSha256(parsed.holdings), info.factsSha256, "保管原本の再解析factsが再開情報と不一致です");
+  const parsed = await readArchivedHoldings(before, info, file, "rebind対象の保管原本");
   const rows = await readHoldingPeriodRows(notionEnv.NOTION_STOCK_HOLDINGS_DB_ID(), info.source);
   const verified = verifyCompletedHoldingsSource(info.source, info.ownerName, parsed, info.zipSha256, rows);
   assert.equal(verified.status, "verified", `書込済み全行の読戻しが未成立です。${verified.status === "held" ? verified.reason : ""}`);
@@ -1834,65 +1909,75 @@ export async function restampReboundSourceRows(args: {
     "要確認でないsourceはrestamp対象ではありません");
   const info = JSON.parse(richValue(before.properties["保有明細再開情報"])) as RecoveryInfo;
   qualifyRecoveryPage(before, args.archivePageId, dbId, info.source);
-  const metadata = edinetArchiveNativeMetadata(JSON.parse(richValue(before.properties["Metadata"]))) as HoldingsArchiveMetadata;
-  assert.equal(metadata._fileManifest?.version, 1); assert.equal(metadata._fileManifest?.files.length, 1);
-  const file = metadata._fileManifest!.files[0];
-  assert.equal(file.originalFilename, edinetArchiveFilename(info.source.docId, 1));
+  const file = archivedHoldingsFile(before, info.source);
   assert.equal(info.zipSha256, file.sha256, "再開情報が保管済み原本のSHAを束縛していません。先に rebind-unknown-source を使ってください");
   assert.equal(info.zipBytes, file.byteLength);
-  const files = await listPageFiles(before.id, "Files");
-  assert.equal(files.length, 1); assert.equal(files[0].kind, "file"); assert.equal(files[0].name, file.originalFilename);
-  const archived = Buffer.from(await downloadArchivedFile(files[0], "restamp対象の保管原本", { maxBytes: HOLDINGS_ZIP_MAX_BYTES }));
-  assert.equal(createHash("sha256").update(archived).digest("hex"), file.sha256, "保管原本の実bytesがmanifestと不一致です");
-  assert.equal(archived.length, file.byteLength);
-  const parsed = parseShareholdingsData(archived, info.source, { qualifySource: entries => verifyHoldingsSourceEntries(entries, info.source) });
-  assert.equal(parsed.status, "ok", "保管原本の再解析で保有明細を再現できません");
-  assert.equal(parsed.holderScope, "filer_only");
-  assert.equal(parsed.holdings.length, info.parsed, "保管原本の再解析件数が再開情報と不一致です");
-  assert.equal(holdingsFactsSha256(parsed.holdings), info.factsSha256, "保管原本の再解析factsが再開情報と不一致です");
-  const holdingsDbId = notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
-  const rows = await readHoldingPeriodRows(holdingsDbId, info.source);
-  const resolved = resolveHoldingRows(info.source, info.ownerName, parsed.holdings, parsed.holdings, rows);
-  assert.equal(resolved.status, "ready", "明細行の対応付けが成立しません");
-  let restamped = 0;
-  for (const [index, choice] of resolved.selected.entries()) {
-    const existing = choice.existing;
-    assert.ok(existing !== null && !choice.migrateLegacy, "全明細の既存照合済み行が揃っていません");
-    assert.equal(existing.properties["原本照合済"]?.checkbox, true, "原本照合済みでない行があります");
-    const holding = parsed.holdings[index];
-    const expected = { ...holdingProperties(info.source, info.ownerName, holding), ...sourceProperties(parsed, holding, info.zipSha256) };
-    const expectedChecked = Object.fromEntries(Object.entries(expected).filter(([name]) => !VALUATION_COLUMNS.has(name)));
-    const actualStamp = richValue(existing.properties["出典原本SHA256"]);
-    if (actualStamp === info.zipSha256) {
-      assertProperties(existing.properties, expectedChecked);
-      continue;
-    }
-    assert.match(actualStamp, /^[a-f0-9]{64}$/, "既存行の出典原本SHA256が不正です");
-    const { "出典原本SHA256": _stamp, ...expectedExceptStamp } = expectedChecked;
-    void _stamp;
-    assertProperties(existing.properties, expectedExceptStamp);
-    const fresh = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
-    assertSameHoldingPage(fresh, existing);
-    const ack = await notionRequest<{ object: string; id: string }>("PATCH", `/pages/${existing.id}`,
-      { properties: { "出典原本SHA256": rt(info.zipSha256) } }, { singleAttempt: true });
-    assert.equal(ack.object, "page"); assert.equal(ack.id.replaceAll("-", ""), existing.id.replaceAll("-", ""), "出典SHA付け替えPATCH ACKが別行です");
-    const readback = await notionRequest<HoldingPage>("GET", `/pages/${existing.id}`, undefined, { singleAttempt: true });
-    assertProperties(readback.properties, expectedChecked);
-    for (const [name, value] of Object.entries(existing.properties)) {
-      if (name === "出典原本SHA256") continue;
-      assert.deepEqual(stableProperty(readback.properties[name]), stableProperty(value), "出典SHA付け替えで他propsを変更しません");
-    }
-    restamped++;
-  }
-  const freshRows = await readHoldingPeriodRows(holdingsDbId, info.source);
-  const verified = verifyCompletedHoldingsSource(info.source, info.ownerName, parsed, info.zipSha256, freshRows);
-  assert.ok(verified.status === "verified", `付け替え後の全行読戻しが未成立です。${verified.status === "held" ? verified.reason : ""}`);
+  const parsed = await readArchivedHoldings(before, info, file, "restamp対象の保管原本");
+  const restamped = await restampHoldingRows(info, parsed, file.sha256);
   const sourceBefore = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
   assertSameHoldingPage(sourceBefore, before);
   await recordRecoveryInfo(args.archivePageId, info, "再開待ち",
     `明細行の出典原本SHA256を保管済み原本へ付け替え (対象${restamped}行・保管原本の再解析と全行読戻し照合済み)。通常publishの再開待ちへ戻す`,
     false, undefined, sourceBefore);
   return { archivePageId: args.archivePageId, docId: info.source.docId, restamped, zipSha256: info.zipSha256 };
+}
+
+/**
+ * 明細は「明細原本照合済」だが、再開情報 (明細・価格の両方) と明細行の出典SHAが、
+ * 保管済み原本とは別に取得したZIPを指したままの source を、保管済み原本の束縛へ
+ * 付け替えて価格を「再開待ち」へ戻す明示CLI専用の遷移。
+ *
+ * EDINET type1 ZIP は取得のたびに生bytesが変わる。取込が保管済み原本を正本とする前
+ * (2026-12-18 より前) に、保管と記録で別の取得を使った source がこの状態で残る。
+ *
+ * 対象は価格を1行も進めていないものだけ (cursor 0・前回passなし)。証明は
+ * (1) 保管済み原本の再解析が再開情報の全factsを再現すること、(2) 全明細行が出典SHA以外で
+ * その再解析と一致すること、(3) 各行の価格列が「照合済で値あり」か「未照合で空」のどちらか
+ * であること。行を先に直して最後に再開情報を1回のPATCHで付け替えるので、途中で止まっても
+ * 再開情報は元のまま残り、同じ指定で再実行できる。価格の計算・原本の再取得はしない。
+ */
+export async function rebindPriceSourceToArchived(args: {
+  archivePageId: string;
+}): Promise<{ archivePageId: string; docId: string; rows: number; restamped: number; fromZipSha256: string; toZipSha256: string }> {
+  const holdingsDbId = notionEnv.NOTION_STOCK_HOLDINGS_DB_ID();
+  const dbId = await recoveryDatabase();
+  const before = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  assert.equal(before.properties["保有明細状態"]?.select?.name, "明細原本照合済", "明細原本が未確定のsourceは価格の束縛を付け替えません");
+  const priceStatus = before.properties["保有価格状態"]?.select?.name;
+  assert.ok(priceStatus === "再開待ち" || priceStatus === "要確認" || priceStatus === "実行中（結果未確定）", "価格queueに無いsourceは対象ではありません");
+  const sourceInfo = JSON.parse(richValue(before.properties["保有明細再開情報"])) as RecoveryInfo;
+  const info = JSON.parse(richValue(before.properties["保有価格再開情報"])) as RecoveryInfo;
+  qualifyRecoveryPage(before, args.archivePageId, dbId, info.source);
+  for (const name of ["source", "ownerName", "zipBytes", "zipSha256", "parsed", "factsSha256"] as const) {
+    assert.deepEqual(sourceInfo[name], info[name], "明細と価格の再開情報の原本束縛が一致しません");
+  }
+  assert.equal(sourceInfo.sourceQueueVersion, 1, "明示置換を経たsourceはこの遷移の対象外です");
+  assert.equal(sourceInfo.sourceNextHoldingOffset, sourceInfo.parsed, "明細の全行が確定していません");
+  assert.equal(info.priceQueueVersion, 1, "価格queue versionが未対応です");
+  assert.equal(info.nextHoldingOffset, 0, "価格を途中まで進めたsourceはこの遷移の対象外です");
+  assert.equal(info.unavailableRows, 0); assert.equal(info.snapshotId, undefined); assert.equal(info.previousPricePass, undefined, "前回価格passがあるsourceはこの遷移の対象外です");
+  const file = archivedHoldingsFile(before, info.source);
+  if (file.sha256 === info.zipSha256) throw new Error("再開情報は既に保管済み原本のSHAを束縛しています");
+  const parsed = await readArchivedHoldings(before, info, file, "価格rebind対象の保管原本");
+  const target = (await readHoldingPeriodRows(holdingsDbId, info.source)).filter(page => richValue(page.properties["出典文書ID"]) === info.source.docId);
+  assert.ok(target.every(page => [info.zipSha256, file.sha256].includes(richValue(page.properties["出典原本SHA256"]))),
+    "明細行の出典SHAが再開情報・保管済み原本のどちらでもありません");
+  const { priced, unpriced } = classifyPriceReadback(target.map(priceReadbackRow), info.parsed);
+  const restamped = await restampHoldingRows(info, parsed, file.sha256);
+  const fresh = await notionRequest<HoldingPage>("GET", `/pages/${args.archivePageId}`, undefined, { singleAttempt: true });
+  assertSameHoldingPage(fresh, before);
+  const binding = { zipSha256: file.sha256, zipBytes: file.byteLength };
+  const properties: Record<string, HoldingProperty> = {
+    "保有明細再開情報": rt(JSON.stringify({ ...sourceInfo, ...binding })),
+    "保有価格状態": { select: { name: "再開待ち" } },
+    "保有価格理由": rt(`別取得ZIP (SHA ${info.zipSha256}) の束縛を保管済み原本へ付け替え (保管原本の再解析facts・全${info.parsed}行の読戻し照合済み。価格照合済${priced}件・未価格${unpriced}件)`),
+    "保有価格再開情報": rt(JSON.stringify({ ...info, ...binding })),
+  };
+  const actual = await sendRecoveryProperties(args.archivePageId, dbId, properties, { singleAttempt: true });
+  for (const [name, value] of Object.entries(before.properties)) if (!Object.hasOwn(properties, name)) {
+    assert.deepEqual(stableProperty(actual.properties[name]), stableProperty(value), "束縛の付け替えで他propsを変更しません");
+  }
+  return { archivePageId: args.archivePageId, docId: info.source.docId, rows: info.parsed, restamped, fromZipSha256: info.zipSha256, toZipSha256: file.sha256 };
 }
 
 export interface UnknownHoldingsSource {
@@ -1937,16 +2022,7 @@ async function qualifyUnknownHoldingsSource(page: HoldingPage, dbId: string): Pr
     // 生SHA不一致は即不適格にせず、保管済み原本 (manifest 束縛) の再解析が
     // 再開情報の全facts束縛を再現する場合だけ中身同一の別バイト列として
     // 資格を認める。再現できなければ不一致として停止する (黙って同一視しない)。
-    const files = await listPageFiles(page.id, "Files");
-    assert.equal(files.length, 1); assert.equal(files[0].kind, "file"); assert.equal(files[0].name, file.originalFilename);
-    const archived = Buffer.from(await downloadArchivedFile(files[0], "結果未確定sourceの保管原本", { maxBytes: HOLDINGS_ZIP_MAX_BYTES }));
-    assert.equal(createHash("sha256").update(archived).digest("hex"), file.sha256, "保管原本の実bytesがmanifestと不一致です");
-    assert.equal(archived.length, file.byteLength);
-    const reparsed = parseShareholdingsData(archived, info.source, { qualifySource: entries => verifyHoldingsSourceEntries(entries, info.source) });
-    assert.equal(reparsed.status, "ok", "保管原本の再解析で保有明細を再現できません");
-    assert.equal(reparsed.holderScope, "filer_only");
-    assert.equal(reparsed.holdings.length, info.parsed, "保管原本の再解析件数が再開情報と不一致です");
-    assert.equal(holdingsFactsSha256(reparsed.holdings), info.factsSha256, "保管原本の再解析factsが再開情報と不一致です");
+    await readArchivedHoldings(page, info, file, "結果未確定sourceの保管原本");
   }
   const attachments = page.properties["Files"] as { type?: unknown; files?: Array<{ name?: unknown; type?: unknown }> };
   assert.equal(attachments.type, "files"); assert.ok(Array.isArray(attachments.files)); assert.equal(attachments.files.length, 1);
