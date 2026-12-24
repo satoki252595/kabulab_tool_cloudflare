@@ -14,6 +14,13 @@ Notion③と同じ完全置換で、NoneもNULLとして反映する。旧COALES
 （`excluded >= 既存` または既存が NULL）を `DO UPDATE ... WHERE` に付ける。
 古い開示の再取得が新しい訂正を巻き戻さないため。
 
+例外は、後年の有報の「主要な経営指標等の推移」から作った1株配当だけの行
+（`jobs/edinet_dps_history.py`）。開示日時が後年の有報のものなので、日時だけで
+比べると、後から届いたその期の有報を「古い開示」として退け、決算の値が永久に
+入らない。この行は日時に関係なく置き換え、届いた書類に配当が無いときだけ配当を残す。
+同ジョブが既存の行に対して「空欄の配当だけを埋める」のと同じ結果になり、
+どちらが先に入っても行は変わらない。
+
 **ガードが効いて 1 行も更新されなくても SQLite はエラーを返さない。**
 したがって `write()` の戻り値は「投げたチャンクの行数」であり、実際に反映
 された行数ではない。鮮度の `row_or_object_count` へこの値を流してはいけない
@@ -135,6 +142,18 @@ LICENSE_COLUMN = "license_tag"
 # 巻き戻し防止に使う列。
 GUARD_COLUMN = "disclosed_at"
 
+# 後年の有報から作った、1株配当だけの行。その期の決算の値は 1 つも無い。
+_DIVIDEND_ONLY_SQL = " AND ".join((
+    f"{TABLE}.source = 'EDINET'",
+    f"{TABLE}.disclosure_type = '本決算'",
+    f"{TABLE}.dps_actual IS NOT NULL",
+    *(
+        f"{TABLE}.{c} IS NULL"
+        for c in COLUMNS[COLUMNS.index("accounting_standard"):COLUMNS.index(GUARD_COLUMN)]
+        if c != "dps_actual"
+    ),
+))
+
 # 正本と同じ完全置換。PKと厳格license以外のNULLもそのまま反映する。
 OVERWRITE_COLUMNS: tuple[str, ...] = tuple(
     c
@@ -162,7 +181,13 @@ def build_upsert_sql(row_count: int) -> str:
     if row_count <= 0:
         raise D1Error("financials: 0 行の upsert は組み立てない")
     placeholders = "(" + ", ".join("?" for _ in COLUMNS) + ")"
-    assignments = [f"{c} = excluded.{c}" for c in OVERWRITE_COLUMNS if c != "fetched_at"]
+    assignments = [
+        f"{c} = excluded.{c}" for c in OVERWRITE_COLUMNS if c not in ("fetched_at", "dps_actual")
+    ]
+    assignments.append(
+        f"dps_actual = CASE WHEN excluded.dps_actual IS NULL AND {_DIVIDEND_ONLY_SQL} "
+        f"THEN {TABLE}.dps_actual ELSE excluded.dps_actual END"
+    )
     assignments.append(
         f"fetched_at = CASE WHEN excluded.source = {TABLE}.source "
         f"AND excluded.raw_sha256 IS NOT NULL AND excluded.raw_sha256 = {TABLE}.raw_sha256 "
@@ -181,6 +206,7 @@ def build_upsert_sql(row_count: int) -> str:
         f" {', '.join(assignments)}"
         f" WHERE excluded.{GUARD_COLUMN} >= {TABLE}.{GUARD_COLUMN}"
         f" OR {TABLE}.{GUARD_COLUMN} IS NULL"
+        f" OR ({_DIVIDEND_ONLY_SQL})"
     )
 
 
