@@ -35,9 +35,8 @@
  * JPX 利用規約により、商用目的のデータ収集・二次利用・再配信は JPX の許諾なしには
  * 禁止されている（有料の J-Quants Pro 等の契約が別途必要）。また「当サイトへの
  * 高頻度・高負荷に繋がる可能性のある自動取得等はご遠慮いただいております」と
- * 明記されているため、本モジュールは 1 回の実行で「一覧ページ 1 回 + 対象ファイル
- * 1 回」または「年一覧 JSON 1 回 + 週一覧 JSON 1 回 + 対象ファイル 1 回」のみ叩く
- * （バックフィルで複数週を遡る用途には使わない設計）。
+ * 明記されているため、1 回の実行で叩くのは「一覧ページ 1 回」または「年一覧 JSON 1 回 +
+ * 週一覧 JSON 1 回（年初だけ前年分も）」と、まだ保管していない週のファイルだけにする。
  * kabulab-cf では計画 (`docs/moneyflow.md` 予定) の方針どおり、既存の
  * `license_tag=personal-only` と同じ扱いで **非公開の Notion
  * ダッシュボードのみ** に使う。公開 API・公開 Web には出さない。
@@ -531,14 +530,8 @@ export interface InvestorTypeCsvData {
   csvBytes: Uint8Array;
 }
 
-/** 一覧ページを取得し、最新週の CSV を取得・解析する。1 回の実行で HTML 1 回 + CSV 1 回のみ叩く。 */
-export async function fetchLatestInvestorTypeCsvData(): Promise<InvestorTypeCsvData> {
-  const html = await fetchInvestorTypeIndexHtml();
-  const links = extractInvestorTypeCsvLinks(html);
-  const link = links[0];
-  if (!link) {
-    throw new Error("JPX 投資部門別取引状況: 抽出したリンクが空です");
-  }
+/** 一覧ページに載っている 1 週分の CSV を取得・解析する (HTTP は CSV の 1 回だけ)。 */
+export async function fetchInvestorTypeCsvData(link: InvestorTypeCsvLink): Promise<InvestorTypeCsvData> {
   const csvBytes = await fetchBytes(link.url);
   const csvText = new TextDecoder("utf-8").decode(csvBytes);
   const rows = parseInvestorTypeCsv(csvText);
@@ -573,12 +566,18 @@ interface OiYearResponse {
   }>;
 }
 
-/** 年一覧 JSON → 最新年の週一覧 JSON → 最新週の IndexFutures xlsx を取得する。 */
-export async function fetchLatestIndexFuturesOiFile(): Promise<{
+/** 索引 JSON に載っている 1 週分の指数先物ファイル。 */
+export interface IndexFuturesOiLink {
+  /** 建玉の基準日 (ISO) */
   tradeDate: string;
   url: string;
-  bytes: Uint8Array;
-}> {
+}
+
+/**
+ * 年一覧 JSON → 年別の週一覧 JSON を読み、指数先物ファイルを基準日の新しい順に `count` 件まで返す。
+ * 最新年の一覧だけで足りないとき (年初) は、足りるまで前の年の一覧も読む。
+ */
+export async function listIndexFuturesOiLinks(count: number): Promise<IndexFuturesOiLink[]> {
   const yearList = await fetchJson<OiYearListResponse>(OI_YEARLIST_URL);
   if (!yearList.TableDatas || yearList.TableDatas.length === 0) {
     throw new Error("JPX 建玉残高: 年一覧 JSON が空です (様式変更の可能性)");
@@ -591,33 +590,37 @@ export async function fetchLatestIndexFuturesOiFile(): Promise<{
       throw new Error(`JPX 建玉残高: 年一覧 JSON の Year が YYYY 形式ではありません: ${JSON.stringify(y.Year)}`);
     }
   }
-  let latestYearEntry = yearList.TableDatas[0]!;
-  for (const y of yearList.TableDatas) {
-    if (Number(y.Year) > Number(latestYearEntry.Year)) latestYearEntry = y;
-  }
-
-  const yearData = await fetchJson<OiYearResponse>(JPX_BASE + latestYearEntry.Jsonfile);
-  if (!yearData.TableDatas || yearData.TableDatas.length === 0) {
-    throw new Error(`JPX 建玉残高: ${latestYearEntry.Year}年の週次一覧が空です`);
-  }
-  for (const w of yearData.TableDatas) {
-    if (!/^\d{8}$/.test(String(w.TradeDate))) {
-      throw new Error(
-        `JPX 建玉残高: ${latestYearEntry.Year}年の週次一覧の TradeDate が YYYYMMDD 形式ではありません: ${JSON.stringify(w.TradeDate)}`
-      );
+  const weeks: OiYearResponse["TableDatas"] = [];
+  for (const year of [...yearList.TableDatas].sort((a, b) => Number(b.Year) - Number(a.Year))) {
+    if (weeks.length >= count) break;
+    const yearData = await fetchJson<OiYearResponse>(JPX_BASE + year.Jsonfile);
+    if (!yearData.TableDatas || yearData.TableDatas.length === 0) {
+      throw new Error(`JPX 建玉残高: ${year.Year}年の週次一覧が空です`);
     }
+    for (const w of yearData.TableDatas) {
+      if (!/^\d{8}$/.test(String(w.TradeDate))) {
+        throw new Error(
+          `JPX 建玉残高: ${year.Year}年の週次一覧の TradeDate が YYYYMMDD 形式ではありません: ${JSON.stringify(w.TradeDate)}`
+        );
+      }
+    }
+    weeks.push(...yearData.TableDatas);
   }
-  let latest = yearData.TableDatas[0]!;
-  for (const w of yearData.TableDatas) {
-    if (w.TradeDate > latest.TradeDate) latest = w;
-  }
-  if (!latest.IndexFutures) {
-    throw new Error(`JPX 建玉残高: tradeDate=${latest.TradeDate} に指数先物ファイルのパスがありません`);
-  }
+  weeks.sort((a, b) => (a.TradeDate < b.TradeDate ? 1 : -1));
+  return weeks.slice(0, count).map((w, i) => {
+    if (!w.IndexFutures) {
+      throw new Error(`JPX 建玉残高: tradeDate=${w.TradeDate} に指数先物ファイルのパスがありません`);
+    }
+    if (w.TradeDate === weeks[i + 1]?.TradeDate) {
+      throw new Error(`JPX 建玉残高: 同じ基準日 ${w.TradeDate} が索引に複数あり、どれが実データか判別できません`);
+    }
+    return { tradeDate: isoFromCompactDate(w.TradeDate), url: JPX_BASE + w.IndexFutures };
+  });
+}
 
-  const url = JPX_BASE + latest.IndexFutures;
-  const bytes = await fetchBytes(url);
-  return { tradeDate: isoFromCompactDate(latest.TradeDate), url, bytes };
+/** 指数先物 建玉残高 xlsx のバイト列を取得する (解析はしない)。 */
+export async function fetchIndexFuturesOiFile(link: IndexFuturesOiLink): Promise<Uint8Array> {
+  return fetchBytes(link.url);
 }
 
 export interface FuturesOiRow {
@@ -797,23 +800,6 @@ export function parseIndexFuturesOiWorkbook(bytes: Uint8Array): IndexFuturesOiDa
   }
   const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
   return parseIndexFuturesOiGrid(grid);
-}
-
-/** 最新週の指数先物建玉残高を取得・解析する。ファイル名の tradeDate とシート内基準日の一致も検証する。 */
-export async function fetchLatestIndexFuturesOiData(): Promise<{
-  tradeDate: string;
-  url: string;
-  xlsxBytes: Uint8Array;
-  data: IndexFuturesOiData;
-}> {
-  const { tradeDate, url, bytes } = await fetchLatestIndexFuturesOiFile();
-  const data = parseIndexFuturesOiWorkbook(bytes);
-  if (data.asOfDate !== tradeDate) {
-    throw new Error(
-      `JPX 建玉残高: ファイル名の tradeDate (${tradeDate}) とシート内の基準日 (${data.asOfDate}) が一致しません`
-    );
-  }
-  return { tradeDate, url, xlsxBytes: bytes, data };
 }
 
 // ---------------------------------------------------------------------------

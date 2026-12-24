@@ -22,8 +22,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
+import * as notionArchive from "../../../../src/shared/notion-archive/index.js";
 import {
   isMoneyflowFlowType,
   isMoneyflowFrequency,
@@ -41,6 +42,7 @@ import {
   JPX_DERIV_FUTURES_OI_INDICATORS,
   JPX_DERIV_FUTURES_OI_KEY,
   JPX_DERIV_FUTURES_OI_SPEC_NAME,
+  JPX_DERIV_FUTURES_OI_WEEKS,
   JPX_DERIV_GROSS_VALUE_KEY,
   JPX_DERIV_GROSS_VOLUME_KEY,
   JPX_DERIV_MAX_AGE_DAYS,
@@ -100,6 +102,17 @@ function stubFetch(routes: Record<string, Uint8Array | string>): string[] {
   });
   return calls;
 }
+
+/** 一次データに保管済みのキー (Notion は叩かない)。 */
+let archivedKeys: string[];
+const backupRows = vi.spyOn(notionArchive, "findBackupRowsByKeys");
+
+beforeEach(() => {
+  archivedKeys = [];
+  backupRows.mockReset().mockImplementation(async (_service, keys) =>
+    keys.filter((key) => archivedKeys.includes(key)).map((key) => ({ key, fileCount: 1, status: "recorded", metadata: {} }))
+  );
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -186,7 +199,6 @@ function oiIndexRoutes(xlsx: Uint8Array): Record<string, Uint8Array | string> {
     [OI_YEARLIST_URL]: JSON.stringify({
       UpdateDate: "2026/09/24 15:31",
       TableDatas: [
-        { Year: "2025", Jsonfile: "/automation/markets/derivatives/open-interest/json/open_interest_2025.json" },
         { Year: "2026", Jsonfile: OI_YEAR_PATH },
       ],
     }),
@@ -478,35 +490,50 @@ describe("resolve()/fetch() (fetch スタブ・合成テストデータ)", () =>
     expect(batch.source).toBe(REAL_CSV_URL);
     expect(batch.files.map((f) => [f.filename, f.contentType])).toEqual([[WEEKLY_FILENAME, "text/csv"]]);
     expect(sameBytes(batch.files[0]?.bytes, csv)).toBe(true);
-    expect(calls).toEqual([SECTOR_INDEX_URL, SECTOR_INDEX_URL, REAL_CSV_URL]);
+    expect(calls).toEqual([SECTOR_INDEX_URL, REAL_CSV_URL]);
     const drafts = jpxDerivativesInvestorWeeklySpec.toObservations({ key: batch.key, files: batch.files });
     expect(drafts).toHaveLength(484);
   });
 
-  it("weekly: resolve 後に一覧ページの最新 CSV が変わったら fetch() は throw", async () => {
-    // 新しい週のリンクは実データの週次テーブル (<table>) の中に追加する (取得元モジュールは
-    // 表の外の告知欄のリンクを拾わないため、表の外に足すと「一覧が変わった」ことにならない)
-    const newer = SYNTH_INDEX_HTML.replace(
-      "<tr><td>",
-      '<tr><td><a href="/markets/statistics-derivatives/sector/t13vrt000001zzzz-att/Tousi_DV_W_20260914_20260918.csv" rel="external"><img alt="icon-csv" /></a>'
+  it("weekly: 一覧に残る過去の週のうち、保管していない週も続けて処理する", async () => {
+    const older = SYNTH_INDEX_HTML.replace(
+      "</td></tr></table>",
+      '<a href="/markets/statistics-derivatives/sector/t13vrt000001xxxx-att/Tousi_DV_W_20260824_20260828.csv" rel="external"><img alt="icon-csv" /></a></td></tr></table>'
     );
-    expect(newer).not.toBe(SYNTH_INDEX_HTML);
-    let first = true;
-    vi.stubGlobal("fetch", async (input: unknown) => {
-      const url = String(input);
-      if (url === SECTOR_INDEX_URL) {
-        const html = first ? SYNTH_INDEX_HTML : newer;
-        first = false;
-        return new Response(html, { status: 200 });
-      }
-      // 新しい週の URL には、その週の対象期間を持つ合成テストデータの CSV を返す
-      const lines = url.includes("20260914_20260918")
-        ? synthCsvLines().map((l) => l.replace(",20260907,20260911,", ",20260914,20260918,"))
-        : synthCsvLines();
-      return new Response(new Uint8Array(encodeCsv(lines)), { status: 200 });
+    expect(older).not.toBe(SYNTH_INDEX_HTML);
+    const csvUrl = "https://www.jpx.co.jp/markets/statistics-derivatives/sector/t13vrt000001y00l-att/Tousi_DV_W_20260831_20260904.csv";
+    const csv = encodeCsv(synthCsvLines().map((l) => l.replace(",20260907,20260911,", ",20260831,20260904,")));
+    const calls = stubFetch({ [SECTOR_INDEX_URL]: older, [csvUrl]: csv });
+    const [w36, w35] = ["jpx-derivatives-investor-weekly-2026-W36", "jpx-derivatives-investor-weekly-2026-W35"];
+
+    // 手動実行 (期限なし): 保管していない週を全部、新しい順に
+    const manual = await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT);
+    expect([manual.key, ...(manual.rest ?? []).map((b) => b.key)]).toEqual([WEEKLY_KEY, w36, w35]);
+    expect(backupRows).toHaveBeenLastCalledWith("moneyflow", [w36, w35]);
+
+    // 定時実行 (期限あり): 一覧から先に消える古い週を 1 つだけ
+    const scheduled = await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT, false, Date.now() + 60_000);
+    expect(scheduled.rest?.map((b) => b.key)).toEqual([w35]);
+
+    // 保管済みの週は対象にしない。残った週は、その週の CSV だけを取る
+    archivedKeys = [w35 as string];
+    const [missed, ...none] = (await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT)).rest ?? [];
+    expect(none).toEqual([]);
+    calls.length = 0;
+    const batch = await missed!.fetch();
+    expect(calls).toEqual([csvUrl]);
+    expect([batch.key, batch.source, batch.files[0]?.filename]).toEqual([w36, csvUrl, "jpx-deriv-investor-2026-09-04.csv"]);
+    expect(jpxDerivativesInvestorWeeklySpec.toObservations({ key: batch.key, files: batch.files })[0]).toMatchObject({
+      period: "2026-W36", periodStart: "2026-08-31", periodEnd: "2026-09-04",
     });
-    const resolved = await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT);
-    await expect(resolved.fetch()).rejects.toThrow(/resolve 後に一覧ページの最新 CSV が変わりました/);
+  });
+
+  it("dry-run は Notion を読まず、最新の週だけを対象にする", async () => {
+    stubFetch({ [SECTOR_INDEX_URL]: SYNTH_INDEX_HTML, ...oiIndexRoutes(synthOiXlsx(OI_PRODUCTS)) });
+    for (const spec of JPX_DERIVATIVES_INVESTOR_SPECS) {
+      expect((await spec.resolve(FETCHED_AT, true)).rest).toBeUndefined();
+    }
+    expect(backupRows).not.toHaveBeenCalled();
   });
 
   it("weekly: 一覧ページの最新週が古すぎる (更新停止) / 実行日より後なら throw", async () => {
@@ -522,13 +549,15 @@ describe("resolve()/fetch() (fetch スタブ・合成テストデータ)", () =>
     expect(() => assertJpxDerivFresh("t", "2026-09-11", new Date("2026-10-16T15:00:00Z"))).toThrow(/36 日前/);
   });
 
-  it("futures-oi: 索引 JSON → 最新基準日の xlsx でキーを決め、fetch() は追加の取得なしで同じバイト列を返す", async () => {
+  it("futures-oi: 索引 JSON だけでキーを決め、xlsx は fetch() で初めて取りに行く", async () => {
     const xlsx = synthOiXlsx(OI_PRODUCTS);
     const calls = stubFetch(oiIndexRoutes(xlsx));
     const resolved = await jpxDerivativesInvestorFuturesOiSpec.resolve(FETCHED_AT);
     expect(resolved.key).toBe(OI_KEY);
+    expect(calls.some((url) => url.endsWith(".xlsx"))).toBe(false);
+    calls.length = 0;
     const batch = await resolved.fetch();
-    expect(calls).toHaveLength(3);
+    expect(calls).toEqual([`https://www.jpx.co.jp${OI_XLSX_PATH}`]);
     expect(batch.key).toBe(OI_KEY);
     expect(batch.source).toBe(`https://www.jpx.co.jp${OI_XLSX_PATH}`);
     expect(batch.files.map((f) => f.filename)).toEqual([OI_FILENAME]);
@@ -552,6 +581,17 @@ describe("resolve()/fetch() (fetch スタブ・合成テストデータ)", () =>
     expect(() => jpxDerivativesInvestorFuturesOiSpec.toObservations({ key: batch.key, files: batch.files })).toThrow(
       /タイトル行が想定と異なります/
     );
+  });
+
+  it("futures-oi: 索引の直近の週のうち、保管していない週も続けて処理する", async () => {
+    stubFetch(oiIndexRoutes(synthOiXlsx(OI_PRODUCTS)));
+    const w37 = "jpx-derivatives-investor-futures-oi-2026-W37";
+    const resolved = await jpxDerivativesInvestorFuturesOiSpec.resolve(FETCHED_AT, false, Date.now() + 60_000);
+    expect([resolved.key, ...(resolved.rest ?? []).map((b) => b.key)]).toEqual([OI_KEY, w37]);
+    archivedKeys = [w37];
+    expect((await jpxDerivativesInvestorFuturesOiSpec.resolve(FETCHED_AT)).rest).toEqual([]);
+    // 照会は 1 回 41 行までなので、見る週数はそれより十分小さく保つ
+    expect(JPX_DERIV_FUTURES_OI_WEEKS).toBeLessThan(40);
   });
 
   it("futures-oi: 最新基準日が古すぎれば throw", async () => {
