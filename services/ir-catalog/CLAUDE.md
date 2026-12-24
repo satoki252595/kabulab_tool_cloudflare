@@ -56,7 +56,9 @@ TDnet 通信は `tdnet/client.ts` が全リクエストを直列化し最小間�
   (`.json`) を実体アップロード (`一次データ｜ir-catalog`)。
 - **二次データ**: 親 DB `銘柄一覧｜ir-catalog` → 銘柄ページ配下の子 DB
   `適時開示｜<コード>` に **全 IR・全タグ・1IR=1行** を冪等記録
-  (親=ticker / 子行=TDnet ID)。行に開示 PDF 実体を `IR資料` 添付 +
+  (親=ticker / 子行=TDnet ID)。TDnet ID だけが違う同じ PDF (表題・発表日・URL が
+  同じ) は既存の行を共有し、URL が違えば別の文書として別の行にする。
+  行に開示 PDF 実体を `IR資料` 添付 +
   `IR資料状態` (uploaded/unavailable/too_large/**error**)。
   TDnet 原本の保持は固定 31 日ではない (2026-10-08 実測: 公開後 37 日は
   残存、41 日は 404)。日次は取得を試み、404/非PDF は行を作らず
