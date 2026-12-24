@@ -1,7 +1,8 @@
 # EDINET の原本（一覧・CSV/XBRL・PDF）と Notion ④ 開示書類の抜けを、翌日以降に埋める。
 #
 # edinet_daily は 1 日 1 回、その日の分だけを処理する。動かなかった日と途中で止まった
-# 日をここで埋める（対象の決め方・止め方は pipeline の jobs/edinet_fill.py 冒頭を参照）。
+# 日をここで埋める。原本はあるのに財務の行へ反映されていない書類も処理し直す
+# （対象の決め方・止め方は pipeline の jobs/edinet_fill.py 冒頭を参照）。
 #
 # 起動は GitHub schedule (20:50 UTC = 05:50 JST、毎日)。遅配しても対象期間は 10 日
 # あり、次回が拾う。④ の行を同時に作らないよう、edinet_daily と同じ concurrency に置く。

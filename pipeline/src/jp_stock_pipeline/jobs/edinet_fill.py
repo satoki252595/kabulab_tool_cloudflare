@@ -7,6 +7,10 @@
 
 - 対象は前日まで。EDINET の一覧にある対象書類を、⑤ 原本の取得 URL・④ の書類管理番号と
   比べ、足りない書類だけを日次ジョブと同じ処理へ渡す。
+- 原本と ④ が揃っていても、D1 の財務の行に反映されていない財務書類は処理し直す。
+  2026-07-31 以前に提出された訂正報告書の多くは、原本だけが保管され、訂正前の数値が
+  残っていた。反映済みとみなすのは、その書類の行があるか、同じ決算期の行がその書類
+  以後の開示で更新されているとき。
 - 比べるのはその日に提出された書類だけ。過去の書類が情報修正で再び載った行は、
   提出した日の側で数える。
 - 有報・半期などの財務書類を先に、その中では新しい日から処理する。件数の多い
@@ -19,15 +23,19 @@
 
 from __future__ import annotations
 
+import calendar
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from itertools import batched
 
+from ..cloud_store.d1 import MAX_BOUND_PARAMS, D1Store
 from ..collectors import edinet
 from ..convert import json_to_parquet
 from ..http import FetchError
-from ..models import RawArtifact, Source, now_jst
+from ..models import JST, RawArtifact, Source, now_jst
 from ..notion import file_upload, upsert
 from ..notion.client import NotionUnknownResultError
 from . import edinet_daily
@@ -51,13 +59,27 @@ MAX_CONSECUTIVE_FETCH_ERRORS = 3
 
 TYPE_XBRL, TYPE_PDF, TYPE_CSV = 1, 2, 5
 
+SEMIANNUAL_DOC_TYPES = frozenset({
+    edinet.DOC_TYPE_SEMIANNUAL_REPORT, edinet.DOC_TYPE_SEMIANNUAL_REPORT_AMEND,
+})
+# 半期報告書の期間を、半期ではなく年度で届け出る会社がある。
+MAX_HALF_YEAR_DAYS = 200
+_PERIOD_IN_TITLE = re.compile(r"[(（](\d{4}/\d{2}/\d{2})[－-](\d{4}/\d{2}/\d{2})[)）]")
+# 財務の行が決算を反映しているかを見る列。有報は過去 5 年分の配当も行にするので、
+# 配当だけの行をその期の決算とは数えない。
+_STATEMENT_COLUMNS = (
+    "net_sales", "operating_income", "ordinary_income", "net_income",
+    "eps", "bps", "equity_ratio_pct", "cf_operating",
+)
+
 
 @dataclass
 class DayGap:
     day: date
     artifact: RawArtifact
     targets: int
-    missing: list[dict]
+    missing: list[dict]  # 原本か ④ の行が無い書類
+    unreflected: list[dict]  # 揃っているが、財務の行に反映されていない書類
     sha_map: dict[str, str]
     disclosures: dict[str, tuple[str, dict]]
     list_page_id: str | None = field(default=None)
@@ -107,7 +129,98 @@ def is_missing(doc: dict, urls: frozenset[str], disclosures: dict[str, tuple[str
     )
 
 
-def load_day_gap(ctx: JobContext, day: date, edinet_map: dict[str, str]) -> DayGap:
+def _half_year_end(start: date) -> date:
+    """期首から 6 か月目の末日（4/1 始まりなら 9/30、5/9 始まりなら 11/8）。"""
+    years, month = divmod(start.month - 1 + 6, 12)
+    first = date(start.year + years, month + 1, 1)
+    last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    return min(first + timedelta(days=start.day - 2), last)
+
+
+def statement_period_end(doc: dict) -> date | None:
+    """財務書類が報告する決算期末。一覧から読み取れなければ None。
+
+    訂正報告書は一覧の期間が空で、書類名にだけ書かれている。
+    """
+    start, end = doc.get("periodStart"), doc.get("periodEnd")
+    if not end:
+        in_title = _PERIOD_IN_TITLE.search(doc.get("docDescription") or "")
+        if in_title is None:
+            return None
+        start, end = (value.replace("/", "-") for value in in_title.groups())
+    try:
+        period_end = date.fromisoformat(end)
+        period_start = date.fromisoformat(start) if start else None
+    except ValueError:
+        return None
+    if (
+        doc.get("docTypeCode") in SEMIANNUAL_DOC_TYPES
+        and period_start is not None
+        and (period_end - period_start).days > MAX_HALF_YEAR_DAYS
+    ):
+        return _half_year_end(period_start)
+    return period_end
+
+
+def load_statement_rows(store: D1Store, codes: set[str], since: datetime) -> dict[str, list[dict]]:
+    """`since` 以後の開示で書かれた、決算の値を持つ財務の行を銘柄ごとに返す。"""
+    has_statement = " OR ".join(f"{column} IS NOT NULL" for column in _STATEMENT_COLUMNS)
+    rows: dict[str, list[dict]] = {}
+    for chunk in batched(sorted(codes), MAX_BOUND_PARAMS - 1):
+        for row in store.query(
+            "SELECT code, fiscal_period_end, disclosed_at, doc_id FROM jss_financials"
+            f" WHERE code IN ({', '.join('?' * len(chunk))}) AND disclosed_at >= ?"
+            f" AND ({has_statement})",
+            [*chunk, int(since.timestamp())],
+        ):
+            rows.setdefault(row["code"], []).append(row)
+    return rows
+
+
+def is_reflected(doc: dict, rows: list[dict]) -> bool:
+    """その書類の行があるか、同じ決算期の行がその書類以後の開示で更新されているか。
+
+    決算期末が分からない書類は、その書類の行があるときだけ反映済みとする。
+    """
+    if any(row["doc_id"] == doc["docID"] for row in rows):
+        return True
+    period_end = statement_period_end(doc)
+    if period_end is None:
+        return False
+    submitted = int(edinet.to_disclosure_record(doc).disclosed_at.timestamp())
+    return any(
+        row["fiscal_period_end"] == period_end.isoformat() and row["disclosed_at"] >= submitted
+        for row in rows
+    )
+
+
+def find_unreflected(
+    store: D1Store, day: date, docs: list[dict], edinet_map: dict[str, str]
+) -> list[dict]:
+    """原本と ④ は揃っているが、財務の行に反映されていない財務書類を返す。
+
+    CSV の無い書類は対象にしない。XBRL の ZIP は取るたびに中身が変わり、処理し直すと
+    原本の行が増えるため。
+    """
+    codes = {
+        doc["docID"]: code for doc in docs
+        if is_financial(doc) and doc.get("csvFlag") == "1"
+        and (code := edinet.resolve_company_code(doc, edinet_map)) is not None
+    }
+    if not codes:
+        return []
+    rows = load_statement_rows(
+        store, set(codes.values()), datetime.combine(day, datetime.min.time(), tzinfo=JST)
+    )
+    return [
+        doc for doc in docs
+        if doc["docID"] in codes and not is_reflected(doc, rows.get(codes[doc["docID"]], []))
+    ]
+
+
+def load_day_gap(
+    ctx: JobContext, store: D1Store, day: date, edinet_map: dict[str, str]
+) -> DayGap:
     artifact, docs = edinet.list_documents(ctx.settings, day)
     targets, unidentified = select_targets(docs, day, edinet_map)
     if ctx.args.financial_only:
@@ -115,13 +228,20 @@ def load_day_gap(ctx: JobContext, day: date, edinet_map: dict[str, str]) -> DayG
     if unidentified:
         logger.info("%s: 会社を特定できない年次報告書 %d 件（日次ジョブの判定に任せる）", day, unidentified)
     if not targets:
-        return DayGap(day, artifact, 0, [], {}, {})
+        return DayGap(day, artifact, 0, [], [], {}, {})
     held = file_upload.load_raw_day(ctx.client, ctx.settings, source=Source.EDINET, data_date=day)
     disclosures = upsert.load_disclosure_page_entries(ctx.client, ctx.settings, disclosed_date=day)
-    missing = [doc for doc in targets if is_missing(doc, held.urls, disclosures)]
+    missing: list[dict] = []
+    archived: list[dict] = []
+    for doc in targets:
+        (missing if is_missing(doc, held.urls, disclosures) else archived).append(doc)
+    unreflected = find_unreflected(store, day, archived, edinet_map)
     return DayGap(
-        day, artifact, len(targets), missing, held.page_ids,
-        {doc["docID"]: disclosures[doc["docID"]] for doc in missing if doc["docID"] in disclosures},
+        day, artifact, len(targets), missing, unreflected, held.page_ids,
+        {
+            doc["docID"]: disclosures[doc["docID"]]
+            for doc in (*missing, *unreflected) if doc["docID"] in disclosures
+        },
     )
 
 
@@ -132,24 +252,29 @@ def execute(ctx: JobContext) -> None:
     if not master_map_ok:
         # 逆引き無しで比べると、大量保有報告書を会社なしの行で作ってしまう。
         raise RuntimeError("① の銘柄表を読めないため、抜けを判定しない")
+    # 読み取りだけなので dry-run でも設定から直接組む（tdnet_xbrl_backfill と同じ形）。
+    store = D1Store(ctx.settings.cloud_store, writer=JOB_NAME)
     gaps: list[DayGap] = []
     day = until
     while day >= since:
         if gaps:
             time.sleep(LIST_INTERVAL_SECONDS)
-        gap = load_day_gap(ctx, day, edinet_map)
+        gap = load_day_gap(ctx, store, day, edinet_map)
         gaps.append(gap)
-        if gap.missing:
+        if gap.missing or gap.unreflected:
             financial = sum(is_financial(doc) for doc in gap.missing)
             logger.info(
-                "%s: 対象 %d 件 / 無い %d 件（財務 %d・大量保有 %d）",
+                "%s: 対象 %d 件 / 無い %d 件（財務 %d・大量保有 %d）/ 財務の行に未反映 %d 件",
                 day, gap.targets, len(gap.missing), financial, len(gap.missing) - financial,
+                len(gap.unreflected),
             )
         day -= timedelta(days=1)
-    total = sum(len(gap.missing) for gap in gaps)
+    unreflected = [doc["docID"] for gap in gaps for doc in gap.unreflected]
+    total = sum(len(gap.missing) for gap in gaps) + len(unreflected)
     logger.info(
-        "EDINET の抜け %s〜%s: 対象 %d 件 / 無い %d 件",
-        since, until, sum(gap.targets for gap in gaps), total,
+        "EDINET の抜け %s〜%s: 対象 %d 件 / 無い %d 件 / 財務の行に未反映 %d 件%s",
+        since, until, sum(gap.targets for gap in gaps), total - len(unreflected), len(unreflected),
+        f"（{', '.join(unreflected[:10])}）" if unreflected else "",
     )
     if ctx.settings.dry_run:
         logger.info("dry-run: 保存はしない")
@@ -167,7 +292,7 @@ def _fill(
     ctx: JobContext, gaps: list[DayGap], *, total: int, deadline: float,
     master_map: dict[str, str], edinet_map: dict[str, str],
 ) -> None:
-    queue = [(gap, doc) for gap in gaps for doc in gap.missing]
+    queue = [(gap, doc) for gap in gaps for doc in (*gap.missing, *gap.unreflected)]
     queue.sort(key=lambda item: not is_financial(item[1]))
     targets = apply_limit(queue, ctx.args.limit)
     tried = fetch_errors = 0

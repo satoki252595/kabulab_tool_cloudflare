@@ -7,7 +7,7 @@
 | 担当 | 起動元 | 実行する処理 | 先行条件・重複防止 | LLM |
 |---|---|---|---|---|
 | Cloudflare | 16 Cron Trigger | 株式・VWAP・独立資金フロー・開示補完・マクロのdispatch/期限確認（マクロは夏冬各2本。ETと一致しない方は失敗にしない）、信用残・日証金・Python開示のdispatch | `main`へ起動。receiptを条件付き確保し、同じ予定を自動再送しない | なし |
-| Actions `stock-sync.yml` | CF dispatch／毎月10日10:30 | 株式・金融指標→33業種→条件付き業種資金フロー。別targetでマクロ／月次母集団・優待原文・再計算 | `stock-sync`と`yahoo-source`。33業種は株価失敗でも実行。資金フローは価格資格・株式job成功・許容失敗なしが必要 | なし |
+| Actions `stock-sync.yml` | CF dispatch／毎月10日10:30 | 株式・金融指標→33業種→条件付き業種資金フロー。別targetでマクロ／月次母集団・優待原文・再計算 | `stock-sync`と`yahoo-source`。33業種は株価失敗でも実行。資金フローは価格資格・株式job成功が必要（許容失敗があっても実行し、日足の不足は集計側の被覆率で止める） | なし |
 | Actions `vwap-ingest.yml` | CF dispatch | 日足→5分足、または信用残 | 段階間で`yahoo-source`を解放し、同run/attempt受付を継承。信用残は専用排他。日足exit2・原本未閉鎖では5分足を開始しない。5分足の後に、保留中の日足だけを同じjobで取り直す | なし |
 | Actions `moneyflow.yml` | CF dispatch／株式成功後のworkflow_call | 独立28取得元、または価格依存の業種資金フロー | 閉鎖済み非Yahoo→独立Yahoo→両lane成功時のjoin。既知のsource失敗と保存結果不明を区別し、不明なら後続停止 | なし |
 | Actions `catchup.yml` | CF dispatch | TDnet→Node有報・保有明細 | 共通資格・保存設定が成功すればTDnet失敗でもEDINETを実行。取消・資格失敗では停止。旧biztag定期writerは停止 | なし |
@@ -17,7 +17,7 @@
 | Actions `tdnet-disclosure-fill.yml` | 毎日05:40 JST（GitHub schedule）、手動（期間を指定） | 前日までの10日間について、やのしんの確定した日次一覧とNotion ④開示書類を書類IDで比べ、無い開示だけを作る。①の上場・廃止の状態は期間内の同じ銘柄でいちばん新しい開示だけを反映する | 一覧が上限4,000件に達した日・結果不明の書き込みでは停止。読めない行と時間切れの残件は失敗として通知。作った行は④に残り、次回が続きを処理 | なし |
 | Actions `ir-pdf-backfill.yml` | 毎日00:10 JST（GitHub schedule）、手動（期間・件数を指定） | 2026-04-01から前日までの `ir_disclosures` のうちPDFか本文が揃っていない開示を、TDnet・無ければJPX「上場会社情報サービス」の原本からNotionの銘柄別の表とD1の本文へ埋める。保存は日次 `catchup` と同じ共有writer | 1件の失敗はその開示だけを次回へ回し、3銘柄続けて進まなければ停止。両取得元に無いことを3日以上・48時間以上かけて確かめた開示は対象外。分担は銘柄ID単位の3job、Notion通信は合計を1job分に保つ。1jobの時間上限（既定270分）で止まり、次回が続きを処理 | なし |
 | Actions `edinet-shares.yml` | 平日21:30 JST（GitHub schedule）、手動（日数・上限を指定） | 有報・四半期報告書・半期報告書（訂正を含む）の発行済株式数と自己株式数を、原本の保管後に `yuho_issued_shares` へ保存する。直近3日を最大60通処理し、続けて期末が約15か月以内の未処理分を有報・四半期/半期それぞれ最大150通、新しい順に拾う | 読めない書類は理由つきの保留として台帳 `yuho_issued_shares_docs` に残し、値は作らない。1通の失敗は数えて続け、終了時に失敗として通知。処理済みは台帳で分かり、次回が続きを処理 | なし |
-| Actions `edinet-fill.yml` | 毎日05:50 JST（GitHub schedule）、手動（期間・件数・財務書類だけを指定） | 前日までの10日間について、EDINETの一覧にある対象書類（有報・半期・大量保有と、その訂正）をNotion ⑤原本・④開示書類と書類IDで比べ、足りない書類だけを`edinet_daily`と同じ処理で取り込む | 保管の結果が不明・取得に3件続けて失敗したときは停止。財務書類を先に処理し、時間切れの残件は失敗として通知（件数を指定した手動の回は除く）。③・D1は開示日時の古い書類で上書きしない。`edinet_daily`とは同時に動かない | なし |
+| Actions `edinet-fill.yml` | 毎日05:50 JST（GitHub schedule）、手動（期間・件数・財務書類だけを指定） | 前日までの10日間について、EDINETの一覧にある対象書類（有報・半期・大量保有と、その訂正）をNotion ⑤原本・④開示書類と書類IDで比べ、足りない書類と、原本はあるのにD1の財務の行へ反映されていない財務書類を、`edinet_daily`と同じ処理で取り込む | 保管の結果が不明・取得に3件続けて失敗したときは停止。財務書類を先に処理し、時間切れの残件は失敗として通知（件数を指定した手動の回は除く）。③・D1は開示日時の古い書類で上書きしない。`edinet_daily`とは同時に動かない | なし |
 | Actions `tdnet-buyback-archive.yml` | 毎日20:40 JST（GitHub schedule） | 自社株買い関連開示のPDF原本をR2 `kabulab-cf/tdnet-buyback-pdf/` へ退避し台帳 `ir_buyback_pdf_archive` に記録（取得上限の決定的抽出を含む）。候補は `ir_disclosures` の直近40日 | 原本確定不能は `unavailable` 行として記録。一過性失敗は行を作らず翌日以降が古い順に回収。一次データは日別バッチでNotionへ実体記録（ルール6） | なし |
 | Actions `pcloud-archive.yml` | 毎週日曜05:20 JST（GitHub schedule）、手動 | 画面・APIが読まない控えをR2からpCloud `/kabulab-archive/` へ写し（SHA-1照合）、原本台帳のpCloud保管分が全件実在するかを照合して、目録CSVと説明文を作り直す | 対象は完了から7日たったNotion更新の控え。中身の違う同名ファイルは上書きせず停止。台帳と実体の不一致は失敗として通知。R2からは消さない。Notionと取得元へは接続しない | なし |
 | Actionsの監視 | `ops_check.yml`（日次）／`cloud_check.yml`（手動）／CF期限確認 | 鮮度・実run・schema・公開資格・配備 | 取得失敗でも判定を実行。自動的な再取得で埋めない | なし |
@@ -36,7 +36,7 @@ flowchart LR
   benefits --> score[保存財務から再計算]
   benefits --> summary[保存済み優待の機械要約 Linux日次]
   prices[当日株式] -->|実行後・株価失敗でも継続| sector[33業種の照合]
-  prices -->|価格資格・許容失敗なし| flow[業種資金フロー]
+  prices -->|価格資格| flow[業種資金フロー]
   sector -->|株式job成功| flow
   nonYahoo[非価格 非Yahoo取得] --> yahoo[非価格 Yahoo取得]
   yahoo --> join[両lane成功後join]
