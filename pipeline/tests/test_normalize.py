@@ -256,6 +256,66 @@ class TestSelectionLogic:
         assert tidy_to_financial_record(tidy_frame([]), "7203", prov()) is None
 
 
+class TestRevenueUnderOtherNames:
+    """損益計算書のいちばん上を「売上高」と呼ばない会社 (鉄道・証券・建設・REIT など)。"""
+
+    ANNUAL = {"context_ref": "CurrentYearDuration", "consolidated": "連結"}
+
+    def _record(self, *rows: dict):
+        profit = {"element": "NetIncome", "value": "7"} | self.ANNUAL
+        period_end = {"element": "CurrentPeriodEndDateDEI", "value": "2026-03-31"}
+        return tidy_to_financial_record(tidy_frame([profit, period_end, *rows]), "1001", prov())
+
+    @pytest.mark.parametrize("element", [
+        "OperatingRevenue1SummaryOfBusinessResults",  # 営業収益
+        "OperatingRevenue2SummaryOfBusinessResults",  # 営業収入
+        "GrossOperatingRevenueSummaryOfBusinessResults",  # 営業総収入
+        "NetSalesSummaryOfBusinessResults",
+        "NetSalesOfCompletedConstructionContractsSummaryOfBusinessResults",  # 完成工事高
+        "BusinessRevenueKeyFinancialData",  # 事業収益
+        "OperatingRevenuesIFRSKeyFinancialData",
+        "OperatingRevenuesSE",
+        "OperatingRevenuesREIT",
+        "OperatingRevenuesSpecific",
+    ])
+    def test_営業収益などを売上高として読む(self, element):
+        assert self._record({"element": element, "value": "100"} | self.ANNUAL).net_sales == 100.0
+
+    @pytest.mark.parametrize("element", [
+        "OrdinaryIncomeSummaryOfBusinessResults",  # 銀行・保険の経常収益
+        "OrdinaryRevenuesBK",
+        "InsuranceRevenueIFRSKeyFinancialData",
+        "NetOperatingRevenueSummaryOfBusinessResults",  # 純営業収益
+        "WholeChainStoreSalesSummaryOfBusinessResults",  # 加盟店の売上を含む
+        "GrossSalesKeyFinancialData",  # 総取扱高
+    ])
+    def test_範囲の違う金額は売上高にしない(self, element):
+        assert self._record({"element": element, "value": "100"} | self.ANNUAL).net_sales is None
+
+    def test_売上高のある書類の値は変えず合計を営業収入より優先する(self):
+        gross = {"element": "OperatingRevenue1SummaryOfBusinessResults", "value": "120"} | self.ANNUAL
+        part = {"element": "OperatingRevenue2SummaryOfBusinessResults", "value": "20"} | self.ANNUAL
+        sales = {"element": "jppfs_cor:NetSales", "value": "100"} | self.ANNUAL
+        assert self._record(part, gross).net_sales == 120.0
+        assert self._record(part, gross, sales).net_sales == 100.0
+
+    def test_親会社だけの営業収益を連結の売上高にしない(self):
+        """銀行持株会社は、連結を経常収益、単体を営業収益で届け出る。"""
+        record = self._record(
+            {"element": "OrdinaryIncomeSummaryOfBusinessResults", "value": "900"} | self.ANNUAL,
+            {"element": "OperatingRevenue1SummaryOfBusinessResults", "value": "50",
+             "context_ref": "CurrentYearDuration_NonConsolidatedMember", "consolidated": "単体"},
+        )
+        assert (record.consolidated, record.net_sales, record.net_income) == ("連結", None, 7.0)
+
+    def test_会社予想も同じ名前で読む(self):
+        record = self._record({
+            "element": "OperatingRevenuesIFRS", "value": "300", "consolidated": "連結",
+            "context_ref": "NextYearDuration_ConsolidatedMember_ForecastMember",
+        })
+        assert (record.net_sales, record.forecast_net_sales) == (None, 300.0)
+
+
 class TestSummaryOfBusinessResultsElements:
     """EDINET の「主要な経営指標等の推移」由来の要素を拾えること。
 

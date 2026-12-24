@@ -111,6 +111,14 @@ def is_large_holding(doc: dict) -> bool:
     return doc.get("docTypeCode") in (DOC_TYPE_LARGE_HOLDING, DOC_TYPE_LARGE_HOLDING_AMEND)
 
 
+def is_fund_document(doc: dict) -> bool:
+    """会社自身ではなく、信託や投資信託の決算を報告する書類か。
+
+    委託者などの上場会社が提出するため証券コードが付くが、数値はその会社の業績ではない。
+    """
+    return bool(doc.get("fundCode"))
+
+
 def has_identifiable_company(doc: dict) -> bool:
     """対象会社を特定できる書類か。
 

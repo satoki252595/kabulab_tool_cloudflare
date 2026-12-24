@@ -208,11 +208,11 @@ def find_unreflected(
     """原本と ④ は揃っているが、財務の行に反映されていない財務書類を返す。
 
     CSV の無い書類は対象にしない。XBRL の ZIP は取るたびに中身が変わり、処理し直すと
-    原本の行が増えるため。
+    原本の行が増えるため。信託・投資信託の決算は、会社の財務の行にならないので除く。
     """
     codes = {
         doc["docID"]: code for doc in docs
-        if is_financial(doc) and doc.get("csvFlag") == "1"
+        if is_financial(doc) and doc.get("csvFlag") == "1" and not edinet.is_fund_document(doc)
         and (code := edinet.resolve_company_code(doc, edinet_map)) is not None
     }
     if not codes:
