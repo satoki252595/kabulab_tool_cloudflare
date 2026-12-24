@@ -275,13 +275,14 @@ def test_original_kept_only_in_notion_is_copied(monkeypatch, tmp_path) -> None:
     assert (ledger["sha256"], ledger["doc_id"], ledger["first_fetched_at"]) == (
         digest, "S1000001", FETCHED)
     assert world.copies.puts == [ledger["r2_key"]]
-    assert list(tmp_path.iterdir()) == []  # 手元には残さない
 
 
 def test_storage_outage_stops_the_run(monkeypatch, tmp_path) -> None:
     content = _original()
     world = _World(monkeypatch, tmp_path, content, _statement(content), _ledger(content))
     monkeypatch.setattr(world, "read", lambda item: (_ for _ in ()).throw(ValueError("停止中")))
+    assert world.run().failed == 1  # 1 本だけなら、その行の失敗として数える
+    monkeypatch.setattr(mod, "BATCH_SIZE", 1)
     with pytest.raises(RuntimeError, match="停止中"):
         world.run()
 

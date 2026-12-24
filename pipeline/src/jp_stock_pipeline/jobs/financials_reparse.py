@@ -25,6 +25,7 @@ import hashlib
 import io
 import logging
 import math
+import tempfile
 import time
 import zipfile
 from collections import Counter
@@ -33,6 +34,7 @@ from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from itertools import batched
+from pathlib import Path
 from typing import Any
 
 from ..cloud_store import financial_forecasts, financials, notion_pages, per_share_facts
@@ -339,21 +341,19 @@ def read_from_notion(ctx: JobContext, item: Item) -> Original:
     if hashlib.sha256(content).hexdigest() != item.raw_sha256:
         raise ValueError("Notion ⑤ の原本の SHA-256 が行と一致しない")
     datatype = _text(props, S.RAW_PROP_DATATYPE)
-    if not ctx.settings.dry_run:
-        artifact = save_raw(
-            content, source=Source(row["source"]), datatype=datatype, scope=item.code,
-            data_date=date.fromisoformat(row["data_date"]), url=props[S.RAW_PROP_URL]["url"],
-            ext=name.rpartition(".")[2], license_tag=LicenseTag(row["license_tag"]),
-            base_dir=ctx.settings.raw_data_dir, doc_id=item.doc_id,
-        )
-        artifact.fetched_at = datetime.fromtimestamp(row["fetched_at"], tz=JST)
-        artifact.convert_status = ConvertStatus(
-            props[S.RAW_PROP_CONVERT_STATUS]["select"]["name"])
-        artifact.notion_page_id = row["raw_page_id"]
-        try:
+    # 書類 ID の無い古い短信は、番号ごと取り直すジョブが別に保管する。
+    if item.doc_id and not ctx.settings.dry_run:
+        with tempfile.TemporaryDirectory() as folder:
+            artifact = save_raw(
+                content, source=Source(row["source"]), datatype=datatype, scope=item.code,
+                data_date=date.fromisoformat(row["data_date"]), url=props[S.RAW_PROP_URL]["url"],
+                ext=name.rpartition(".")[2], license_tag=LicenseTag(row["license_tag"]),
+                base_dir=Path(folder), doc_id=item.doc_id,
+            )
+            artifact.fetched_at = datetime.fromtimestamp(row["fetched_at"], tz=JST)
+            artifact.convert_status = ConvertStatus(
+                props[S.RAW_PROP_CONVERT_STATUS]["select"]["name"])
             ctx.cloud_raw_artifact(artifact)
-        finally:
-            artifact.local_path.unlink()
     return Original(content, datatype)
 
 
@@ -375,7 +375,9 @@ class Run:
                     self.counts["時間切れ"] += len(batch)
                     continue
                 originals = list(threads.map(lambda item: _attempt(read, item), batch))
-                if all(isinstance(original, Exception) for original in originals):
+                if len(batch) == BATCH_SIZE and all(
+                    isinstance(original, Exception) for original in originals
+                ):
                     raise RuntimeError(f"原本を続けて読めない: {originals[0]}")
                 readings = self.pool.map(read_original, batch, originals, chunksize=8)
                 for item, reading in zip(batch, readings, strict=True):
