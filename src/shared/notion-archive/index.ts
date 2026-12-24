@@ -156,6 +156,7 @@ export {
   upsertObservationBatch,
   matchUnchangedObservationRows,
   observationExists,
+  observationPeriodEnds,
   observationRowMatches,
   observationKey,
   verifyObservedBatch,

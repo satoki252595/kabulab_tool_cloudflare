@@ -37,7 +37,8 @@ describe("stock-sync.yml target routing", () => {
   it("株式成功に依存するのはsector-turnoverのみで、他取得元を二重起動しない", () => {
     expect(yml).toContain("      only: sector-turnover");
     expect(yml).not.toContain("moneyflow_only:");
-    expect(yml).toContain("if: needs.sync.outputs.trade_date != '' && needs.sync.outputs.tolerated_failures == ''");
+    // 許容内失敗は取引の無い銘柄で毎日のように出る。条件に入れると連鎖が一度も動かない。
+    expect(yml).toContain("    if: needs.sync.outputs.trade_date != ''\n    uses: ./.github/workflows/moneyflow.yml\n");
   });
 
   it("daily step は scheduled-stocks で動き日付と target を渡す", () => {

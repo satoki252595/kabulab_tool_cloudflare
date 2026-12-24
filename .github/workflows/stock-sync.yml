@@ -59,7 +59,6 @@ jobs:
     # 株式 step の実成功出力 (後続 moneyflow の起動条件)。step skip 時は空。
     outputs:
       trade_date: ${{ steps.daily.outputs.trade_date }}
-      tolerated_failures: ${{ steps.daily.outputs.tolerated_failures }}
     env:
       NOTION_MAX_RPS: "1.6"
       NOTION_RPS: "1.6" # 同じYahoo job内のsector33 Pythonも同じ予約枠。
@@ -199,12 +198,14 @@ jobs:
           summary: "${{ github.workflow }} は成功扱い (失敗率 1% 以下) ですが、許容内失敗が ${{ steps.daily.outputs.tolerated_failures }} 件ありました。"
 
   # moneyflow 連鎖 (#160): 株式 sync の実成功時のみ後続する。
-  # trade_date 空 (context-only/macro・monthly の run で daily step が skip) や
-  # 許容内失敗あり (tolerated false-green) では起動しない。週次集計は冪等
-  # upsert のため、skip 日の分は次回成功日の連鎖で週累積として書かれる。
+  # trade_date 空 (context-only/macro・monthly の run で daily step が skip) では起動しない。
+  # 許容内失敗 (失敗率 1% 以下) があっても起動する。取引の無い銘柄で毎日のように出るため、
+  # これを条件にすると一度も動かない (2026-11-02 から 12-24 まで実際に止まっていた)。
+  # 日足の不足は、集計側が対象週の被覆率 (下限 99%) で止める。動かなかった日の分と
+  # 前の 4 週の書き漏れは、次に動いた回が埋める。
   moneyflow:
     needs: sync
-    if: needs.sync.outputs.trade_date != '' && needs.sync.outputs.tolerated_failures == ''
+    if: needs.sync.outputs.trade_date != ''
     uses: ./.github/workflows/moneyflow.yml
     with:
       trade_date: ${{ needs.sync.outputs.trade_date }}

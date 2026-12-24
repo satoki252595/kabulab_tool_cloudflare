@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JPX_33_SECTORS } from "../../services/moneyflow/lib/sector-names.js";
-import { SOURCES, classifyRunStatus, parseAsOfArg, parseOnlyArg, sectorMarketCapSkipDetail, sectorTurnoverRange, verifySectorTurnoverResult } from "./ingest.js";
+import { SOURCES, classifyRunStatus, parseAsOfArg, parseOnlyArg, pastSectorTurnoverRanges, sectorMarketCapSkipDetail, sectorTurnoverRange, verifySectorTurnoverResult } from "./ingest.js";
 
 describe("parseOnlyArg", () => {
   it("--only 未指定なら全取得元を返す", () => {
@@ -148,9 +148,10 @@ describe("normal mainのlane分離とqueue後の実期限", () => {
     expect(fetch).toHaveBeenCalledTimes(1); expect(upsertObservationBatch).not.toHaveBeenCalled();
     expect(recordPrimaryData).toHaveBeenCalledTimes(1); rmSync(output);
   });
-  it("stock後sector-turnoverは固定as-of/4指標順/原本relation NULLを変えず共通batchへ渡す", async () => {
+  /** 応答は要求した範囲をそのまま返す Worker。ends は観測ログの「期間の頭 → 区分ごとの期間終了」。 */
+  async function runSectorTurnover(asOf: string, ends: Record<string, Record<string, string>>) {
     vi.resetModules();
-    process.argv = [...originalArgv, "--only=sector-turnover", "--as-of=2026-09-28"];
+    process.argv = [...originalArgv, "--only=sector-turnover", `--as-of=${asOf}`];
     vi.stubEnv("WORKER_BASE_URL", "https://worker.invalid"); vi.stubEnv("CRON_SECRET", "test-secret");
     const batch = vi.fn().mockResolvedValue([]);
     vi.doMock("../../src/shared/notion-archive/index.js", async original => ({
@@ -158,16 +159,42 @@ describe("normal mainのlane分離とqueue後の実期限", () => {
       ensureIndicatorDefsDb: vi.fn(async () => ({ dbId: "defs" })),
       upsertIndicatorDef: vi.fn(async (_db, input) => ({ pageId: `def-${input.key}` })),
       ensureObservationsDb: vi.fn(async () => ({ dbId: "obs" })), upsertObservationBatch: batch,
+      observationPeriodEnds: vi.fn(async (_db: string, prefix: string) => new Map(Object.entries(ends[prefix.split("|")[0]!] ?? {}))),
       ensureRunLogDb: vi.fn(async () => ({ dbId: "logs" })), recordRunLog: vi.fn(async () => ({ pageId: "log" })),
     }));
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
-      from: "2026-09-28", to: "2026-09-28", coverage: { date: "2026-09-28", universe: 3700, covered: 3700, asOfDayCovered: 3650 },
-      sectors: [{ sector: "電気機器", turnover: 100, turnoverShare: 0.5, upTurnover: 60, downTurnover: 40, stockCount: 10 }],
-    })));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const { from, to } = Object.fromEntries(new URL(String(url)).searchParams);
+      return new Response(JSON.stringify({ from, to, coverage: { date: to, universe: 3700, covered: 3700, asOfDayCovered: 3650 }, sectors: [
+        { sector: "電気機器", turnover: 100, turnoverShare: 0.5, upTurnover: 60, downTurnover: 40, stockCount: 10 },
+        { sector: "鉱業", turnover: 100, turnoverShare: 0.5, upTurnover: 60, downTurnover: 40, stockCount: 1 },
+      ] }));
+    });
     vi.spyOn(console, "info").mockImplementation(() => undefined);
     const { main } = await import("./ingest.js"); await main();
-    expect(batch).toHaveBeenCalledTimes(1);
-    const rows = batch.mock.calls[0][1];
+    return batch.mock.calls.map(([, rows]) => rows as Array<Record<string, unknown>>);
+  }
+
+  it("sector-turnoverは書き終わった週を触らず、無い週と途中で切れた週だけを最終営業日までで埋める", async () => {
+    const done = (to: string) => ({ 電気機器: to, 鉱業: to });
+    const weeks = await runSectorTurnover("2026-12-24", {
+      "2026-W51": done("2026-12-18"),
+      "2026-W50": done("2026-12-10"), // 金曜の回が動かず、木曜までの集計のまま
+      "2026-W49": { 電気機器: "2026-12-04" }, // 業種の途中で切れた
+      // W48 は 1 行も無い
+    });
+    expect(weeks.map((rows) => [rows[0]!.period, rows[0]!.periodStart, rows[0]!.periodEnd, rows.length])).toEqual([
+      ["2026-W52", "2026-12-21", "2026-12-24", 8],
+      ["2026-W50", "2026-12-07", "2026-12-11", 8],
+      ["2026-W49", "2026-11-30", "2026-12-04", 8],
+      ["2026-W48", "2026-11-23", "2026-11-27", 8],
+    ]);
+  });
+
+  it("stock後sector-turnoverは固定as-of/4指標順/原本relation NULLを変えず共通batchへ渡す", async () => {
+    const past = Object.fromEntries(pastSectorTurnoverRanges("2026-09-28").map(({ period, to }) => [period, { 電気機器: to, 鉱業: to }]));
+    const weeks = await runSectorTurnover("2026-09-28", past);
+    expect(weeks).toHaveLength(1);
+    const rows = weeks[0]!.slice(0, 4) as unknown as Array<{ indicatorKey: string; value: number }>;
     expect(rows.map((r: { indicatorKey: string }) => r.indicatorKey))
       .toEqual(["sector_turnover", "sector_turnover_share", "sector_up_turnover", "sector_down_turnover"]);
     expect(rows.map((r: { value: number }) => r.value)).toEqual([100, 0.5, 60, 40]);
@@ -335,6 +362,20 @@ describe("sectorTurnoverRange", () => {
     expect(sectorTurnoverRange("2026-09-28")).toEqual({ from: "2026-09-28", to: "2026-09-28", period: "2026-W40" });
     // 2026-09-30 は水曜。from=週の月曜。
     expect(sectorTurnoverRange("2026-09-30")).toEqual({ from: "2026-09-28", to: "2026-09-30", period: "2026-W40" });
+  });
+});
+
+describe("pastSectorTurnoverRanges", () => {
+  it("前の4週を新しい順に、その週の最後の営業日までで返す", () => {
+    // 2026-03-20 (金) は春分の日なので、その週は木曜まで。
+    expect(pastSectorTurnoverRanges("2026-03-24")).toEqual([
+      { from: "2026-03-16", to: "2026-03-19", period: "2026-W12" },
+      { from: "2026-03-09", to: "2026-03-13", period: "2026-W11" },
+      { from: "2026-03-02", to: "2026-03-06", period: "2026-W10" },
+      { from: "2026-02-23", to: "2026-02-27", period: "2026-W09" },
+    ]);
+    // 年末年始: 12-31 と 1-1 は休場。週の番号は ISO の年に従う。
+    expect(pastSectorTurnoverRanges("2027-01-08")[0]).toEqual({ from: "2026-12-28", to: "2026-12-30", period: "2026-W53" });
   });
 });
 

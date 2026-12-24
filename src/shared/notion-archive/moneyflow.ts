@@ -935,6 +935,27 @@ export async function upsertObservationBatch(
   return results;
 }
 
+/**
+ * キーが前方一致する行の「区分 → 期間終了」を返す (読むだけ)。1 つの期間・指標の行が
+ * 揃っているかを見るためのもの。100 行に収まらない範囲・同じ区分の重複は選ばず停止する。
+ */
+export async function observationPeriodEnds(dbId: string, keyPrefix: string): Promise<Map<string, string | null>> {
+  const response = await notionRequest<ObsBatchQueryResponse>("POST", `/databases/${dbId}/query`, {
+    filter: { property: MONEYFLOW_OBS_PROPS.key, title: { starts_with: keyPrefix } },
+    page_size: 100,
+  });
+  if (response.has_more !== false) throw new NotionConfigError(`moneyflow 観測の期間照合を保全停止: query未完 ${keyPrefix}`);
+  const ends = new Map<string, string | null>();
+  for (const row of response.results) {
+    const category = plainOf(row.properties?.[MONEYFLOW_OBS_PROPS.category]?.rich_text);
+    if (!category || ends.has(category)) {
+      throw new NotionConfigError(`moneyflow 観測の期間照合を保全停止: 区分が空か重複 ${keyPrefix}`);
+    }
+    ends.set(category, row.properties?.[MONEYFLOW_OBS_PROPS.periodEnd]?.date?.start ?? null);
+  }
+  return ends;
+}
+
 /** POST/PATCH 応答 (Notion page) の ack 検証に使う最小面。 */
 interface ObsWriteAck {
   object?: unknown;
