@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -18,10 +19,11 @@ UTC = timezone.utc
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int, payload: Any) -> None:
+    def __init__(self, status_code: int, payload: Any, *, content: bytes = b"") -> None:
         self.status_code = status_code
         self._payload = payload
         self.text = str(payload)
+        self.content = content
 
     def json(self) -> Any:
         if isinstance(self._payload, Exception):
@@ -38,6 +40,15 @@ class _FakeSession:
         call = {"method": method, "url": url, **kwargs}
         self.calls.append(call)
         return self.handler(call)
+
+
+def _uploaded(call: dict[str, Any], *, sha1: str | None = None) -> _FakeResponse:
+    """uploadfile の応答（2026-12-24 に実物で確認した形）。"""
+    _name, body, _type = call["files"]["file"]
+    digest = hashlib.sha1(body).hexdigest() if sha1 is None else sha1
+    return _FakeResponse(
+        200, {"result": 0, "metadata": [{"fileid": 99}], "checksums": [{"sha1": digest}], "fileids": [99]}
+    )
 
 
 class _FakePCloud:
@@ -111,6 +122,11 @@ class TestConfig:
         with pytest.raises(ConfigError):
             _load_cloud_store({"PCLOUD_ACCESS_TOKEN": "tok"})
 
+    def test_production_jobs_require_pcloud(self) -> None:
+        _settings().require_complete()
+        with pytest.raises(ConfigError, match="PCLOUD_ACCESS_TOKEN"):
+            _settings(pcloud_access_token=None).require_complete()
+
     def test_complete_pcloud_env_enables_pcloud(self) -> None:
         cfg = _load_cloud_store({
             "PCLOUD_API_HOST": "api.pcloud.com",
@@ -155,7 +171,7 @@ class TestPCloudStore:
             if call["url"].endswith("/createfolderifnotexists"):
                 return _FakeResponse(200, {"result": 0, "metadata": {"folderid": 10}})
             if call["url"].endswith("/uploadfile"):
-                return _FakeResponse(200, {"result": 0, "metadata": [{"fileid": 99}]})
+                return _uploaded(call)
             raise AssertionError(f"unexpected call: {call}")
 
         session = _FakeSession(handler)
@@ -172,7 +188,7 @@ class TestPCloudStore:
             if call["url"].endswith("/createfolderifnotexists"):
                 return _FakeResponse(200, {"result": 0, "metadata": {"folderid": 10}})
             if call["url"].endswith("/uploadfile"):
-                return _FakeResponse(200, {"result": 0, "metadata": [{"fileid": 99}]})
+                return _uploaded(call)
             raise AssertionError(f"unexpected call: {call}")
 
         session = _FakeSession(handler)
@@ -202,52 +218,123 @@ class TestPCloudStore:
         }
 
 
-class TestCloudSinkPCloudRouting:
-    def test_edinet_and_tdnet_route_to_pcloud_not_r2(self, tmp_path) -> None:
-        for src in (Source.EDINET, Source.TDNET):
-            r2 = FakeR2()
-            pcloud = _FakePCloud()
-            d1 = RecordingD1()
-            sink = CloudSink(_settings(), writer="test")
-            sink._raw_bucket = r2  # noqa: SLF001
-            sink._pcloud = pcloud  # type: ignore[assignment]  # noqa: SLF001
-            sink._d1 = d1  # noqa: SLF001
+    def test_put_bytes_fails_when_saved_content_differs(self) -> None:
+        """保存後の SHA-1 が違う・返らないときは成功にしない。"""
+        for checksums in ([{"sha1": "0" * 40}], [], None):
+            def handler(call: dict[str, Any], checksums=checksums) -> _FakeResponse:
+                if call["url"].endswith("/uploadfile"):
+                    return _FakeResponse(
+                        200, {"result": 0, "metadata": [{"fileid": 99}], "checksums": checksums}
+                    )
+                return _FakeResponse(200, {"result": 0, "metadata": {"folderid": 10}})
 
-            art = _artifact(tmp_path, source=src, converted=True)
-            assert sink.upsert_raw_artifact(art) is True
-            assert r2.puts == []
-            assert len(pcloud.puts) == 2
-            assert pcloud.puts[0].startswith(f"raw/{str(src).lower()}/")
-            assert pcloud.puts[1].startswith(f"derived/{str(src).lower()}/")
-            _table, columns, rows, _conflict, _keep = d1.upserts[0]
-            assert rows[0][columns.index("r2_bucket")] == "pcloud:/kabulab-archive"
+            store = PCloudStore(_settings(), writer="test", session=_FakeSession(handler))  # type: ignore[arg-type]
+            with pytest.raises(PCloudError, match="SHA-1"):
+                store.put_bytes("raw/a.csv", b"hello")
 
-    def test_yfinance_stays_in_r2_even_when_pcloud_enabled(self, tmp_path) -> None:
-        r2 = FakeR2()
-        pcloud = _FakePCloud()
-        d1 = RecordingD1()
-        sink = CloudSink(_settings(), writer="test")
-        sink._raw_bucket = r2  # noqa: SLF001
-        sink._pcloud = pcloud  # type: ignore[assignment]  # noqa: SLF001
-        sink._d1 = d1  # noqa: SLF001
+    def test_get_bytes_downloads_without_sending_the_token(self) -> None:
+        def handler(call: dict[str, Any]) -> _FakeResponse:
+            if call["url"].endswith("/getfilelink"):
+                return _FakeResponse(
+                    200, {"result": 0, "hosts": ["c1.example.invalid"], "path": "/dl/a.csv", "size": 5}
+                )
+            assert call["url"] == "https://c1.example.invalid/dl/a.csv"
+            assert "headers" not in call  # 配信ホストへ認証情報を渡さない
+            return _FakeResponse(200, None, content=b"hello")
 
-        art = _artifact(tmp_path, source=Source.YFINANCE, datatype="daily_prices_batch", ext="csv")
+        store = PCloudStore(_settings(), writer="test", session=_FakeSession(handler))  # type: ignore[arg-type]
+        assert store.get_bytes("raw/a.csv") == b"hello"
+
+    def test_get_bytes_and_sha1_distinguish_absent_from_error(self) -> None:
+        for code, error in ((2009, "File not found."), (2002, "No parent.")):
+            session = _FakeSession(lambda _call, code=code, error=error: _FakeResponse(
+                200, {"result": code, "error": error}))
+            store = PCloudStore(_settings(), writer="test", session=session)  # type: ignore[arg-type]
+            assert store.get_bytes("raw/a.csv") is None
+            assert store.sha1("raw/a.csv") is None
+        failing = PCloudStore(
+            _settings(), writer="test",
+            session=_FakeSession(lambda _call: _FakeResponse(200, {"result": 2000, "error": "Log in failed."})),  # type: ignore[arg-type]
+        )
+        for read in (failing.get_bytes, failing.sha1, failing.list_files):
+            with pytest.raises(PCloudError):
+                read("raw/a.csv")
+
+    def test_get_bytes_rejects_truncated_download(self) -> None:
+        def handler(call: dict[str, Any]) -> _FakeResponse:
+            if call["url"].endswith("/getfilelink"):
+                return _FakeResponse(200, {"result": 0, "hosts": ["c1"], "path": "/a", "size": 5})
+            return _FakeResponse(200, None, content=b"hell")
+
+        store = PCloudStore(_settings(), writer="test", session=_FakeSession(handler))  # type: ignore[arg-type]
+        with pytest.raises(PCloudError, match="サイズ"):
+            store.get_bytes("raw/a.csv")
+
+    def test_list_files_walks_nested_folders(self) -> None:
+        tree = {"isfolder": True, "contents": [
+            {"name": "top.csv", "isfolder": False, "size": 1},
+            {"name": "2026", "isfolder": True, "contents": [
+                {"name": "a.zip", "isfolder": False, "size": 20},
+                {"name": "empty", "isfolder": True, "contents": []},
+            ]},
+        ]}
+        session = _FakeSession(lambda _call: _FakeResponse(200, {"result": 0, "metadata": tree}))
+        store = PCloudStore(_settings(), writer="test", session=session)  # type: ignore[arg-type]
+        assert store.list_files("raw/") == {"raw/top.csv": 1, "raw/2026/a.zip": 20}
+        assert session.calls[0]["params"]["path"] == "/kabulab-archive/raw"
+        absent = _FakeSession(lambda _call: _FakeResponse(200, {"result": 2005, "error": "none"}))
+        assert PCloudStore(_settings(), writer="test", session=absent).list_files("raw") == {}  # type: ignore[arg-type]
+
+
+def _sink(settings: CloudStoreSettings | None = None, *, pcloud=None):
+    r2, d1 = FakeR2(), RecordingD1()
+    sink = CloudSink(settings or _settings(), writer="test")
+    sink._raw_bucket = r2  # noqa: SLF001
+    sink._pcloud = pcloud or _FakePCloud()  # type: ignore[assignment]  # noqa: SLF001
+    sink._d1 = d1  # noqa: SLF001
+    return sink, r2, sink._pcloud, d1  # noqa: SLF001
+
+
+class TestCloudSinkRouting:
+    """R2 に置くのは画面・API が読む原本だけ。ほかは全て pCloud。"""
+
+    @pytest.mark.parametrize(("source", "datatype"), [
+        (Source.EDINET, "csv"), (Source.TDNET, "tdnet_xbrl"),
+        (Source.YFINANCE, "daily_prices_batch"), (Source.JPX, "margin_daily"),
+        (Source.JSF, "zandaka"), (Source.JSF, "meigara"),
+        (Source.CALC, "financial-master-pre"),
+    ])
+    def test_originals_go_to_pcloud(self, tmp_path, source, datatype) -> None:
+        sink, r2, pcloud, d1 = _sink()
+        art = _artifact(tmp_path, source=source, datatype=datatype, converted=True)
+        assert sink.upsert_raw_artifact(art) is True
+        assert r2.puts == []
+        assert [key.split("/")[0] for key in pcloud.puts] == ["raw", "derived"]
+        _table, columns, rows, _conflict, _keep = d1.upserts[0]
+        assert rows[0][columns.index("r2_bucket")] == "pcloud:/kabulab-archive"
+        assert rows[0][columns.index("r2_key")] == pcloud.puts[0]
+
+    def test_shina_stays_in_r2_because_the_api_reads_it(self, tmp_path) -> None:
+        sink, r2, pcloud, d1 = _sink()
+        art = _artifact(tmp_path, source=Source.JSF, datatype="shina", ext="csv")
         assert sink.upsert_raw_artifact(art) is True
         assert pcloud.puts == []
         assert len(r2.puts) == 1
         _table, columns, rows, _conflict, _keep = d1.upserts[0]
         assert rows[0][columns.index("r2_bucket")] == "jp-stock-raw"
 
-    def test_pcloud_failure_does_not_fallback_to_r2_or_write_d1(self, tmp_path) -> None:
-        r2 = FakeR2()
-        pcloud = _FakePCloud(fail_on_put=True)
-        d1 = RecordingD1()
-        sink = CloudSink(_settings(), writer="test")
-        sink._raw_bucket = r2  # noqa: SLF001
-        sink._pcloud = pcloud  # type: ignore[assignment]  # noqa: SLF001
-        sink._d1 = d1  # noqa: SLF001
+    def test_missing_destination_settings_fail_instead_of_using_the_other_store(self, tmp_path) -> None:
+        sink, r2, pcloud, d1 = _sink(_settings(pcloud_api_host=None, pcloud_access_token=None))
+        assert sink.upsert_raw_artifact(_artifact(tmp_path)) is False
+        assert (r2.puts, pcloud.puts, d1.upserts) == ([], [], [])
 
-        art = _artifact(tmp_path, source=Source.EDINET)
-        assert sink.upsert_raw_artifact(art) is False
+        sink, r2, pcloud, d1 = _sink(_settings(r2_access_key_id=None))
+        shina = _artifact(tmp_path, source=Source.JSF, datatype="shina", ext="csv")
+        assert sink.upsert_raw_artifact(shina) is False
+        assert (r2.puts, pcloud.puts, d1.upserts) == ([], [], [])
+
+    def test_pcloud_failure_does_not_use_r2_or_write_d1(self, tmp_path) -> None:
+        sink, r2, _pcloud, d1 = _sink(pcloud=_FakePCloud(fail_on_put=True))
+        assert sink.upsert_raw_artifact(_artifact(tmp_path)) is False
         assert r2.puts == []
         assert d1.upserts == []

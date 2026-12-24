@@ -127,7 +127,7 @@
 
 ## 監視・基盤処理
 
-全行LLMなし。O01〜O07は自動、O08〜O09は手動診断。
+全行LLMなし。O01〜O07・O10は自動、O08〜O09は手動診断。
 
 | ID | 処理 | 頻度・条件 |
 |---|---|---|
@@ -140,6 +140,7 @@
 | O07 | Node/Python/JSS型・lint・tests・監査資料・migration生成漏れ検査 | PR/main pushのCI2jobs |
 | O08 | Cloudflare D1/R2基本疎通 | cloud_check手動dispatch |
 | O09 | 特定RAW実体GET/SHA検証 | 明示対象時だけ手動 |
+| O10 | Notion更新の控えのpCloud保管、pCloud保管原本と台帳の全件照合、目録の作り直し | 毎週日曜05:20 |
 
 一次保管・SHA照合、条件付writer、Yahoo共有cooldown、ジョブ内Notion pacingは各通常処理の共通境界。Notionの全job共通rate制御は未成立のため追加並列化しない。
 

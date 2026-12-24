@@ -1,0 +1,61 @@
+# 控えを R2 から pCloud へ写し、台帳と実体を照合して目録を作り直す。
+#
+# 何をどこへ置くか・止め方は pipeline の jobs/pcloud_archive.py 冒頭を参照。
+# R2 からは何も消さない。Notion と取得元には接続しない。
+#
+# 起動は GitHub schedule (土曜 20:20 UTC = 日曜 05:20 JST) と手動。書き込みの
+# 少ない日曜の朝に動かす。遅配・失敗しても、控えは R2 に残っているので次回が拾う。
+name: pcloud_archive
+
+on:
+  schedule:
+    - cron: "20 20 * * 6"
+  workflow_dispatch:
+    inputs:
+      budget_min:
+        description: "控えの保管で新しい組に進む時間の上限（分、最大 300）"
+        type: string
+        default: "60"
+
+concurrency:
+  group: pcloud_archive
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write # 失敗時に Issue を立てるため
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          use-flakehub: false
+      - name: Sync dependencies
+        run: nix develop -c bash -c 'cd pipeline && UV_HTTP_TIMEOUT=180 uv sync --frozen'
+      - name: Run pcloud_archive
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_RAW: ${{ secrets.R2_BUCKET_RAW }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+          PCLOUD_API_HOST: ${{ secrets.PCLOUD_API_HOST }}
+          PCLOUD_ACCESS_TOKEN: ${{ secrets.PCLOUD_ACCESS_TOKEN }}
+          BUDGET_MIN: ${{ inputs.budget_min || '60' }}
+        run: |
+          set -euo pipefail
+          [[ "$BUDGET_MIN" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$BUDGET_MIN" -le 300 ] || { echo "::error::budget_min は 1〜300"; exit 1; }
+          nix develop -c bash -c 'cd pipeline && uv run python -m jp_stock_pipeline.jobs.pcloud_archive --require-cloud "$@"' _ --budget-min "$BUDGET_MIN"
+
+      - name: 失敗したら Issue を立てる
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          title: "[ジョブ失敗] ${{ github.workflow }}"
+          summary: "${{ github.workflow }} が失敗しました。"

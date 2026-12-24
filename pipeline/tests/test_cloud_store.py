@@ -47,7 +47,8 @@ def test_cloud_environment_aliases(tmp_path, canonical, legacy, field,
     env = {"NOTION_DB_IDS_FILE": str(tmp_path / "absent-db-ids.json"),
            "CF_ACCOUNT_ID": "declared-account", "CF_API_TOKEN": "declared-token",
            "CF_D1_DATABASE_ID": "declared-db", "R2_ACCESS_KEY_ID": "declared-r2-access",
-           "R2_SECRET_ACCESS_KEY": "declared-r2-secret"}
+           "R2_SECRET_ACCESS_KEY": "declared-r2-secret",
+           "PCLOUD_API_HOST": "declared-pcloud-host", "PCLOUD_ACCESS_TOKEN": "declared-pcloud-token"}
     env.pop(legacy)
     for key, value in ((canonical, canonical_value), (legacy, legacy_value)):
         if value is not None:

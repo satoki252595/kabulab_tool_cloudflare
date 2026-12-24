@@ -188,17 +188,19 @@ class CloudStoreSettings:
         return self.r2_enabled() or self.d1_enabled() or self.pcloud_enabled()
 
     def require_complete(self) -> None:
-        """本番ジョブはD1/R2の両方が必須。秘密値をエラーへ出さない。"""
+        """本番ジョブは D1・R2・pCloud（原本の保管先）が必須。秘密値をエラーへ出さない。"""
         required = {
             "CF_ACCOUNT_ID": self.cf_account_id,
             "R2_ACCESS_KEY_ID": self.r2_access_key_id,
             "R2_SECRET_ACCESS_KEY": self.r2_secret_access_key,
             "CF_API_TOKEN": self.cf_api_token,
             "CF_D1_DATABASE_ID": self.d1_database_id,
+            "PCLOUD_API_HOST": self.pcloud_api_host,
+            "PCLOUD_ACCESS_TOKEN": self.pcloud_access_token,
         }
         missing = [key for key, value in required.items() if not value or not value.strip()]
         if missing:
-            raise ConfigError("Cloudflare本番保存の必須設定が不足: " + ", ".join(missing))
+            raise ConfigError("本番保存の必須設定が不足: " + ", ".join(missing))
 
 
 def _cloud_env_alias(env: dict[str, str], canonical: str, legacy: str) -> str | None:

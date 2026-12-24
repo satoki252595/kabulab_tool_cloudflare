@@ -331,7 +331,7 @@ raw/minkabu/yutai_monthly/2026/2026-09-01/ALL/_/5e8d3f20a1b7c964.json
 
 > **未確認（U8）**: `rawstore.save_raw` は primary + sha8 の2スロットしか持たず、3つ目の別内容で `ValueError` を投げる実装に見える（`rawstore.py:105` 付近）にもかかわらず、実測で250変種が存在する。別経路の書込がある可能性があり、`doc_id` 追加の実装前に調査が要る。
 
-**旧キー救済（fix/raw-doc-id-legacy-key）**: `doc_id` を `RawArtifact` へ追加した後も、収集側が `save_raw` に `doc_id` を渡すまでの間（2026-09-11〜）に書かれた EDINET csv/pdf・TDnet tdnet_xbrl の原本は、`doc_id` セグメントが `_` の「旧キー」のまま R2 にある。この期間を `cloud_store.sink.LEGACY_KEY_UNTIL`（切替日を含む）で区切り、それ以前の `data_date` に限って `upsert_raw_artifact` は doc_id 付きの新キーが無ければ旧キーを先に HEAD し、実在すれば PUT せずそのキーを索引する（R2 のオブジェクト数を増やさない）。結果として、旧キーで救済された行は **`jss_raw_files.doc_id` 列は埋まるが `r2_key` の `doc_id` セグメントは `_` のまま**残る。読み手は常に D1 の `r2_key` を辿るので実害は無いが、**索引の `r2_key` が正で、キー中の `doc_id` セグメントは信用しない**こと。`LEGACY_KEY_UNTIL` を過ぎた `data_date` では旧キーを HEAD しないため、以後の新規オブジェクトはキーとインデックスの `doc_id` が常に一致する。
+**索引の `r2_key` が正で、キー中の `doc_id` セグメントは信用しない**: 収集側が `save_raw` に `doc_id` を渡すようになる前（〜2026-09-11）に書かれた EDINET csv/pdf・TDnet tdnet_xbrl の原本は、`doc_id` セグメントが `_` のまま残っている（`jss_raw_files.doc_id` 列は後から埋まったものがある）。読み手は常に D1 の `r2_key` を辿る。旧キーを HEAD して使い回す処理は、原本の保管先を pCloud へ移した 2026-12-24 に廃止した。
 
 #### 3.3 日中に繰り返し取得する datatype の扱い
 
@@ -385,21 +385,24 @@ export/latest.json
 
 保持: `export/` は180日で削除（26世代）。トラックAのみなので実容量は **約0.6 GB**（旧設計はトラックB込みで 2.9〜3.9 GB を容量表に計上していなかった）。
 
-#### 3.6 ⑤原本のうち R2 に置かないもの
+#### 3.6 ⑤原本の保管先（R2 と pCloud の分担、2026-12-24 改訂）
 
-**判定基準: 「再取得不能なものだけ CF に置く」**
+**判定基準: 「画面・API が都度読むものだけ R2 に置く。それ以外は pCloud」**
 
-| ソース | 再取得可能性 | CF格納 |
+| ⑤原本 | 保管先 | 理由 |
 |---|---|---|
-| TDnet PDF / 一覧JSON | 原本が約31日で purge | **必須** |
-| JPX 週末・日次残高PDF | 一覧に直近約5週のみ | **必須** |
-| 日証金 zandaka/shina/meigara/seigen | 当日分のみ・過去は残らない | **必須** |
-| EDINET XBRL/CSV/PDF | APIに残るが期限あり・件数が多く再取得コストが高い | 置く |
-| みんかぶ優待JSON | 再取得可だが規約上の取得回数を増やしたくない | 置く（内部のみ） |
-| yfinance splits / valuation | 小容量・再取得可だが来歴保持の価値が高い | 置く |
-| **yfinance 日足バッチ CSV** | Yahoo からいつでも再取得可 | **置かない** |
+| 日証金 shina（品貸料率） | **R2** `jp-stock-raw` | jss-api が最新の CSV を R2 から直接読む |
+| 自社株買いPDF（`kabulab-cf/tdnet-buyback-pdf/`、台帳は `ir_buyback_pdf_archive`） | **R2** `jp-stock-raw` | jss-api-private が本体を返す |
+| 上記以外の全原本と変換版（EDINET・TDnet・日証金 zandaka/meigara・計算・過去の yfinance） | **pCloud** `/kabulab-archive/` | 画面・API は読まない |
 
-yfinance 日足バッチを外す理由は容量。4,445銘柄×490営業日＝約218万行、1行約60バイトで**1回あたり約0.12 GB、年245回で約29.8 GB/年**（**推定**。手元の実測は3銘柄 smoke run の 33KB のみ）。前日との差分は 0.4% 以下で、構造化済みの `daily/{code}.json` が同じ内容を10年分 1.04 GB で保持している。
+- 判定はコードの1か所（`cloud_store/sink.py` の `R2_RAW_DATASETS`）だけに置く。画面・API が読む原本を増やすときは、ここへ足す。
+- キーは R2 と pCloud で同じ（`raw/…` `derived/…`）。どちらにあるかは `jss_raw_files.r2_bucket` で分かる。`jp-stock-raw` は R2、`pcloud:/kabulab-archive` は pCloud。
+- 保管先の設定が無いときは保存失敗にする。もう一方へ黙って書かない。
+- Notion 更新の控え（`mechanical-publishing/v1/operations/`）は排他のために R2 へ書き、完了から7日たったら週次の `pcloud_archive` が pCloud へ写す。現在状態（`writer.json` `cursors/` `baselines/`）は R2 のまま。
+- pCloud の `目録/*.csv` と `はじめに.txt` は `pcloud_archive` が作り直す。手で直さない。
+- 画面・API の処理中に pCloud を読みに行く設計にはしない（配信元が別で、待ち時間と障害が増えるため）。
+
+旧基準「再取得不能なものだけ CF に置く」（2026-09-11）は、12-12 に EDINET・TDnet の新規分を、12-24 に残り全部を pCloud へ移して廃止した。
 
 ---
 
@@ -1025,12 +1028,12 @@ D4 はその手動同期を 1 回ぶん増やしている。契約ファイル�
 
 ### B. 新規テーブル（`jss_` 接頭辞）
 
-#### B-1. `jss_raw_files` — ⑤原本の索引（R2 への唯一の入口）
+#### B-1. `jss_raw_files` — ⑤原本の索引（R2・pCloud への唯一の入口）
 
 ```sql
 CREATE TABLE jss_raw_files (
   sha256           TEXT PRIMARY KEY,      -- 64hex
-  r2_bucket        TEXT NOT NULL,         -- 'jp-stock-raw'
+  r2_bucket        TEXT NOT NULL,         -- 保管先。'jp-stock-raw' か 'pcloud:/kabulab-archive'（§3.6）
   r2_key           TEXT NOT NULL,         -- raw/...
   derived_key      TEXT,                  -- derived/...（無ければ NULL）
   derived_ext      TEXT,                  -- 'parquet' | 'txt'
@@ -1054,7 +1057,7 @@ CREATE INDEX idx_jss_raw_src_type  ON jss_raw_files(source, datatype, data_date 
 
 `url` と秒精度の `fetched_at` 履歴は R2 のカスタムメタデータに置き、D1 の1行を軽くする（行数が最も多いテーブルのため）。
 
-**書込順序**: R2 PUT が成功してから D1 INSERT。逆にすると「D1 に行があるのに R2 にオブジェクトが無い」＝索引が嘘をつく状態を作る。R2 → D1 なら最悪でも「未索引オブジェクト」で、無害かつ突合で拾える。
+**書込順序**: 保管先への保存が成功してから D1 INSERT。逆にすると「D1 に行があるのに実体が無い」＝索引が嘘をつく状態を作る。保管先 → D1 なら最悪でも「未索引ファイル」で、無害かつ突合で拾える。pCloud 保管分は週次の `pcloud_archive` が台帳の全行と実体を照合する（2026-12-12 の移行で実体の無い行が 47,538 件できていたのを 12-24 に発見したため）。
 
 **`doc_id` の充足が前提**: `doc_id` が NULL だと ④⇄⑤ の結合が成立しない。R2 キー設計の §3.2 を参照（`RawArtifact` への `doc_id` 追加が前提条件）。
 
@@ -2551,7 +2554,7 @@ converted CSV を600件サンプルした平均は 1,061行/doc・359 KB/doc。3
 | `GET /v1/supply/{code}` `?series&from&to` | R2 需給 per-code |
 | `GET /v1/supply/latest` `?data_type&limit&cursor` | D1 需給断面 |
 | `GET /v1/yutai/{code}` | D1 優待（**掲載文の列を SELECT しない**） |
-| `GET /v1/files/{sha256}/content` | R2 全バケット |
+| `GET /v1/files/{sha256}/content` | R2 保管の原本。pCloud 保管分は中身を返さず 404 `archived` |
 | `POST /v1/admin/freshness` | D1 鮮度 upsert |
 | `POST /v1/admin/cache/purge` | Cache API |
 
@@ -2592,7 +2595,7 @@ GET /v1/files/{sha256}/content?derived=1
 ```
 1. 原本索引を `sha256` 主キーで1行引く（走査1行）
 2. `license_tag` で配布可否を判定
-3. 不可なら **403 `license_denied`**、可なら R2 binding で `get()`
+3. 不可なら **403 `license_denied`**、pCloud 保管なら **404 `archived`**、R2 保管なら binding で `get()`
 4. ストリームをそのまま返す（**本文をメモリに読まない**。CPU ほぼ 0）
 
 返すヘッダ: `Content-Type` / `Content-Disposition` / `ETag`（= sha256） / `Cache-Control: public, max-age=31536000, immutable` / `X-JSS-License` / `X-JSS-Source` / `X-JSS-Attribution` / `X-JSS-Doc-Id` / `Accept-Ranges: bytes`。

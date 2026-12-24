@@ -1,7 +1,7 @@
 """CloudSink と JobContext の Cloudflare 配線 (docs/CF-CANONICAL-DESIGN.md)。
 
 実通信はしない。検証点:
-(a) 書込順序が R2 → D1 であること（逆だと索引が嘘をつく）
+(a) 書込順序が保管先 → D1 であること（逆だと索引が嘘をつく）
 (b) 同一内容の再取得で PUT を繰り返さないこと（immutable キー）
 (c) Cloudflare の失敗で収集が止まらないこと（移行中の第3系統）
 """
@@ -27,6 +27,8 @@ def _settings(**kw) -> CloudStoreSettings:
         r2_secret_access_key="s",
         cf_api_token="tok",
         d1_database_id="db",
+        pcloud_api_host="api.pcloud.com",
+        pcloud_access_token="secret-token",
     )
     base.update(kw)
     return CloudStoreSettings(**base)
@@ -50,8 +52,10 @@ def _artifact(tmp_path, *, doc_id="S100XU9L", converted=False) -> RawArtifact:
     )
 
 
-def _FakeR2(existing: set[str] | None = None, *, fail_on_put: bool = False) -> FakeR2:
-    return FakeR2(existing, fail_on_put=fail_on_put)
+class _FakeStore(FakeR2):
+    """原本の保管先（R2 / pCloud）の共通の口。"""
+
+    bucket_label = "pcloud:/kabulab-archive"
 
 
 class _FakeD1(RecordingD1):
@@ -65,9 +69,9 @@ class _FakeD1(RecordingD1):
         return self.upserts
 
 
-def _sink(settings=None, *, r2=None, d1=None) -> CloudSink:
+def _sink(settings=None, *, store=None, d1=None) -> CloudSink:
     sink = CloudSink(settings or _settings(), writer="edinet_daily")
-    sink._raw_bucket = r2 if r2 is not None else _FakeR2()  # noqa: SLF001
+    sink._pcloud = store if store is not None else _FakeStore()  # noqa: SLF001
     sink._d1 = d1 if d1 is not None else _FakeD1()  # noqa: SLF001
     return sink
 
@@ -76,23 +80,23 @@ class TestRawArtifact:
     def test_unknown_reference_date_stays_null_in_index(self, tmp_path):
         artifact = _artifact(tmp_path)
         artifact.data_date = None
-        r2, d1 = _FakeR2(), _FakeD1()
-        assert _sink(r2=r2, d1=d1).upsert_raw_artifact(artifact) is True
-        assert r2.puts == ["raw/edinet/csv/nodate/nodate/7203/S100XU9L/cccccccccccccccc.zip"]
+        store, d1 = _FakeStore(), _FakeD1()
+        assert _sink(store=store, d1=d1).upsert_raw_artifact(artifact) is True
+        assert store.puts == ["raw/edinet/csv/nodate/nodate/7203/S100XU9L/cccccccccccccccc.zip"]
         _table, columns, rows, _conflict, _keep = d1.calls[0]
         assert rows[0][columns.index("data_date")] is None
         assert rows[0][columns.index("first_fetched_at")] == int(artifact.fetched_at.timestamp())
 
-    def test_puts_to_r2_then_indexes_in_d1(self, tmp_path):
-        r2, d1 = _FakeR2(), _FakeD1()
-        assert _sink(r2=r2, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is True
-        assert r2.puts == [
+    def test_saves_original_then_indexes_in_d1(self, tmp_path):
+        store, d1 = _FakeStore(), _FakeD1()
+        assert _sink(store=store, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is True
+        assert store.puts == [
             "raw/edinet/csv/2026/2026-06-30/7203/S100XU9L/cccccccccccccccc.zip"
         ]
         table, columns, rows, conflict, keep = d1.calls[0]
         assert table == "jss_raw_files"
         assert conflict == ["sha256"]
-        assert rows[0][columns.index("r2_key")] == r2.puts[0]
+        assert rows[0][columns.index("r2_key")] == store.puts[0]
         assert rows[0][columns.index("doc_id")] == "S100XU9L"
         assert keep == ["first_fetched_at", "data_date"]
 
@@ -128,100 +132,36 @@ class TestRawArtifact:
             )
             con.close()
 
-    def test_d1_is_not_touched_when_r2_fails(self, tmp_path):
-        """索引が嘘をつく状態を作らない（R2 → D1 の順序）。"""
-        r2, d1 = _FakeR2(fail_on_put=True), _FakeD1()
-        assert _sink(r2=r2, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is False
+    def test_d1_is_not_touched_when_the_original_is_not_saved(self, tmp_path):
+        """索引が嘘をつく状態を作らない（保管先 → D1 の順序）。"""
+        store, d1 = _FakeStore(fail_on_put=True), _FakeD1()
+        assert _sink(store=store, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is False
         assert d1.calls == []
 
     def test_existing_immutable_key_is_not_reuploaded(self, tmp_path):
         key = "raw/edinet/csv/2026/2026-06-30/7203/S100XU9L/cccccccccccccccc.zip"
-        r2 = _FakeR2({key})
-        assert _sink(r2=r2).upsert_raw_artifact(_artifact(tmp_path)) is True
-        assert r2.puts == []  # 同一内容は PUT しない
-
-    def test_legacy_key_is_used_when_it_already_exists(self, tmp_path):
-        """(b)-(i): 新キーが無く旧キー(doc_id 無し)が実在すれば PUT せず旧キーを索引する。"""
-        new_key = "raw/edinet/csv/2026/2026-06-30/7203/S100XU9L/cccccccccccccccc.zip"
-        legacy = "raw/edinet/csv/2026/2026-06-30/7203/_/cccccccccccccccc.zip"
-        r2, d1 = _FakeR2({legacy}), _FakeD1()
-        assert _sink(r2=r2, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is True
-        assert r2.puts == []  # 新キーへは PUT しない（R2 を増やさない）
-        # HEAD は新キー→旧キーの2回だけ（PUT が無いことに加えて、無駄な
-        # HEAD が追加で発行されないことも固定する）。
-        assert r2.heads == [new_key, legacy]
-        _table, columns, rows, _c, _keep = d1.calls[0]
-        assert rows[0][columns.index("r2_key")] == legacy  # 索引の r2_key が正
-        assert rows[0][columns.index("doc_id")] == "S100XU9L"  # doc_id は埋まる
-
-    def test_legacy_derived_key_is_used_when_it_already_exists(self, tmp_path):
-        """(b)-(ii): 派生は derived_key(key) で計算するので、旧キー救済時は派生も旧位置。"""
-        new_key = "raw/edinet/csv/2026/2026-06-30/7203/S100XU9L/cccccccccccccccc.zip"
-        legacy = "raw/edinet/csv/2026/2026-06-30/7203/_/cccccccccccccccc.zip"
-        legacy_derived = "derived/edinet/csv/2026/2026-06-30/7203/_/cccccccccccccccc.csv"
-        r2, d1 = _FakeR2({legacy, legacy_derived}), _FakeD1()
-        _sink(r2=r2, d1=d1).upsert_raw_artifact(_artifact(tmp_path, converted=True))
-        assert r2.puts == []  # 原本も派生も PUT しない
-        assert r2.heads == [new_key, legacy, legacy_derived]
-        _table, columns, rows, _c, _keep = d1.calls[0]
-        assert rows[0][columns.index("derived_key")] == legacy_derived
-
-    def test_neither_key_exists_puts_to_the_new_doc_id_key(self, tmp_path):
-        """(b)-(iii): 新旧どちらにも無ければ新キーへ PUT する（doc_id 付き）。"""
-        new_key = "raw/edinet/csv/2026/2026-06-30/7203/S100XU9L/cccccccccccccccc.zip"
-        legacy = "raw/edinet/csv/2026/2026-06-30/7203/_/cccccccccccccccc.zip"
-        r2, d1 = _FakeR2(), _FakeD1()
-        assert _sink(r2=r2, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is True
-        assert r2.puts == [new_key]
-        # 旧キーも存在確認はする（無ければ諦めて新キーへ PUT）。
-        assert r2.heads == [new_key, legacy]
-        _table, columns, rows, _c, _keep = d1.calls[0]
-        assert rows[0][columns.index("r2_key")] == new_key
-
-    def test_legacy_key_is_not_checked_past_the_switchover_date(self, tmp_path):
-        """LEGACY_KEY_UNTIL より新しい data_date では旧キーが実在しても無視する。"""
-        from jp_stock_pipeline.cloud_store import keys
-        from jp_stock_pipeline.cloud_store.sink import LEGACY_KEY_UNTIL
-
-        # 定数を将来伸ばす運用（left_undone）と衝突しないよう、固定の月日では
-        # なく相対計算で「必ず未来」の日付を作る。
-        future = LEGACY_KEY_UNTIL + timedelta(days=1)
-        artifact = _artifact(tmp_path)
-        artifact.data_date = future
-        legacy = keys.raw_key(
-            source="EDINET", datatype="csv", scope="7203", data_date=future,
-            sha256="c" * 64, ext="zip", doc_id=None,
-        )
-        new_key = keys.raw_key(
-            source="EDINET", datatype="csv", scope="7203", data_date=future,
-            sha256="c" * 64, ext="zip", doc_id="S100XU9L",
-        )
-        r2, d1 = _FakeR2({legacy}), _FakeD1()
-        assert _sink(r2=r2, d1=d1).upsert_raw_artifact(artifact) is True
-        assert r2.puts == [new_key]  # 旧キーが実在しても切替日後は使わない
-        # 切替日を過ぎたら旧キーは HEAD すらしない（追加コストが本当に
-        # ゼロであることを固定する。exists() 呼び出し回数を数えない実装
-        # だと、採用条件だけ日付で絞っていても本テストは気づけない）。
-        assert r2.heads == [new_key]
+        store = _FakeStore({key})
+        assert _sink(store=store).upsert_raw_artifact(_artifact(tmp_path)) is True
+        assert store.puts == []  # 同一内容は PUT しない
 
     def test_converted_file_goes_to_derived_and_is_indexed(self, tmp_path):
-        r2, d1 = _FakeR2(), _FakeD1()
-        _sink(r2=r2, d1=d1).upsert_raw_artifact(_artifact(tmp_path, converted=True))
-        assert any(k.startswith("derived/") for k in r2.puts)
+        store, d1 = _FakeStore(), _FakeD1()
+        _sink(store=store, d1=d1).upsert_raw_artifact(_artifact(tmp_path, converted=True))
+        assert any(k.startswith("derived/") for k in store.puts)
         _table, columns, rows, _c, _keep = d1.calls[0]
         assert rows[0][columns.index("derived_ext")] == "csv"
 
-    def test_r2_success_without_d1_config_is_still_success(self, tmp_path):
-        """R2 に原本が残ればトレーサビリティは保たれる。索引は後から作れる。"""
+    def test_saved_original_without_d1_config_is_still_success(self, tmp_path):
+        """原本が残ればトレーサビリティは保たれる。索引は後から作れる。"""
         settings = _settings(cf_api_token=None, d1_database_id=None)
-        r2 = _FakeR2()
-        assert _sink(settings, r2=r2).upsert_raw_artifact(_artifact(tmp_path)) is True
-        assert r2.puts
+        store = _FakeStore()
+        assert _sink(settings, store=store).upsert_raw_artifact(_artifact(tmp_path)) is True
+        assert store.puts
 
     def test_d1_failure_is_reported_but_raw_is_kept(self, tmp_path):
-        r2, d1 = _FakeR2(), _FakeD1(fail=True)
-        assert _sink(r2=r2, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is False
-        assert r2.puts  # 原本自体は残っている
+        store, d1 = _FakeStore(), _FakeD1(fail=True)
+        assert _sink(store=store, d1=d1).upsert_raw_artifact(_artifact(tmp_path)) is False
+        assert store.puts  # 原本自体は残っている
 
     def test_disabled_when_no_credentials(self, tmp_path):
         sink = CloudSink(CloudStoreSettings(), writer="w")

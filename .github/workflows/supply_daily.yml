@@ -39,13 +39,16 @@ jobs:
           NOTION_DB_FINANCIALS: ${{ secrets.NOTION_DB_FINANCIALS }}
           NOTION_DB_DISCLOSURES: ${{ secrets.NOTION_DB_DISCLOSURES }}
           NOTION_DB_RAW_FILES: ${{ secrets.NOTION_DB_RAW_FILES }}
-          # Cloudflare 正本 (R2 + D1)。不足設定は取得前に停止。
+          # 正本 (D1) と原本の保管先 (品貸料率は R2、残高と銘柄一覧は pCloud)。
+          # 不足設定は取得前に停止。
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET_RAW: ${{ secrets.R2_BUCKET_RAW }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+          PCLOUD_API_HOST: ${{ secrets.PCLOUD_API_HOST }}
+          PCLOUD_ACCESS_TOKEN: ${{ secrets.PCLOUD_ACCESS_TOKEN }}
           SCHEDULED_AT: ${{ inputs.scheduled_at }}
         run: |
           set -euo pipefail

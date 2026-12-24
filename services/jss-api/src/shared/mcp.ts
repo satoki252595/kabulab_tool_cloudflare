@@ -344,8 +344,9 @@ export const TOOLS = [
   {
     name: "jp_raw_file",
     description:
-      "⑤原本ファイルのメタデータを SHA256 で引く。R2 のキー・サイズ・ライセンスを返す。" +
-      "実体は REST の /v1/files/{sha256}/content から取得する。",
+      "⑤原本ファイルのメタデータを SHA256 で引く。保管先・キー・サイズ・ライセンスを返す。" +
+      "R2 保管の実体は REST の /v1/files/{sha256}/content から取得できる。" +
+      "r2_bucket が pcloud: で始まる原本は pCloud 保管で、API からは中身を返さない。",
     inputSchema: {
       type: "object",
       properties: { sha256: { type: "string" } },

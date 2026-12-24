@@ -1,11 +1,12 @@
-"""pCloud HTTP JSON API クライアント (書類・ファイル系原本のアーカイブ先)。
+"""pCloud HTTP JSON API クライアント (画面・API が読まない原本と控えの保管先)。
 
-Cloudflare R2 の容量超過を防ぐため、EDINET / TDnet 等の書類・ZIP・派生ファイルを
-pCloud の専用ルート (既定: ``/kabulab-archive``) 配下へ保存する。
+R2 には画面・API が都度読むものだけを置き、それ以外は pCloud の専用ルート
+(既定: ``/kabulab-archive``) 配下へ R2 と同じキーで保存する。
 
 ルール2 (フォールバック禁止):
 - 認証失敗・予期せぬ API エラー・ネットワーク障害は黙って握りつぶさず `PCloudError` を送出する。
-- `exists()` は pCloud の明示的な not-found コード (2002 / 2005 / 2055) のみ `False` を返す。
+- 保存は pCloud が返す SHA-1 と手元の bytes が一致したときだけ成功とする。
+- `exists()` は pCloud の明示的な not-found コードのみ `False` を返す。
   2002 は「親ディレクトリの構成要素が存在しない」で、親が無い以上ファイルも
   存在しないことが確定するため not-found と同義 (2026-12-14〜17 に新規日付
   フォルダ配下の stat が全件このコードで失敗し TDnet/EDINET 原本保存が止まった)。
@@ -13,6 +14,7 @@ pCloud の専用ルート (既定: ``/kabulab-archive``) 配下へ保存する�
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import posixpath
 import time
@@ -28,8 +30,9 @@ logger = logging.getLogger(__name__)
 # pCloud API の「ファイル/ディレクトリが存在しない」エラーコード
 # https://docs.pcloud.com/errors/
 # 2002: A component of parent directory does not exist (親が無いので対象も無い)
-# 2005: Directory does not exist / 2055: File not found 相当
-_PCLOUD_NOT_FOUND_CODES = frozenset({2002, 2005, 2055})
+# 2005: Directory does not exist / 2055: File or folder not found (stat)
+# 2009: File not found (getfilelink / checksumfile)
+_PCLOUD_NOT_FOUND_CODES = frozenset({2002, 2005, 2009, 2055})
 
 # 一時障害としてリトライする HTTP ステータス
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
@@ -179,7 +182,11 @@ class PCloudStore:
         *,
         content_type: str = "application/octet-stream",
     ) -> None:
-        """バイト列を pCloud へアップロードする。"""
+        """バイト列を pCloud へアップロードし、保存後の SHA-1 を照合する。
+
+        同じパスに既存ファイルがあれば pCloud が新しい版で置き換える（旧版は
+        pCloud の版履歴に残る）。原本キーは SHA256 入りなので実際には起きない。
+        """
         path = self.full_path(key)
         parent = posixpath.dirname(path)
         filename = posixpath.basename(path)
@@ -200,6 +207,67 @@ class PCloudStore:
         metadata = payload.get("metadata")
         if not isinstance(metadata, list) or not metadata:
             raise PCloudError(f"pCloud uploadfile 応答に metadata がありません ({path})")
+        checksums = payload.get("checksums")
+        saved = checksums[0].get("sha1") if isinstance(checksums, list) and checksums else None
+        if saved != hashlib.sha1(data).hexdigest():
+            raise PCloudError(f"pCloud 保存後の SHA-1 が送った内容と一致しません ({path})")
+
+    def sha1(self, key: str) -> str | None:
+        """保存済みファイルの SHA-1。無ければ None。"""
+        path = self.full_path(key)
+        payload = self._request_json("GET", "checksumfile", params={"path": path})
+        code = payload.get("result")
+        if code in _PCLOUD_NOT_FOUND_CODES:
+            return None
+        value = payload.get("sha1")
+        if code != 0 or not isinstance(value, str) or not value:
+            raise PCloudError(f"pCloud checksumfile エラー ({path}): code={code} error={payload.get('error')}")
+        return value
+
+    def get_bytes(self, key: str) -> bytes | None:
+        """保存済みファイルの中身。無ければ None (R2Store.get_bytes と同じ約束)。"""
+        path = self.full_path(key)
+        payload = self._request_json("GET", "getfilelink", params={"path": path})
+        code = payload.get("result")
+        if code in _PCLOUD_NOT_FOUND_CODES:
+            return None
+        hosts, link = payload.get("hosts"), payload.get("path")
+        if code != 0 or not isinstance(hosts, list) or not hosts or not isinstance(link, str):
+            raise PCloudError(f"pCloud getfilelink エラー ({path}): code={code} error={payload.get('error')}")
+        try:
+            # 配信ホストは API ホストと別なので、認証ヘッダは送らない。
+            resp = self._session.request("GET", f"https://{hosts[0]}{link}", timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise PCloudError(f"pCloud ダウンロード通信失敗 ({path}): {exc}") from exc
+        if resp.status_code != 200:
+            raise PCloudError(f"pCloud ダウンロード HTTP {resp.status_code} ({path})")
+        if len(resp.content) != payload.get("size"):
+            raise PCloudError(f"pCloud ダウンロードのサイズが不一致 ({path})")
+        return resp.content
+
+    def list_files(self, prefix: str) -> dict[str, int]:
+        """prefix 配下の全ファイルの key -> サイズ。フォルダが無ければ空。"""
+        root = _normalize_key(prefix).rstrip("/")
+        payload = self._request_json(
+            "GET", "listfolder",
+            params={"path": self.full_path(root), "recursive": 1, "nothumbs": 1},
+        )
+        code = payload.get("result")
+        if code in _PCLOUD_NOT_FOUND_CODES:
+            return {}
+        if code != 0 or not isinstance(payload.get("metadata"), dict):
+            raise PCloudError(f"pCloud listfolder エラー ({root}): code={code} error={payload.get('error')}")
+        files: dict[str, int] = {}
+        pending = [(root, payload["metadata"])]
+        while pending:
+            folder, node = pending.pop()
+            for child in node.get("contents") or []:
+                path = f"{folder}/{child['name']}"
+                if child.get("isfolder"):
+                    pending.append((path, child))
+                else:
+                    files[path] = int(child["size"])
+        return files
 
 
 __all__ = ["PCloudError", "PCloudStore"]

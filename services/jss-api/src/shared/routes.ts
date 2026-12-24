@@ -370,7 +370,11 @@ export function mountCommon(app: Hono<{ Bindings: AnyEnv }>) {
     const useDerived = c.req.query("derived") === "1";
     const key = String((useDerived ? row.derived_key : row.r2_key) ?? "");
     if (!key) return c.json(errorBody("その形式は存在しない", "not_found"), 404);
-    // 原本は jp-stock-raw にしか無い。SUPPLY を参照しないので公開面でも安全。
+    // 画面・API が読まない原本は R2 に無い。所在は /v1/files/:sha256 が返す。
+    if (String(row.r2_bucket).startsWith("pcloud:")) {
+      return c.json(errorBody("この原本は pCloud に保管しており、API からは中身を返さない", "archived"), 404);
+    }
+    // R2 の原本は jp-stock-raw にしか無い。SUPPLY を参照しないので公開面でも安全。
     const object = await c.env.RAW.get(key);
     if (!object) return c.json(errorBody("R2 に実体が無い", "not_found"), 404);
     return new Response(object.body, {

@@ -44,6 +44,11 @@
    - 保存は `tdnet_hourly` と同じ関数を通す。既存行より古い開示は上書きしない（開示日時の比較）。
    - 過去分は `gh workflow run tdnet-xbrl-backfill.yml -f since=YYYY-MM-DD -f until=YYYY-MM-DD -f shards=3 -f budget_min=330`。処理済みは台帳で分かるので、同じ指定の再実行で続きから始まる。
 
+10. 原本と控えの置き場所は「画面・APIが都度読むものはR2、それ以外はpCloud」とする（正本は [設計書 §3.6](CF-CANONICAL-DESIGN.md)）。
+   - 原本は取得時に `cloud_store/sink.py` が振り分ける。`--require-cloud` のジョブはpCloudの設定が無ければ開始前に止まる。保存はpCloudが返すSHA-1と手元の内容が一致したときだけ成功とする。
+   - `pcloud-archive.yml`（毎週日曜05:20 JST、GitHub schedule）が、完了から7日たったNotion更新の控えをpCloudへ写し、pCloud保管とされている台帳の全行について実体の有無とサイズを照合し、目録（`目録/*.csv`）を作り直す。書類名はEDINETの提出一覧の原本とTDnetの開示一覧から引き、分からないものは空欄のままにする。
+   - R2からの削除はこのジョブでは行わない。
+
 ## 欠測の定点監視と自動再取得
 
 定点監視は既存の `ops_check`（日次 23:30 JST、全日次ジョブ完了後）が担う。`freshness_probe` が実表を測り、`ops_check` が SLO・カバレッジ・欠け日を判定して、違反は SLO 違反 Issue へ出す。2026-11-24 の実測では検知自体は機能していた（11 項目を検知）が、対処が Issue へのコメント蓄積だけで欠測が残り続けていたため、再取得を接続した。
