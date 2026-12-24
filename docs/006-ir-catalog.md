@@ -60,6 +60,9 @@ M&A・資本提携 / 月次・速報 / 重要事象(調査等) / 上場・市場
 表題だけで方向が確定しない一部タグに限り、開示 PDF 本文を取得して
 ポジ/ネガを **OSS 軽量実装** で判定する (クラウド AI API 不使用)。テキスト
 抽出は `unpdf`、判定は `dispatch.ts` が `primary_tag` でエンジンを振り分ける。
+日本語の文字対応表 (CMap) は `unpdf` に入っておらず、渡さないと対応表を名前だけで
+参照する PDF の文字が例外もなく消えるため、`pdfjs-dist` の公式の表を渡す。
+`unpdf` を上げるときは中の pdf.js と `pdfjs-dist` の版をそろえる (試験で固定)。
 
 | 対象タグ | エンジン | 方式 |
 |---|---|---|
@@ -71,7 +74,7 @@ M&A・資本提携 / 月次・速報 / 重要事象(調査等) / 上場・市場
 - 出力: `positive` / `negative` / `mixed` / `unknown` / `skipped`、`score` (-1.0〜+1.0)、`method` (rule_v1/dict_v1)。
 - **表題で方向確定済**のタグ (上方修正 / 下方修正 / 増配 / 減配・無配 / 自社株買い / 自己株式の消却 等) や判定不要タグ・未分類は `skipped`。PDF が画像化/抽出 0 文字なら `unknown`。**架空の positive/negative で埋めない** (ルール1/2)。
 - ingest 経路 (`ingest.ts`) で算出し DB の `pdf_sentiment*` 4 列へ保存。既存行の再判定は `pnpm ir:backfill -- --rejudge-pdf-sentiment` (terminal でない行を再評価)。
-- 判定用に抽出した本文テキストは同じバイト列を使い回して `ir_disclosure_texts` へ原文保存する (二重取得なし。要約・言い換えなし)。`pdf_text_status` (ok / no_text / error、未処理 NULL) で保存結果を追う。再埋め戻しも `--rejudge-pdf-sentiment` で回収する (ただし TDnet は PDF を ~31 日で purge するため古い開示の本文は取得不能 = 行なし)。
+- 判定用に抽出した本文テキストは同じバイト列を使い回して `ir_disclosure_texts` へ原文保存する (二重取得なし。要約・言い換えなし)。`pdf_text_status` (ok / no_text / error、未処理 NULL) で保存結果を追い、error は日次の遡及と `ir-pdf-backfill` が拾い直す。再埋め戻しも `--rejudge-pdf-sentiment` で回収する (ただし TDnet は PDF を ~31 日で purge するため古い開示の本文は取得不能 = 行なし)。
 
 ## DB スキーマ (`ir_disclosures`)
 

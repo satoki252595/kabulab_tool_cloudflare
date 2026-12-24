@@ -19,7 +19,7 @@
  * 一次保管・読戻しの失敗は D1 書込前に throw。二次記録・D1 反映の
  * 例外も呼出元へ伝播し、CLI の失敗と後続取得の停止につなげる。
  */
-import { and, asc, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
   recordPrimaryData,
   verifyArchivedAttachments,
@@ -39,6 +39,7 @@ import { sha256HexBytes } from "../../../../src/shared/sha256.js";
 import { classify, notionTagOptions, buffettCodeUrl } from "./classify.js";
 import { companyCodeToTicker, type TdnetItemRaw } from "./tdnet/types.js";
 import { classifyPdfSentimentWithText } from "./pdf-sentiment/index.js";
+import { assertCMapsReadable } from "./pdf-sentiment/extract-text.js";
 import { recordIrPdfAbsences } from "./ir-pdf-absence.js";
 
 export interface IngestOptions {
@@ -759,7 +760,7 @@ export function storedToByStockRow(p: typeof disclosures.$inferSelect, ticker: s
 /** PDF か本文がまだ揃っていない行。日次の遡及と過去分の補完で同じ条件を使う。 */
 export function unsavedDisclosureCondition() {
   return or(isNull(disclosures.notionPageId), eq(disclosures.notionPageId, ""),
-    isNull(disclosures.pdfTextStatus), eq(disclosures.pdfTextStatus, "pending"),
+    isNull(disclosures.pdfTextStatus), inArray(disclosures.pdfTextStatus, ["pending", "error"]),
     and(eq(disclosures.pdfTextStatus, "ok"), sql`not exists (select 1 from ir_disclosure_texts text where text.disclosure_id = ${disclosures.id})`));
 }
 
@@ -814,6 +815,8 @@ export async function archiveDisclosuresByStock(
   const wantsNotion = opts.notionByStock === true
     && (byStockRows.length > 0 || opts.unsavedLookbackDays !== undefined);
   if (wantsNotion) {
+    // 判定中の例外は「本文なし」として保存されるため、環境の不備は1件も書く前に止める。
+    await assertCMapsReadable();
     if (opts.rejudgePdfSentiment === true && opts.unsavedLookbackDays !== undefined) {
       throw new Error("PDF再判定と未保存IRの遡及は同時に指定できません");
     }
@@ -837,8 +840,7 @@ export async function archiveDisclosuresByStock(
       .from(disclosures).leftJoin(disclosureTexts, eq(disclosureTexts.disclosureId, disclosures.id))
       .where(sql`${disclosures.tdnetId} IN (SELECT value FROM json_each(${JSON.stringify(candidateKeys)}))`);
     const currentByKey = new Map(current.map(r => [r.key, r]));
-    const recoverable = new Map(current.filter(r => hasArchivedPage(r.pageId) &&
-      (r.status === null || r.status === "pending" || (r.status === "ok" && r.textId === null)))
+    const recoverable = new Map(current.filter(r => hasArchivedPage(r.pageId) && pdfTextNeedsSave(r.status, r.textId))
       .map(r => [r.key, r.pageId!]));
     const archivedKeys = new Set(
       [...currentByKey.entries()]

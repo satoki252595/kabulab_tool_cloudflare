@@ -76,14 +76,15 @@ beforeEach(() => {
 describe("過去の適時開示の PDF・本文の補完", () => {
   it("期間内で PDF か本文が揃っていない開示だけを、銘柄ごとに古い順で埋め、次の実行では対象が無くなる", async () => {
     add("b2", 1, "2026-06-10"); add("b1", 1, "2026-05-10");
-    add("text-missing", 2, "2026-05-20", { page: "saved-page" });
+    add("text-missing", 2, "2026-05-20", { page: "saved-page" }); add("text-error", 2, "2026-05-23", { page: "error-page", status: "error" });
     add("done", 2, "2026-05-21", { page: "p", status: "ok", text: "本文" }); add("no-text", 2, "2026-05-22", { page: "p", status: "no_text" });
     add("before", 1, "2026-04-30"); add("after", 1, "2026-09-01"); add("outside", 9, "2026-06-01");
     const result = await run();
-    expect(sent()).toEqual([["b1", "b2"], ["text-missing"]]);
-    expect(result).toMatchObject({ targets: { stocks: 2, disclosures: 3 }, processed: { stocks: 2, disclosures: 3 }, created: 2, completed: 1, noFile: 0, failures: [], reachedDeadline: false });
+    expect(sent()).toEqual([["b1", "b2"], ["text-missing", "text-error"]]);
+    expect(result).toMatchObject({ targets: { stocks: 2, disclosures: 4 }, processed: { stocks: 2, disclosures: 4 }, created: 2, completed: 2, noFile: 0, failures: [], reachedDeadline: false });
     expect(stored("b1")).toEqual({ page: "page-b1", status: "ok", text: "本文b1" });
     expect(stored("text-missing")).toEqual({ page: "saved-page", status: "ok", text: "本文text-missing" });
+    expect(stored("text-error")).toEqual({ page: "error-page", status: "ok", text: "本文text-error" });
     for (const id of ["before", "after", "outside"]) expect(stored(id)).toMatchObject({ page: null });
     expect((await run()).targets).toEqual({ stocks: 0, disclosures: 0 });
   });
