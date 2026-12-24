@@ -50,7 +50,8 @@ const WINDOW_DAYS = 7;
  * 40 日は「まだ TDnet にありうる」上限（確定で消えていた 41 日の手前）。
  * 一覧取得もこの日数まで広げる。D1 へ書くのは直近 WINDOW_DAYS の全件と、
  * それより前で D1 に行が無い母集団内の開示だけ。40 日を超えては取らない。
- * pipeline の ops_check.IR_PDF_RETAIN_DAYS と同じ値。
+ * 40 日を過ぎた未保存の PDF・本文は JPX に残る原本から scripts/sync/ir-pdf-backfill.ts
+ * （`ir-pdf-backfill.yml`、毎日 00:10 JST）が埋める。
  */
 export const TDNET_PDF_RETAIN_DAYS = 40;
 /**

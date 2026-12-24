@@ -676,10 +676,7 @@ export async function resumeNotionByStock(
     if (ticker === null || codeToId.get(ticker) !== p.stockId) {
       throw new Error(`TDnet 保存行の銘柄対応が不一致: ${p.tdnetId}`);
     }
-    return {key: p.tdnetId, ticker, companyName: p.companyName,
-      companyUrl: buffettCodeUrl(ticker), tags: p.tags, primaryTag: p.primaryTag,
-      pubdate: p.pubdate.toISOString(), title: p.title,
-      documentUrl: p.documentUrl, markets: p.marketsString};
+    return storedToByStockRow(p, ticker);
   });
   if (exact !== undefined && Date.now() >= exact.deadlineMs) throw new Error("TDnet 単一再開の絶対締切です。");
   console.info(`[ir-tdnet] 保存済み二次入力 ${rows.length}件（一覧取得0）`);
@@ -743,6 +740,29 @@ export function selectNotionArchiveRows(input: {
   };
 }
 
+/** D1 に保存済みの開示 1 行を、Notion の銘柄別行へ渡す形にする。 */
+export function storedToByStockRow(p: typeof disclosures.$inferSelect, ticker: string): ByStockRow {
+  return {
+    key: p.tdnetId,
+    ticker,
+    companyName: p.companyName,
+    companyUrl: buffettCodeUrl(ticker),
+    tags: p.tags,
+    primaryTag: p.primaryTag,
+    pubdate: p.pubdate.toISOString(),
+    title: p.title,
+    documentUrl: p.documentUrl,
+    markets: p.marketsString,
+  };
+}
+
+/** PDF か本文がまだ揃っていない行。日次の遡及と過去分の補完で同じ条件を使う。 */
+export function unsavedDisclosureCondition() {
+  return or(isNull(disclosures.notionPageId), eq(disclosures.notionPageId, ""),
+    isNull(disclosures.pdfTextStatus), eq(disclosures.pdfTextStatus, "pending"),
+    and(eq(disclosures.pdfTextStatus, "ok"), sql`not exists (select 1 from ir_disclosure_texts text where text.disclosure_id = ${disclosures.id})`));
+}
+
 async function loadUnsavedDisclosures(
   db: Database,
   codeToId: Map<string, number>,
@@ -760,9 +780,7 @@ async function loadUnsavedDisclosures(
       and(
         gte(disclosures.pubdate, cutoff),
         sql`${disclosures.stockId} IN (SELECT value FROM json_each(${JSON.stringify([...codeToId.values()])}))`,
-        or(isNull(disclosures.notionPageId), eq(disclosures.notionPageId, ""),
-          isNull(disclosures.pdfTextStatus), eq(disclosures.pdfTextStatus, "pending"),
-          and(eq(disclosures.pdfTextStatus, "ok"), sql`not exists (select 1 from ir_disclosure_texts text where text.disclosure_id = ${disclosures.id})`))
+        unsavedDisclosureCondition()
       )
     )
     .orderBy(asc(disclosures.pubdate), asc(disclosures.tdnetId));
@@ -781,26 +799,16 @@ async function loadUnsavedDisclosures(
     if (stockId !== p.stockId) {
       throw new Error(`未保存IRの銘柄対応が不一致: ${p.tdnetId}`);
     }
-    rows.push({
-      key: p.tdnetId,
-      ticker,
-      companyName: p.companyName,
-      companyUrl: buffettCodeUrl(ticker),
-      tags: p.tags,
-      primaryTag: p.primaryTag,
-      pubdate: p.pubdate.toISOString(),
-      title: p.title,
-      documentUrl: p.documentUrl,
-      markets: p.marketsString,
-    });
+    rows.push(storedToByStockRow(p, ticker));
   }
   logIrPdfIncident("universe-excluded", outsideUniverse);
   return rows;
 }
 
-async function archiveDisclosuresByStock(
+export async function archiveDisclosuresByStock(
   db: Database, byStockRows: ByStockRow[],
   opts: Pick<IngestOptions, "notionByStock" | "notionByStockBudgetMs" | "notionByStockDeadlineMs" | "rejudgePdfSentiment" | "unsavedLookbackDays" | "codeToId">
+    & { onRowStart?: (key: string) => void }
 ): Promise<IngestResult["notionByStock"]> {
   let notionByStock: IngestResult["notionByStock"] = null;
   const wantsNotion = opts.notionByStock === true
@@ -887,6 +895,7 @@ async function archiveDisclosuresByStock(
         rows: selected.rows,
         stockPageCache: irNotionStockPageCache(db),
         deadlineMs: phaseDeadline,
+        onRowStart: opts.onRowStart,
         onPagePersisted: (key, pageId) => {
           if (currentByKey.get(key)?.pageId !== pageId) pageIdMap.set(key, pageId);
         },

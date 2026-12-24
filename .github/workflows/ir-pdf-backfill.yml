@@ -1,0 +1,89 @@
+# 適時開示の PDF と本文のうち、まだ揃っていないものを埋める。
+#
+# 平日 19:00 の catchup は公開から 40 日以内の未保存だけを 25 分の予算で拾う。決算が
+# 集中した時期にあふれた分と、一覧だけ先に入れた過去分はここで埋める（対象の決め方・
+# 取得元・止め方は services/ir-catalog/src/services/disclosure-backfill.ts 冒頭を参照）。
+#
+# 起動は GitHub schedule (15:10 UTC = 00:10 JST、毎日)。夕方からの取込と 23:30 の点検の
+# 後、05:40 の開示書類の補完より前に置く。対象が無い日は数分で終わる。
+#
+# 銘柄で分担した 3 つの job が並ぶ。Notion の通信は合計で 1 job 分（2.5 回/秒）に収める。
+# 1 job は最長 6 時間（GitHub の上限）。終わらなければ次回が続きから始める。
+name: ir_pdf_backfill
+
+on:
+  schedule:
+    - cron: "10 15 * * *"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "開示日の開始 YYYY-MM-DD。空なら 2026-04-01"
+        type: string
+        default: ""
+      until:
+        description: "開示日の終了 YYYY-MM-DD (その日を含む)。空なら前日"
+        type: string
+        default: ""
+      limit:
+        description: "job ごとに処理する件数の目安。空なら全件"
+        type: string
+        default: ""
+      budget_min:
+        description: "job ごとに新しい開示へ進む時間の上限（分、最大 330）"
+        type: string
+        default: "270"
+
+concurrency:
+  group: ir_pdf_backfill
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+  issues: write # 失敗時に Issue を立てるため
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/3", "2/3", "3/3"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run ir_pdf_backfill
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_ARCHIVE_PAGE_ID: ${{ secrets.NOTION_ARCHIVE_PAGE_ID }}
+          NOTION_MAX_RPS: "0.83"
+          SHARD: ${{ matrix.shard }}
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+          LIMIT: ${{ inputs.limit }}
+          BUDGET_MIN: ${{ inputs.budget_min }}
+        run: |
+          set -euo pipefail
+          # 値の検査は CLI が行う。空の指定は渡さず、CLI の既定に任せる。
+          args=("--shard=$SHARD")
+          [ -z "${SINCE:-}" ] || args+=("--since=$SINCE")
+          [ -z "${UNTIL:-}" ] || args+=("--until=$UNTIL")
+          [ -z "${LIMIT:-}" ] || args+=("--limit=$LIMIT")
+          [ -z "${BUDGET_MIN:-}" ] || args+=("--budget-min=$BUDGET_MIN")
+          pnpm ingest:ir-pdf-backfill "${args[@]}"
+
+      - name: 失敗したら Issue を立てる
+        if: failure()
+        uses: ./.github/actions/notify-failure
+        with:
+          title: "[ジョブ失敗] ${{ github.workflow }}"
+          summary: "${{ github.workflow }} が失敗しました。"
