@@ -140,14 +140,14 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
     expect(vi.mocked(notionRequest).mock.calls.filter(([m, p]) => m === "PATCH" && p === "/pages/existing")).toHaveLength(mode === "rejudge" ? 1 : 0);
   });
 
-  it.each(["missing", "different_page", "nonterminal", "unavailable"])("保存本文復旧の %s は上流取得や値補作へ流れない", async (mode) => {
+  it.each(["missing", "different_page", "nonterminal"])("保存本文復旧の %s は上流取得や値補作へ流れない", async (mode) => {
     const base = vi.mocked(notionRequest).getMockImplementation()!;
     vi.mocked(notionRequest).mockImplementation(async (method, path, body) => {
       if (path.endsWith("/query")) return {results: mode === "missing" ? [] : [{
         id: mode === "different_page" ? "other" : "existing", properties: {
           "TDnet ID": {rich_text: [{plain_text: row.key}]},
-          "IR資料状態": {select: {name: mode === "nonterminal" ? "error" : mode === "unavailable" ? "unavailable" : "uploaded"}},
-          "IR資料": {files: mode === "unavailable" ? [] : [{name: "real.pdf"}]},
+          "IR資料状態": {select: {name: mode === "nonterminal" ? "error" : "uploaded"}},
+          "IR資料": {files: [{name: "real.pdf"}]},
         },
       }], has_more: false} as never;
       return base(method, path, body);
@@ -156,8 +156,7 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
     const {upsertDisclosuresByStock} = await import("./dataset.js");
     const result = upsertDisclosuresByStock({service: "test", tagOptions: [], rows: [row],
       classifyPdf: vi.fn(), onPdfClassified: classified, recoverPdfTextPages: new Map([[row.key, "existing"]])});
-    if (mode === "unavailable") expect((await result).skippedExisting).toBe(1);
-    else await expect(result).rejects.toThrow("ir_pdf_recovery_source_unqualified");
+    await expect(result).rejects.toThrow("ir_pdf_recovery_source_unqualified");
     expect(fetch).not.toHaveBeenCalled(); expect(uploadFile).not.toHaveBeenCalled();
     expect(classified).not.toHaveBeenCalled();
     expect(vi.mocked(notionRequest).mock.calls.some(([m,p]) => (m === "POST" && p === "/pages") || m === "PATCH")).toBe(false);
@@ -192,7 +191,7 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
   });
 
   function notionTerminalPage(
-    pageId: string, tdnetId: string, status: "uploaded" | "unavailable", documentUrl = row.documentUrl
+    pageId: string, tdnetId: string, status: "uploaded" | "unavailable" | "error", documentUrl = row.documentUrl
   ) {
     return {
       id: pageId,
@@ -206,6 +205,65 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
       },
     };
   }
+
+  describe.each(["unavailable", "error"] as const)("PDF を取れず状態だけ残ったページ (%s)", (status) => {
+    async function retry(recover: boolean) {
+      const base = vi.mocked(notionRequest).getMockImplementation()!;
+      vi.mocked(notionRequest).mockImplementation(async (method, path, body) => path.endsWith("/query")
+        ? { results: [notionTerminalPage("existing", row.key, status)], has_more: false } as never
+        : base(method, path, body));
+      const persisted = vi.fn();
+      const classified = vi.fn();
+      const { upsertDisclosuresByStock } = await import("./dataset.js");
+      const result = await upsertDisclosuresByStock({ service: "without-pdf", tagOptions: [], rows: [row],
+        classifyPdf: async (bytes) => ({ sentiment: "unknown", method: null, score: null, text: new TextDecoder().decode(bytes) }),
+        onPagePersisted: persisted, onPdfClassified: classified, pendingPdfTextKeys: new Set([row.key]),
+        ...(recover ? { recoverPdfTextPages: new Map([[row.key, "existing"]]) } : {}) });
+      const writes = vi.mocked(notionRequest).mock.calls.filter(([method, path]) =>
+        (method === "POST" && path === "/pages") || (method === "PATCH" && path.startsWith("/pages/")));
+      return { result, persisted, classified, writes };
+    }
+
+    it.each([true, false])("発行元から取り直し、同じページへ添付して本文を返す (D1の紐づけ=%s)", async (recover) => {
+      pageError = null;
+      const { result, persisted, classified, writes } = await retry(recover);
+      expect(result).toMatchObject({ created: 0, updated: 1, skippedExisting: 0, skippedNoFile: 0, unavailableKeys: [] });
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([row.documentUrl]);
+      expect(writes.map(([method, path]) => [method, path])).toEqual([["PATCH", "/pages/existing"]]);
+      expect(writes[0][2]).toMatchObject({ properties: { IR資料状態: { select: { name: "uploaded" } },
+        IR資料: { files: [{ type: "file_upload", file_upload: { id: "upload" } }] } } });
+      expect(verifyArchivedAttachments).toHaveBeenCalledTimes(1);
+      expect(persisted).toHaveBeenCalledWith(row.key, "existing");
+      expect(classified).toHaveBeenCalledWith(row.key, expect.objectContaining({ text: "%PDF-test" }));
+    });
+
+    it("取り直しても同じ結果ならページを書き換えず、不在は観測として返す", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: status === "unavailable" ? 404 : 503 })));
+      const { result, persisted, classified, writes } = await retry(true);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ updated: 0, skippedExisting: 0, skippedNoFile: 1, skippedNoFileKeys: [row.key],
+        unavailableKeys: status === "unavailable" ? [row.key] : [] });
+      expect(writes).toEqual([]);
+      expect(persisted).not.toHaveBeenCalled();
+      expect(classified).not.toHaveBeenCalled();
+    });
+  });
+
+  it("前回は一時的な失敗だったページで原本が無いと分かれば、状態だけを書き直す", async () => {
+    pageError = null;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
+    const base = vi.mocked(notionRequest).getMockImplementation()!;
+    vi.mocked(notionRequest).mockImplementation(async (method, path, body) => path.endsWith("/query")
+      ? { results: [notionTerminalPage("existing", row.key, "error")], has_more: false } as never
+      : base(method, path, body));
+    const { upsertDisclosuresByStock } = await import("./dataset.js");
+    const result = await upsertDisclosuresByStock({ service: "without-pdf", tagOptions: [], rows: [row] });
+    expect(result).toMatchObject({ updated: 1, skippedNoFile: 0, unavailableKeys: [row.key] });
+    const patches = vi.mocked(notionRequest).mock.calls.filter(([method, path]) => method === "PATCH" && path === "/pages/existing");
+    expect(patches).toHaveLength(1);
+    expect(patches[0][2]).toMatchObject({ properties: { IR資料状態: { select: { name: "unavailable" } } } });
+    expect((patches[0][2] as { properties: Record<string, unknown> }).properties).not.toHaveProperty("IR資料");
+  });
 
   /** 発行元の URL ごとに中身の違う PDF を返し、作ったページを p1, p2 … と数える。 */
   function stubSeparateDocuments(existing: unknown[]) {

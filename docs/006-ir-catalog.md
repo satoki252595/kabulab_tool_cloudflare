@@ -159,7 +159,11 @@ TDnet ID[rich_text=冪等キー]。TDnet ID だけが変わって載り直した
 
 状態の意味と再実行収束:
 - `uploaded` … PDF 実体添付済 (終端・再実行 skip)
-- `unavailable` … 原本が恒久不在 (404/非PDF。再取得しても不変=終端)
+- `unavailable` … 前の回では、どちらの取得元にも原本が無かった (404/非PDF)。
+  本文が未保存のうちは次の回が取り直し、同じ結果ならページは書き換えない。両方に
+  無いことの確定は D1 の不在台帳 `ir_pdf_source_absence` が行う (3日以上・48時間以上)。
+  2026-05-20 の取込は TDnet だけを見て作ったため、4-01〜4-10の開示約1,550件に
+  この状態が付いたが、原本は JPX に残っている (2026-12-25 に終端の扱いをやめた)
 - `too_large` … WS ファイル上限超過 (終端)
 - `error` … **一過性失敗** (原本側 5xx/429/timeout/network、または
   Notion 側エッジ遮断が client.ts 再試行後も継続)。**再実行で再取得・
@@ -220,7 +224,7 @@ backfill は無制限 (再開可能)。Notion 通信は
   「PDF推定」は確定でない旨と「AI API 不使用 (利用料 0)」をバルーンで明記。
 - `/signals` 全銘柄横断の高シグナル一覧。
 - `/file/:tdnetId` 開示 PDF の Worker プロキシ。Notionの単一hosted実添付→catalog原URL→同社・同公式PDF名のJPX原本を使う。external／複数添付はNotion保管へ昇格しない。JPX候補はcatalog会社コードと、catalog URL／実redirect先の18桁PDF名からだけ作り、7桁catalog IDや別会社・別期の資料から推測しない。JPXのredirectは追わない。PDF magic・20,000,000B以内・実SHA256を検査し、`X-IR-*`にschema `ir-pdf-provenance-v1`、catalog ID／会社コード／公式PDF ID（実URLで判明した場合のみ）／原公表日時／実取得日時／取得元／公開URL／PDF bytes・SHA／先行経路の失敗codeを返す。Notion署名URLは返さない。全経路失敗はHTTP502と同schemaの`unavailable`／`transient`・安全な取得元別code／HTTP statusを本文と許可headerへ返し、失敗本文を保存しないconsumerも分類を保持できる。古い決算へ差し替えない。
-- 既存Notion保管は大容量の従来取得・upload上限を維持し、同じJPX URL resolverだけを再利用する。新JPX取得は同じ子DB行の`IR取得来歴` rich_text（1900字以内JSON、schema `ir-pdf-archive-provenance-v1`）へcatalog ID／会社コード／公表日時／同社JPX実URL／公式18桁ID／初回取得日時／実PDF SHA・bytesを保存する。既存不足列PATCHを使い、新DBは作らない。資料URL・旧終端行を変更せず、添付全bytesと来歴fresh GETの一致後だけ既存D1 callbackを許可する。proxyは再取得したhosted bytesと来歴のidentity・時刻・SHAを照合し、`X-IR-Archive-Provenance`で公開originだけ返す。矛盾は停止、来歴の無い旧添付は未報告のまま。既存の表題／公開時刻aliasで今回catalog IDと保存origin IDが異なる場合、`archive_catalog_alias`／`X-IR-Archive-Catalog-ID`で区別して502を返す。同一PDF版の追加証拠が無いaliasを今回要求原本の取得成功・財務検証へ昇格しない。[Notion file種別](https://developers.notion.com/reference/file-object)／[rich_textと上限](https://developers.notion.com/reference/request-limits)確認日2026-10-11。
+- 既存Notion保管は大容量の従来取得・upload上限を維持し、同じJPX URL resolverだけを再利用する。新JPX取得は同じ子DB行の`IR取得来歴` rich_text（1900字以内JSON、schema `ir-pdf-archive-provenance-v1`）へcatalog ID／会社コード／公表日時／同社JPX実URL／公式18桁ID／初回取得日時／実PDF SHA・bytesを保存する。既存不足列PATCHを使い、新DBは作らない。資料URLと添付済みの行は変更せず、添付全bytesと来歴fresh GETの一致後だけ既存D1 callbackを許可する。proxyは再取得したhosted bytesと来歴のidentity・時刻・SHAを照合し、`X-IR-Archive-Provenance`で公開originだけ返す。矛盾は停止、来歴の無い旧添付は未報告のまま。既存の表題／公開時刻aliasで今回catalog IDと保存origin IDが異なる場合、`archive_catalog_alias`／`X-IR-Archive-Catalog-ID`で区別して502を返す。同一PDF版の追加証拠が無いaliasを今回要求原本の取得成功・財務検証へ昇格しない。[Notion file種別](https://developers.notion.com/reference/file-object)／[rich_textと上限](https://developers.notion.com/reference/request-limits)確認日2026-10-11。
 - `/api/stock/:code` JSON。
 - デザインは共通 Editorial Swiss Grid (`src/shared/design.ts`)。
 

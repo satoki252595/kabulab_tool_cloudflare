@@ -21,8 +21,8 @@
  * (現運用は直近 ~1ヶ月)。冪等・再開可能にして、TDnet API へは追加負荷
  * を与えない (一次データ取得時の items を再利用)。
  *
- * 冪等: 親=ticker、子行=TDnet ID で既存判定。uploaded/unavailable/
- * too_large は終端 skip、error/未添付は PATCH 更新で再実行収束。
+ * 冪等: 親=ticker、子行=TDnet ID で既存判定。uploaded/too_large は終端
+ * skip、error/unavailable/未添付は取り直して PATCH 更新で再実行収束。
  * 本文が未保存の終端は、同じ回で保管済み PDF から本文を戻す
  * （TDnet ID だけが違う同じ原本のページも含む。発行元には取りに行かない）。
  * 捏造・既定値埋めはしない (ルール2)。
@@ -201,9 +201,10 @@ export interface ByStockResult {
   skippedExisting: number;
   /**
    * 新規行で物理 PDF を添付できず作成しなかった件数。
-   * - TDnet purge 済 (unavailable=終端) の過去開示
-   * - 一過性失敗 (transient) で今回は PDF が取れなかった新規開示
+   * - 両方の取得元に原本が無い (unavailable) 開示
+   * - 一過性失敗 (transient) で今回は PDF が取れなかった開示
    *   (次回再実行時に PDF が取れれば作成される)
+   * 状態だけの既存ページを取り直して、結果が前と同じだった行も含む (書き換えない)。
    * ユーザ指示「PDF が無ければ意味ない」運用方針の可視化。
    */
   skippedNoFile: number;
@@ -218,10 +219,10 @@ export interface ByStockResult {
   reachedDeadline: boolean;
   /** deadline 時点で手を付けていない tdnet id（古い順）。ログにも残す */
   deadlineRemainderKeys: string[];
-  /** PDF を添付できず新規行を作らなかった tdnet id。ログにも残す */
+  /** PDF を添付できず、行を作らなかった (または書き換えなかった) tdnet id。ログにも残す */
   skippedNoFileKeys: string[];
   /**
-   * 原本が恒久不在 (unavailable: 両経路 404/非PDF・終端) と観測した tdnet id。
+   * 原本が無い (unavailable: 両経路 404/非PDF) と観測した tdnet id。
    * skippedNoFileKeys は一過性 (error) も含むため分けて返す。呼び出し側が
    * 不在台帳へ記録する入力になる。
    */
@@ -754,7 +755,7 @@ type PdfFile = { bytes: Uint8Array; filename: string; contentType: string;
 /**
  * PDF 取得結果。
  *  - PdfFile        : 取得成功
- *  - "unavailable"  : 原本が無い/PDFでない (404 等・再取得しても不変=終端)
+ *  - "unavailable"  : どちらの取得元にも原本が無い/PDFでない (404 等)
  *  - "transient"    : ネットワーク/タイムアウト/5xx/429 (一過性。再実行で
  *                     再挑戦すべき → 呼び出し側は status=error にする)
  * いずれも捏造せず、誤ファイル/ダミーで埋めない (ルール1/2)。
@@ -995,15 +996,21 @@ async function loadExistingInRange(
 /**
  * 既存行を「完了済 (再処理不要)」とみなすか。
  * - uploaded: PDF 添付済 → スキップ
- * - unavailable / too_large: 終端 (原本 purge / WS 上限。再取得しても不変)
- *   → スキップ
- * - error / 状態なし / ファイルなしの uploaded 矛盾: 一過性失敗や旧行
+ * - too_large: 終端 (WS 上限。再取得しても不変) → スキップ
+ * - error / unavailable / 状態なし / ファイルなしの uploaded 矛盾
  *   → 再処理 (PDF 取得を再試行しページを更新)
+ *
+ * unavailable を終端にしない。2026-05 の取込は TDnet だけを見て「原本なし」の
+ * ページを作ったが、JPX には同じ原本が残っている。両方に無いことの確定は
+ * D1 の不在台帳 (`ir_pdf_source_absence`) が日を分けて行い、呼び出し側が対象から外す。
  */
 function isTerminal(ex: ExistingRow): boolean {
-  if (ex.status === "uploaded" && ex.hasFile) return true;
-  if (ex.status === "unavailable" || ex.status === "too_large") return true;
-  return false;
+  return (ex.status === "uploaded" && ex.hasFile) || ex.status === "too_large";
+}
+
+/** PDF を取れず状態だけ残ったページ。本文を戻す元が無いので、発行元から取り直す。 */
+function lacksPdf(ex: ExistingRow): boolean {
+  return !ex.hasFile && (ex.status === "error" || ex.status === "unavailable");
 }
 
 /**
@@ -1136,7 +1143,7 @@ async function runUpsertDisclosuresByStock(
         let source: ExistingRow | undefined;
         if (ex !== undefined) source = ex;
         else if (sameOriginal !== undefined && sameOriginal.pageId === recoverPageId) source = sameOriginal;
-        if (source === undefined || source.pageId !== recoverPageId || !isTerminal(source)) {
+        if (source === undefined || source.pageId !== recoverPageId || !(isTerminal(source) || lacksPdf(source))) {
           throw new Error("ir_pdf_recovery_source_unqualified");
         }
       }
@@ -1216,7 +1223,7 @@ async function runUpsertDisclosuresByStock(
         type: "file_upload";
         file_upload: { id: string };
       }> = [];
-      // uploaded=添付成功 / unavailable=原本恒久不在(404/非PDF・終端) /
+      // uploaded=添付成功 / unavailable=両方の取得元に原本なし(404/非PDF) /
       // too_large=WS上限(終端) / error=一過性失敗(再実行で再挑戦・収束)
       let irStatus: "uploaded" | "unavailable" | "too_large" | "error";
       // 取得した PDF バイト列を一度だけ保持し、後段 PDF センチメント判定で
@@ -1253,12 +1260,13 @@ async function runUpsertDisclosuresByStock(
       }
 
       // 新規行は PDF を添付できる時だけ作成する (ユーザ指示)。
-      // - unavailable (TDnet purge 等の終端) は意味のある行が作れない
+      // - unavailable (両方の取得元に原本なし) は意味のある行が作れない
       // - error (一過性) は次回再実行で PDF が取れれば作成される
       // - too_large は WS 上限による終端
       // 既存行 (ex) は引き続き更新する: error → uploaded への昇格や
       // status の正直記録を維持して再実行収束を壊さないため。
-      if (!ex && irStatus !== "uploaded") {
+      // 取り直しても前と同じ状態なら、書くことが無いので触らない。
+      if (irStatus !== "uploaded" && (!ex || ex.status === irStatus)) {
         skippedNoFile++;
         skippedNoFileKeys.push(row.key);
         continue;
