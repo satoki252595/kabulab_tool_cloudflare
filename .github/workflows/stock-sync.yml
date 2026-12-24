@@ -165,7 +165,8 @@ jobs:
 
       # 月次: 母集団 → 優待原文取得/物理照合 → 派生再計算。
       # 要約は独立Linux定期。原文importも同じR2共有gateの明示移行が先。
-      - name: monthly universe + benefits + rebuild
+      - name: monthly universe + benefits
+        id: monthly_source
         if: >-
           always() && !cancelled() &&
           ((github.event_name == 'schedule' && github.event.schedule == '30 1 10 * *') ||
@@ -174,7 +175,14 @@ jobs:
         run: |
           pnpm sync:universe
           pnpm yutai:fetch
-          pnpm sync:monthly:core
+
+      # 利回りと点数は、保存済みの優待と日次で更新済みの財務・指標から計算できる。優待の
+      # 取得元が応答しない月も止めない (2026-11-10・12-10 は取得元の 405 で再計算まで走らず、
+      # 002 の株価・利回り・点数が 10-20 時点のまま残った)。取得の失敗は job の失敗として残る。
+      - name: monthly rebuild
+        if: always() && !cancelled() && (steps.monthly_source.outcome == 'success' || steps.monthly_source.outcome == 'failure')
+        run: pnpm sync:monthly:core
+
       - name: 失敗したら Issue を立てる
         if: failure()
         uses: ./.github/actions/notify-failure
