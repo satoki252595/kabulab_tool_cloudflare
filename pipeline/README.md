@@ -29,11 +29,12 @@ uv run pytest        # テスト
 | TDnet開示 | `uv run python -m jp_stock_pipeline.jobs.tdnet_hourly` |
 | EDINET書類 | `uv run python -m jp_stock_pipeline.jobs.edinet_daily` |
 | EDINET書類の抜けを埋める | `uv run python -m jp_stock_pipeline.jobs.edinet_fill --since YYYY-MM-DD`（`--dry-run` で件数だけ調べる。`--financial-only` で大量保有を除く） |
+| 保管済みの原本から財務の行の空欄を埋める | `uv run python -m jp_stock_pipeline.jobs.financials_reparse`（`--dry-run` で変わる値だけ調べる。`--codes 1001,1002` で銘柄を絞る） |
 | 需給日次 | `uv run python -m jp_stock_pipeline.jobs.supply_daily` |
 
 全ジョブ `--dry-run` 対応（Notion に書き込まない）。
 
-銘柄限定の`--codes`は`master_sync`だけが対応する。EDINET・TDnet・需給・管理ジョブとsector33では、`--codes`・略記`--code`・空指定を引数解析時に拒否し、設定・DB・原本取得へ進まない。EDINETの`--limit`は当日全体の件数上限であり、銘柄指定の代用ではない。
+銘柄限定の`--codes`は`master_sync`と`financials_reparse`だけが対応する。EDINET・TDnet・需給・管理ジョブとsector33では、`--codes`・略記`--code`・空指定を引数解析時に拒否し、設定・DB・原本取得へ進まない。EDINETの`--limit`は当日全体の件数上限であり、銘柄指定の代用ではない。
 
 ### 財務NULLの有限読取とoffline診断
 

@@ -143,7 +143,7 @@ LICENSE_COLUMN = "license_tag"
 GUARD_COLUMN = "disclosed_at"
 
 # 後年の有報から作った、1株配当だけの行。その期の決算の値は 1 つも無い。
-_DIVIDEND_ONLY_SQL = " AND ".join((
+DIVIDEND_ONLY_SQL = " AND ".join((
     f"{TABLE}.source = 'EDINET'",
     f"{TABLE}.disclosure_type = '本決算'",
     f"{TABLE}.dps_actual IS NOT NULL",
@@ -185,7 +185,7 @@ def build_upsert_sql(row_count: int) -> str:
         f"{c} = excluded.{c}" for c in OVERWRITE_COLUMNS if c not in ("fetched_at", "dps_actual")
     ]
     assignments.append(
-        f"dps_actual = CASE WHEN excluded.dps_actual IS NULL AND {_DIVIDEND_ONLY_SQL} "
+        f"dps_actual = CASE WHEN excluded.dps_actual IS NULL AND {DIVIDEND_ONLY_SQL} "
         f"THEN {TABLE}.dps_actual ELSE excluded.dps_actual END"
     )
     assignments.append(
@@ -206,7 +206,7 @@ def build_upsert_sql(row_count: int) -> str:
         f" {', '.join(assignments)}"
         f" WHERE excluded.{GUARD_COLUMN} >= {TABLE}.{GUARD_COLUMN}"
         f" OR {TABLE}.{GUARD_COLUMN} IS NULL"
-        f" OR ({_DIVIDEND_ONLY_SQL})"
+        f" OR ({DIVIDEND_ONLY_SQL})"
     )
 
 
@@ -392,6 +392,7 @@ def count_rows(store: "D1Store") -> int | None:
 
 __all__ = [
     "COLUMNS",
+    "DIVIDEND_ONLY_SQL",
     "GUARD_COLUMN",
     "LICENSE_COLUMN",
     "OVERWRITE_COLUMNS",

@@ -100,6 +100,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "OrdinaryIncome",
         "OrdinaryProfit",
         "OrdinaryProfitLoss",
+        # 損益計算書を会社独自の項目名で届け出た会社は、主要な経営指標等の表から読む。
+        "OrdinaryIncomeLossSummaryOfBusinessResults",
     ),
     "net_income": (
         "ProfitAttributableToOwnersOfParent",

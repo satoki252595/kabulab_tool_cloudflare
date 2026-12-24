@@ -1,7 +1,7 @@
 """ジョブ共通基盤 (DESIGN.md §8.1 共通フロー / §10 dry-run 必須 / §8.1-7 ⑦記録)。
 
 - 共通引数: --dry-run / --date YYYY-MM-DD / --limit N (各ジョブの制約に従う)
-- --codes は対象限定に対応する master_sync だけが明示登録し、他ジョブは取得前に拒否
+- --codes は対象限定に対応する master_sync・financials_reparse だけが明示登録し、他ジョブは取得前に拒否
 - dry-run では Notion へ一切書き込まない（client が記録のみ §3-6）。
   未設定の DB ID は合成ID ("dry-run-db-*") で埋め、設定なしでも完走できる
 - 終了時に ⑦ 収集ジョブログへ 1 行記録（成功 / 一部失敗 / 失敗）
@@ -175,6 +175,12 @@ class JobContext:
             return None
         return self._mirror(lambda s: s.upsert_xbrl_facts(rows, artifact), "xbrl_facts")
 
+    def cloud_raw_artifact(self, artifact) -> bool | None:
+        """⑤原本を Cloudflare 系の保管先と D1 `jss_raw_files` の索引へ残す。"""
+        return self._cloud(
+            lambda c: c.upsert_raw_artifact(artifact), f"⑤{artifact.filename}"
+        )
+
     def cloud_financial_summary(
         self, record, *, doc_id: str | None, raw_sha256: str | None
     ) -> bool | None:
@@ -308,7 +314,7 @@ class JobContext:
         local_ok = self._mirror(lambda s: s.upsert_raw_artifact(artifact), "RawArtifact")
         # Cloudflare は移行中の第3系統。R2 に原本が残れば D1 索引が欠けても
         # トレーサビリティは保たれるので、ここでは取得単位を落とさない。
-        self._cloud(lambda c: c.upsert_raw_artifact(artifact), f"⑤{artifact.filename}")
+        self.cloud_raw_artifact(artifact)
         notion_missing = notion_err is not None or raw_page_id is None
         if notion_missing and not self.settings.dry_run:
             # 本番共通 strict: 例外の有無を問わず Notion ⑤ 未保管で即中止。

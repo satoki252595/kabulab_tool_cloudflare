@@ -46,6 +46,10 @@
    - Notion ④開示書類の抜けは別に `tdnet-disclosure-fill.yml`（毎日05:40 JST）が埋める。毎時の最終回は19:00で1回15分の打ち切りがあるため、19時以降の開示と決算集中日の残りは必ず抜ける前提で置く。過去分は `gh workflow run tdnet-disclosure-fill.yml -f since=YYYY-MM-DD -f budget_min=330`。上場・廃止の状態が古い開示で戻らないよう、終了日は指定せず前日までを対象にする。
    - EDINET側（一覧・CSV/XBRL・PDFの原本と④の行）の抜けは `edinet-fill.yml`（毎日05:50 JST）が埋める。`edinet_daily` は動かなかった日へ自分では戻らないため（2026-07-06・07-13〜17・10-05は丸ごと、10-19は途中から無かった）。原本が揃っていても財務の行（D1 `jss_financials`）へ反映されていない有報・半期などは、同じジョブが処理し直す（2026-07-31以前に提出された訂正報告書の多くが、原本の保管だけで止まっていた）。過去分は `gh workflow run edinet-fill.yml -f since=YYYY-MM-DD -f until=YYYY-MM-DD -f limit=3000 -f budget_min=330`（`-f financial_only=true` で大量保有を除き、財務書類だけにする。`-f shards=4` で会社ごとに分担して並べる。財務書類は1件に数十秒かかり、そのほとんどが保管先の応答待ちなので、数千件を埋めるときは分ける）。`edinet_daily` と同時に動かない設定なので、21:00の定時に重ならない時間に起動する。
    - 有報の5年分の1株配当は `edinet-dps-backfill.yml`（毎日06:10 JST、1回300書類まで）が入れる。日次の取込は当期の値だけを入れるため、新しく入った有報（過去分の補完で入ったものを含む）を翌日以降に拾う。数千件をまとめて処理するときは `-f limit=1000`。
+   - 財務の読み取り（`transform/normalize.py`・`direct_roa*.py`・`convert/xbrl_to_csv.py`）を直すと、`financials-reparse.yml` が main への反映をきっかけに保管済みの原本を1周読み直し、前に取り込んだ行の空欄を埋める。日次の取込も抜けを埋めるジョブも既にある行は見直さないので、読み取りを直しただけでは過去の行に空欄が残る（IFRSのCFは2026-10-26に読めるようになったが、それより前の約2,000行は2か月後も空欄だった）。
+     - 既にある値が変わる・消える行、決算期や連結・単体が行と違う行は書かずに、今の値と読み直した値をログに出して失敗にする。内容を確かめたら `gh workflow run financials-reparse.yml -f allow_replace=true` で書く。
+     - 原本はpCloudから読む。Notionを使うのは書き直す行だけ。pCloudに控えの無い原本は `-f notion_originals=true` を付けたときだけNotionから読み、控えも作る。
+     - 書き直しは日次と同じ関数を通し、出典・公開区分・取得日時は変えない。同じ指定で何度動かしても、値の同じ行には書かない。
 
    - 開示のPDF原本と本文の抜けは `ir-pdf-backfill.yml`（毎日00:10 JST）が埋める。平日19:00の `catchup` は公開から40日以内の未保存だけを1回25分の予算で拾うので、決算集中日にあふれた分と、一覧だけ先に入れた過去分は拾い切れない前提で置く。
      - 対象は `ir_disclosures` に行があり、Notionの行（PDF）か本文が無い開示。取込の条件（`unsavedDisclosureCondition`）は日次と共有する。2026-04-01より前は一部の月だけの行なので既定では触らない。
