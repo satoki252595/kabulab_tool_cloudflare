@@ -24,7 +24,7 @@ const fileKey = (file: PriceFile) => `${file.archivePageId.replaceAll("-", "")}/
 
 export async function readHoldingPriceFile(expected: PriceFile): Promise<ArchivedSource> {
   priceFileSchema.parse(expected);
-  const page = await notionRequest<NativePage>("GET", `/pages/${expected.archivePageId}`, undefined, { singleAttempt: true });
+  const page = await notionRequest<NativePage>("GET", `/pages/${expected.archivePageId}`, undefined, { singleAttempt: true, resendRejected: true });
   assert.equal(page.object, "page"); assert.equal(page.id.replaceAll("-", ""), expected.archivePageId.replaceAll("-", ""));
   assert.equal(page.archived, false); assert.equal(page.in_trash, false);
   assert.equal(page.parent.type, "database_id"); assert.match(page.parent.database_id.replaceAll("-", ""), /^[a-f0-9]{32}$/i);

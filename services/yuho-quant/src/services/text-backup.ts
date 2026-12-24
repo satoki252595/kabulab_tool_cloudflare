@@ -14,6 +14,7 @@
  * 握りつぶさない)。ポインタ NULL の通は P3 移行スクリプトが回収する。
  */
 import {
+  completeStockTextRow,
   ensureStockTextDb,
   readStockTextRow,
   upsertStockTextRow,
@@ -157,6 +158,10 @@ export async function backupDocTextToNotion(args: {
     sections,
     force,
   });
+  // 前回の実行が途中で切れた行は、残りだけを足して完成させる。放置すると下の照合が
+  // 毎回「件数不一致」で止まり、日次取込がその文書から先へ進めなくなる。
+  const completed = outcome === "skipped_existing" && await completeStockTextRow(rowPageId, sections);
+  if (completed) console.info(`[text-backup] 途中までの本文へ残りを追記 docID=${docId}`);
   // ACK や既存 docId の一致だけで D1 ポインタを確定しない。新規・再利用とも
   // 所属/全7プロパティと全文の往復を確認する (不一致を force で直さない)。
   const readback = await readVerifiedDocText({ dbId, rowPageId, stockCode, docId, d1DocumentId, fiscalYearEnd,
@@ -164,7 +169,7 @@ export async function backupDocTextToNotion(args: {
   if (readback.length !== sections.length ||
       readback.some((section, index) => section.itemName !== sections[index]!.itemName ||
         section.sectionKey !== sections[index]!.sectionKey || section.text !== sections[index]!.text)) {
-    if (outcome === "skipped_existing" && !force) {
+    if (outcome === "skipped_existing" && !completed && !force) {
       throw new ExistingTextReadbackMismatchError();
     }
     throw new Error("有報テキストの読み戻し全文が不一致");

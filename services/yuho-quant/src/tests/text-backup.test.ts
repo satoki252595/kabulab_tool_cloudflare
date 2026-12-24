@@ -7,6 +7,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  completeStockTextRow,
   ensureStockTextDb,
   readStockTextRow,
   upsertStockTextRow,
@@ -15,6 +16,7 @@ import { notionRequest } from "../../../../src/shared/notion-archive/client.js";
 import { backupDocTextToNotion, readVerifiedDocText, ExistingTextReadbackMismatchError } from "../services/text-backup.js";
 
 vi.mock("../../../../src/shared/notion-archive/index.js", () => ({
+  completeStockTextRow: vi.fn(),
   ensureStockTextDb: vi.fn(),
   readStockTextRow: vi.fn(),
   upsertStockTextRow: vi.fn(),
@@ -57,6 +59,7 @@ describe("text-backup", () => {
     vi.clearAllMocks();
     vi.mocked(ensureStockTextDb).mockResolvedValue({ dbId });
     vi.mocked(upsertStockTextRow).mockResolvedValue({ rowPageId, outcome: "recorded" });
+    vi.mocked(completeStockTextRow).mockResolvedValue(false);
     vi.mocked(notionRequest).mockResolvedValue(fullPage());
     vi.mocked(readStockTextRow).mockResolvedValue(structuredClone(sections));
   });
@@ -151,6 +154,29 @@ describe("text-backup", () => {
     vi.mocked(upsertStockTextRow).mockResolvedValue({ rowPageId, outcome: "skipped_existing" });
     await expect(backupDocTextToNotion({ ...doc, sections })).resolves.toEqual({ rowPageId, outcome: "skipped_existing" });
     expect(readStockTextRow).toHaveBeenCalledTimes(1);
+  });
+
+  it("途中で切れた既存行は残りを足してから全文を照合し、行 ID を返す", async () => {
+    vi.mocked(upsertStockTextRow).mockResolvedValue({ rowPageId, outcome: "skipped_existing" });
+    vi.mocked(completeStockTextRow).mockResolvedValue(true);
+    await expect(backupDocTextToNotion({ ...doc, sections })).resolves.toEqual({ rowPageId, outcome: "skipped_existing" });
+    expect(completeStockTextRow).toHaveBeenCalledExactlyOnceWith(rowPageId, sections);
+    expect(vi.mocked(completeStockTextRow).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(readStockTextRow).mock.invocationCallOrder[0]!);
+  });
+
+  it("残りを足した行の不一致は、未送信の行だけを指すHOLDへ分類しない", async () => {
+    vi.mocked(upsertStockTextRow).mockResolvedValue({ rowPageId, outcome: "skipped_existing" });
+    vi.mocked(completeStockTextRow).mockResolvedValue(true);
+    vi.mocked(readStockTextRow).mockResolvedValue([{ ...sections[0]!, text: "不一致" }]);
+    const error = await backupDocTextToNotion({ ...doc, sections }).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ExistingTextReadbackMismatchError);
+  });
+
+  it("作ったばかりの行には追記を試みない", async () => {
+    await backupDocTextToNotion({ ...doc, sections });
+    expect(completeStockTextRow).not.toHaveBeenCalled();
   });
 
   it("不正 ACK ID は読取を送る前に停止する", async () => {

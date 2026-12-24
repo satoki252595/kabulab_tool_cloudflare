@@ -69,7 +69,7 @@ export async function readVerifiedHoldingsCodeList(expected: PriceFile, maxBytes
 }> {
   priceFileSchema.parse(expected);
   assert.match(expected.filename, /^[A-Za-z0-9_.-]+\.zip$/);
-  const page = await notionRequest<Page>("GET", `/pages/${expected.archivePageId}`, undefined, { singleAttempt: true });
+  const page = await notionRequest<Page>("GET", `/pages/${expected.archivePageId}`, undefined, { singleAttempt: true, resendRejected: true });
   pageGuard(page, expected.archivePageId);
   const metadata = JSON.parse(text(page, "Metadata", "rich_text"));
   const manifest = metadata._fileManifest;
@@ -130,7 +130,7 @@ export async function resolveLatestHoldingsCodeList(previous: PriceFile, finishe
   const result = await notionRequest<{ results: Page[]; has_more: boolean; next_cursor: string | null }>("POST", `/databases/${dbId}/query`, {
     filter: { property: "Key", title: { starts_with: "edinet-codelist-" } },
     sorts: [{ property: "Fetched At", direction: "descending" }], page_size: 2,
-  }, { singleAttempt: true });
+  }, { singleAttempt: true, resendRejected: true });
   assert.ok(Array.isArray(result.results) && result.results.length <= 2); assert.equal(typeof result.has_more, "boolean");
   if (result.has_more) assert.ok(result.results.length === 2 && typeof result.next_cursor === "string" && result.next_cursor.length > 0);
   else assert.equal(result.next_cursor, null);

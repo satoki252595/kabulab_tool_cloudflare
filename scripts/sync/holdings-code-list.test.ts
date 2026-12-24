@@ -55,7 +55,7 @@ describe("通常保管済み公式銘柄表の更新", () => {
     expect(notionRequest).toHaveBeenCalledTimes(3); expect(downloadArchivedFile).toHaveBeenCalledTimes(3);
     expect(vi.mocked(notionRequest).mock.calls[0]).toEqual(["POST", `/databases/${"d".repeat(32)}/query`, {
       filter: { property: "Key", title: { starts_with: "edinet-codelist-" } }, sorts: [{ property: "Fetched At", direction: "descending" }], page_size: 2,
-    }, { singleAttempt: true }]);
+    }, { singleAttempt: true, resendRejected: true }]);
   });
   it("既snapshotと同じ原本ならfresh1回を両世代の同値証明として再利用する", async () => {
     expect(await resolveLatestHoldingsCodeList(current.code, at)).toMatchObject({ status: "ready" });
