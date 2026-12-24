@@ -64,6 +64,13 @@ describe("通常VWAPのCF移管と既存Yahoo直列契約", () => {
     expect(yml).toContain("0:1|1:0|1:1) exit 1");
     expect(yml).not.toContain("continue-on-error:");
   });
+  it("5分足の後に、Yahooの停止で終わった夜を除いて保留中の日足だけを取り直す", () => {
+    const job = yml.split("  ingest-intra:\n")[1].split("  scheduled-result:\n")[0];
+    const retry = job.split("      - name: 保留中の日足を取り直す\n")[1].split("      - name:")[0];
+    expect(job.indexOf("pnpm ingest:vwap-intra")).toBeLessThan(job.indexOf("pnpm ingest:vwap-daily --yahoo-direct --held"));
+    expect(retry).toContain("!cancelled() && (steps.intra.outputs.intra_exit == '0' || steps.intra.outputs.intra_exit == '1')");
+    expect(yml.match(/--held/g)).toHaveLength(1);
+  });
   it.each([0, 1, 2, 137])("実workflow日足exit%dは既知0/1だけを閉鎖し、同jobで5分足を開始しない", rc => {
     const section=yml.split("      - name: VWAP daily + intra → R2\n")[1].split("      - name: 定時日足の同run受付記録を保存")[0];
     const script=section.split("        run: |\n")[1].split("\n").map(line=>line.startsWith("          ")?line.slice(10):line).join("\n");

@@ -1,11 +1,13 @@
 import "dotenv/config";
 // 全銘柄の日足を更新。同じ確定sessionの10y証跡があればsource前skipし、未完だけ取得。
-// 実行: npx tsx scripts/ingest-daily.ts [--codes=7203,6758] [--limit=50]
+// 実行: npx tsx scripts/vwap/ingest-daily.ts [--codes=7203,6758] [--limit=50] [--held]
+// --held: HOLD台帳で未解決の銘柄だけ取り直す。上場から日が浅い銘柄は、夕方の応答に当日の
+// 1本しか無く保留になるが、夜には全履歴がそろう。定時5分足の後に実行する。
 import { fileURLToPath } from "node:url";
 import { fetchDaily, YahooRawTooLargeError, MAX_YAHOO_RAW_BYTES, type YahooRawCapture } from "../../src/shared/yahoo/client.js";
 import { r2GetVersion, r2Put, confirmUnknownPricePut, mapLimit, sleep, beginR2PutDiagRun, logR2PutRunSummary, noteR2PutFatal, R2PutRejectedError, R2PutUnknownError, type PricePutReadback } from "./lib/r2.js";
 import { buildRepairPost } from "./lib/repair-daily.js";
-import { recordDailyHolds } from "./lib/daily-holds.js";
+import { classifyHoldReason, loadHeldCodes, recordDailyHolds } from "./lib/daily-holds.js";
 import { assertCodesInUniverse, loadCodes, rotateCodesForDate, arg } from "./lib/codes.js";
 import { sharedEnv } from "../../src/shared/env.js";
 import { archiveSummaryOrFatal, assertSavedDailyShape, bodyPin, buildIngestSummary, completedDailyFetch, findInvalidBars, hasCompletedDailyFetch, resolveExitCode, resolveRunId, sanitizeLogText, shouldSkipPut, universePin, writeSummaryLocal, type IngestCodeOutcome } from "./lib/ingest-guard.js";
@@ -50,6 +52,12 @@ export async function main() {
       !/^\d+\.\d+$/.test(runId) || sharedEnv.BATCH_JOB_STARTED_AT() === undefined)) {
     throw new Error("--yahoo-directはjob開始時計のあるActions VWAPだけで指定してください");
   }
+  const heldOnly = process.argv.slice(2).includes("--held");
+  if (heldOnly && ["codes", "limit", "scheduled-date"].some(key => arg(key) !== undefined)) {
+    throw new Error("--heldは対象をHOLD台帳から決めます。codes/limit/scheduled-dateと併用できません");
+  }
+  // 定時run内で日足を2回動かすため、原本とsummaryの保管キーを分ける。
+  const stagePrefix = heldOnly ? "vwap-daily-held" : "vwap-daily";
   if (arg("scheduled-date") !== undefined && sessionSource.kind !== "yahoo-direct") {
     throw new Error("定時VWAPの市場sessionは従来のyahoo-directだけです。保存原本は明示手動選択してください");
   }
@@ -69,6 +77,12 @@ export async function main() {
   const only = arg("codes");
   if (only) assertCodesInUniverse(only.split(","), universe);
   let codes = only ? only.split(",") : universe;
+  if (heldOnly) {
+    const held = await loadHeldCodes(universe);
+    console.info(JSON.stringify({ heldRetry: held.codes.length, outsideUniverse: held.outside }));
+    if (held.codes.length === 0) { process.exitCode = 0; return; }
+    codes = held.codes;
+  }
   const limit = arg("limit"); if (limit) codes = codes.slice(0, Number(limit));
   // 定時の全母集団runだけ開始位置を予定日で回転 (fatal途中停止の尾部飢餓対策 #674)。
   // 手動runは運用者が対象を選ぶ前提で従来の昇順を維持する。集合・件数は不変で、
@@ -84,7 +98,7 @@ export async function main() {
   schedule.assertSource();
   const archivedSession = sessionSource.kind === "archived-jp-leg" ? await loadArchivedDailySessionReference(sessionSource.date,
     schedule.ioOptions === undefined ? undefined : { ...schedule.ioOptions, maxBytes: 20 * 1024 * 1024 }) : undefined;
-  let reference = archivedSession === undefined ? await fetchReference() : archivedSession.reference; // 原本照合済み独立session。
+  let reference = archivedSession === undefined ? await fetchReference(heldOnly ? `${stagePrefix}-session` : undefined) : archivedSession.reference; // 原本照合済み独立session。
   let SOURCE_RANGE = tenYearRangeForDate(reference.date);
   let referenceGeneration = 0;
   let written = 0, empty = 0, errors = 0, backfilled = 0, rateLimited = 0, invalid = 0, skipped = 0;
@@ -124,7 +138,7 @@ export async function main() {
       try {
         // 前batchを物理保管/条件付PUTで閉じてから取得する。unknown後に未保管batchを送らない。
         if (sessionSource.kind === "archived-jp-leg") throw new Error("daily session HOLD: 保存同日原本は日跨ぎ後に更新・切替できません");
-        const refreshed = await fetchReference(`vwap-daily-session-${++referenceGeneration}`);
+        const refreshed = await fetchReference(`${stagePrefix}-session-${++referenceGeneration}`);
         if (refreshed.date !== reference.date ||
             jstDateSec(Date.parse(refreshed.observedAt) / 1000) !== jstDateSec(Date.now() / 1000)) {
           throw new Error("daily session HOLD: 更新benchmarkの確定取引日/実観測暦日がrunと一致しません");
@@ -285,7 +299,9 @@ export async function main() {
             updatedAt: new Date().toISOString(),
           });
           const completedFetch = completedDailyFetch({ bars, splits, proof, corporateEvents }, sourceCapture, sourceRange, reference);
-          postJson = completedFetch === null ? rp.postJson : JSON.stringify({ ...rp.post, completedFetch });
+          // 古い日を残した保存物は1応答で完結していないため、source前skipの証跡を付けず毎回取得する。
+          postJson = completedFetch === null || rp.post.retainedHistory !== undefined
+            ? rp.postJson : JSON.stringify({ ...rp.post, completedFetch });
           assertSavedDailyShape(postJson, `daily/${code}.json`, code);
         } catch (e) {
           errors++; if (errors <= 5) console.error(`  ${code}: ${e}`);
@@ -365,7 +381,7 @@ export async function main() {
     try {
       if (captures.length > 0 || missing.length > 0) {
         const raw = await archiveYahooRawBatch({ service: "vwap-analysis", runId,
-          stage: `vwap-daily-${batchStart}`, captures, missing });
+          stage: `${stagePrefix}-${batchStart}`, captures, missing });
         if (!raw.archives) throw new Error("日足原本の物理照合済み参照がありません (raw custody STOP)");
         archivedParts = raw.archives;
         console.info(JSON.stringify({ rawCustody: "daily", pages: raw.pages.length,
@@ -392,7 +408,7 @@ export async function main() {
   console.info(JSON.stringify({ codes: codes.length, written, skipped, empty, errors, invalid, rateLimited, backfilled, aborted, fatal, unknown: unknown.length, rejected: rejected.length }));
   // run 粒度バッチ保管 (per-stock 鏡像は作らない)。通常 daily に必須接続。
   // 保管失敗は fatal exit 2 にして後続 intra を走らせない (未保管の成功なし)。
-  const summary = buildIngestSummary({ kind: "daily", range: "10y-full", runId, codes: codes.length, written, skipped, empty, errors, invalid, rateLimited, backfilled, aborted: aborted || sourceStopped, startedAt, finishedAt, unknown, rejected, universe: universePin(codes), outcomes: sortedOutcomes });
+  const summary = buildIngestSummary({ kind: heldOnly ? "daily-held" : "daily", range: "10y-full", runId, codes: codes.length, written, skipped, empty, errors, invalid, rateLimited, backfilled, aborted: aborted || sourceStopped, startedAt, finishedAt, unknown, rejected, universe: universePin(codes), outcomes: sortedOutcomes });
   const dailySession = { selection: sessionSource, reference, ...(archivedSession === undefined ? {} : { custody: archivedSession.custody }) };
   summary.metadata.dailySession = dailySession;
   if (schedule.admission !== null) summary.metadata.scheduledWindow = schedule.admission;
@@ -439,7 +455,9 @@ export async function main() {
   }
   // errors/invalid/rateLimited 計数があれば非0終了 (銘柄 PUT0 は上で確定済み)。
   // R2 fault (fatal) は 2。ワークフローは exit 2 で intra を走らせない。
-  process.exitCode = resolveExitCode({ aborted: aborted || sourceStopped, fatalUnknown: fatal, errors, invalid, rateLimited });
+  // --held で残った保留は、同じ夜の1回目が失敗として通知済みで台帳にも残る。新しい失敗だけを数える。
+  const stillHeld = heldOnly ? Object.values(sortedOutcomes).filter(outcome => classifyHoldReason(outcome.reason) !== null).length : 0;
+  process.exitCode = resolveExitCode({ aborted: aborted || sourceStopped, fatalUnknown: fatal, errors: errors - stillHeld, invalid, rateLimited });
   } finally {
     try { logR2PutRunSummary(fatal); } catch { /* 計測だけ */ }
     restore();

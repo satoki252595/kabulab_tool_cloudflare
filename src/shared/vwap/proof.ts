@@ -92,6 +92,26 @@ export function isDailyFetchProof(p: unknown): p is DailyFetchProof {
   return true;
 }
 
+/**
+ * 配信元が古い履歴を返さなくなった銘柄で、前回までの保存分から引き継いだ古い日足。
+ * `until` までが引き継ぎ、翌営業日以降が `proof` の応答。observedAt/rawSha は引き継ぎ元の応答。
+ */
+export type RetainedHistory = { until: string; bars: number; observedAt: string; rawSha: string };
+
+/** 引き継ぎの記録が、日足の並びと今回の応答の先頭日に一致すること。 */
+export function isRetainedHistory(
+  value: unknown, barDates: readonly string[], proof: DailyFetchProof
+): value is RetainedHistory {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  if (!isCalendarDateString(r.until) || !isStrictIsoUtc(r.observedAt) ||
+      typeof r.rawSha !== "string" || !/^[0-9a-f]{64}$/.test(r.rawSha) || proof.firstTs === null) return false;
+  const until = r.until;
+  const fetched = barDates.filter((d) => d > until);
+  return r.bars === barDates.length - fetched.length && r.bars > 0 && barDates.includes(until) &&
+    fetched[0] === jstDateSec(proof.firstTs);
+}
+
 export type IntraBarShape = {
   ts?: unknown; o?: unknown; h?: unknown; l?: unknown; c?: unknown; v?: unknown;
 };
@@ -166,19 +186,23 @@ export type ZeroSplitReason =
  *   現在の日足との株数基準を変えるため、未確認の旧5分足を適格にしない。
  * - proof.requestedRange が "10y" (full-10y のみ。構造の後・最後に見る)。
  * daily bars/splits は検証済み (isDailyBarShape 等) のものを受け取る。
+ * retained (引き継いだ古い日足) があれば、span と proof.splits の照合は今回の応答の
+ * 範囲だけで行う。古い側の分割は dailySplits に残り、窓内分割の判定にはすべて使う。
  */
 export function zeroSplitCovered(
   proof: DailyFetchProof,
   window: IntraWindow,
   barDates: readonly string[],
-  dailySplits: readonly { date: string; ratio: number }[]
+  dailySplits: readonly { date: string; ratio: number }[],
+  retained?: RetainedHistory
 ): { ok: true } | { ok: false; reason: ZeroSplitReason } {
-  if (proof.firstTs === null || proof.lastTs === null || barDates.length === 0) {
+  const fetchedDates = retained === undefined ? barDates : barDates.filter((d) => d > retained.until);
+  if (proof.firstTs === null || proof.lastTs === null || fetchedDates.length === 0) {
     return { ok: false, reason: "span-mismatch" };
   }
-  let barFirst = barDates[0];
-  let barLast = barDates[0];
-  for (const d of barDates) {
+  let barFirst = fetchedDates[0];
+  let barLast = fetchedDates[0];
+  for (const d of fetchedDates) {
     if (d < barFirst) barFirst = d;
     if (d > barLast) barLast = d;
   }

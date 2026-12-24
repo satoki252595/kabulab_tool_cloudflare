@@ -304,6 +304,12 @@ jobs:
           pnpm ingest:vwap-intra --yahoo-direct "--scheduled-date=$SCHEDULED_DATE" || rc=$?
           echo "intra_exit=${rc}" >> "$GITHUB_OUTPUT"
           exit "$rc"
+      # 上場から約1か月までの銘柄は、夕方の応答に当日の1本しか無く、保存済みの過去日を
+      # 守るため保留になる。全履歴がそろう夜に、保留中の銘柄だけ取り直す。
+      # 5分足がYahooの停止 (exit 2) などで終わったときは叩かない。
+      - name: 保留中の日足を取り直す
+        if: ${{ !cancelled() && (steps.intra.outputs.intra_exit == '0' || steps.intra.outputs.intra_exit == '1') }}
+        run: pnpm ingest:vwap-daily --yahoo-direct --held
       - name: summary を失敗時 artifact に残す
         if: failure()
         uses: actions/upload-artifact@v4

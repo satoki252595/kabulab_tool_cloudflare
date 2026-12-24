@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   HOLD_RESOLVE_SQL,
@@ -5,6 +6,7 @@ import {
   HOLD_UPSERT_SQL,
   buildHoldLedgerUpdate,
   classifyHoldReason,
+  loadHeldCodes,
   recordDailyHolds,
   type HoldLedgerQuery,
 } from "./daily-holds.js";
@@ -88,5 +90,29 @@ describe("recordDailyHolds", () => {
     const result = await recordDailyHolds({}, "1.2", "2026-11-29T00:00:00.000Z", query);
     expect(result).toEqual({ holds: 0, resolved: 0 });
     expect(called).toBe(0);
+  });
+});
+
+describe("保留中の銘柄だけの取り直し", () => {
+  it("母集団にある未解決の銘柄だけを返し、外れた銘柄は別に示す", async () => {
+    const query: HoldLedgerQuery = async (sql) => {
+      expect(sql).toBe(HOLD_UNRESOLVED_SELECT);
+      return [{ code: "1003" }, { code: "1001" }, { code: "1999" }];
+    };
+    expect(await loadHeldCodes(["1001", "1002", "1003"], query)).toEqual({ codes: ["1001", "1003"], outside: ["1999"] });
+  });
+
+  it("同じrunの取り直しではattemptsを増やさず、別runでは増やす", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE vwap_daily_holds (code TEXT PRIMARY KEY, reason_code TEXT NOT NULL, source_latest_bar TEXT,
+      first_seen_run TEXT NOT NULL, last_seen_run TEXT NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL, resolved_at TEXT)`);
+    const seen = (run: string, at: string) => {
+      db.prepare(HOLD_UPSERT_SQL).run("1001", "repair", "2026-12-24", run, run, at, at);
+      return db.prepare("SELECT attempts, first_seen_run, last_seen_at FROM vwap_daily_holds").get();
+    };
+    expect(seen("10.1", "2026-12-24T09:22:00.000Z")).toMatchObject({ attempts: 1 });
+    expect(seen("10.1", "2026-12-24T13:40:00.000Z")).toMatchObject({ attempts: 1, last_seen_at: "2026-12-24T13:40:00.000Z" });
+    expect(seen("11.1", "2026-12-25T09:22:00.000Z")).toMatchObject({ attempts: 2, first_seen_run: "10.1" });
   });
 });

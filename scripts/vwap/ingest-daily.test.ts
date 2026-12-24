@@ -18,6 +18,7 @@ import { assertSavedDailyShape, buildIngestSummary, completedDailyFetch, hasComp
 import { fetchDailySessionReference, qualifyDailySourceRange, loadArchivedDailySessionReference } from "./lib/daily-session.js";
 import { referenceFromArchivedParts, readPriceReference, priceMetadata } from "../../src/shared/holdings/price-registry.js";
 import { publishDailyPriceSnapshot } from "./lib/holdings-price-registry.js";
+import { loadHeldCodes } from "./lib/daily-holds.js";
 import { createStockYahooDirectTransport } from "../sync/yahoo-direct.js";
 import { YahooSharedCooldownError } from "../../src/shared/yahoo/shared-cooldown.js";
 
@@ -64,7 +65,9 @@ vi.mock("../../src/shared/holdings/price-registry.js", async (importOriginal) =>
 vi.mock("./lib/holdings-price-registry.js", () => ({ publishDailyPriceSnapshot: vi.fn() }));
 // HOLD 台帳は運用メタデータ。配管 suite では実 D1 へ送らず、台帳自体の
 // 契約は daily-holds.test で検証する。
-vi.mock("./lib/daily-holds.js", () => ({
+vi.mock("./lib/daily-holds.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./lib/daily-holds.js")>(),
+  loadHeldCodes: vi.fn(),
   recordDailyHolds: vi.fn(async () => ({ holds: 0, resolved: 0 })),
 }));
 vi.mock("../../src/shared/notion-archive/index.js", () => ({
@@ -211,6 +214,57 @@ describe("VWAP dailyの明示Actions direct", () => {
     await expect(main()).rejects.toThrow("Actions VWAP");
     expect(mockLoadCodes).not.toHaveBeenCalled(); expect(createStockYahooDirectTransport).not.toHaveBeenCalled();
     expect(fetchDailySessionReference).not.toHaveBeenCalled(); expect(mockFetchDaily).not.toHaveBeenCalled();
+  });
+});
+
+describe("保留中の銘柄だけの取り直し (--held)", () => {
+  beforeEach(() => {
+    process.argv.push("--held");
+    mockLoadCodes.mockResolvedValue(["A", "B", "C"]);
+    mockR2Get.mockResolvedValue(null);
+    mockFetchDaily.mockImplementation(async (symbol: string) => ({ bars: [BAR_A], splits: [], proof: { ...FAKE_PROOF, symbol } }));
+  });
+
+  it("台帳の銘柄だけを取り、原本とsummaryを同じrunの1回目と別のキーで残す", async () => {
+    vi.mocked(loadHeldCodes).mockResolvedValue({ codes: ["B"], outside: ["Z"] });
+    await main();
+    expect(loadHeldCodes).toHaveBeenCalledExactlyOnceWith(["A", "B", "C"]);
+    expect(mockFetchDaily.mock.calls.map((call) => call[0])).toEqual(["B.T"]);
+    expect(mockR2Put.mock.calls.map((call) => call[0])).toEqual(["daily/B.json"]);
+    expect(vi.mocked(fetchDailySessionReference).mock.calls[0][1]).toBe("vwap-daily-held-session");
+    expect(mockRawArchive.mock.calls[0][0].stage).toBe("vwap-daily-held-0");
+    expect((mockRecord.mock.calls[0][0] as { key: string }).key).toMatch(/^vwap-ingest-daily-held-/);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it("保留が残っても成功、保留以外の失敗は失敗にする", async () => {
+    vi.mocked(loadHeldCodes).mockResolvedValue({ codes: ["A", "B"], outside: [] });
+    vi.mocked(qualifyDailySourceRange).mockImplementation((fresh) => {
+      if (fresh.proof.symbol === "A.T") throw new Error("daily session HOLD: 当日の約定なし");
+      return tenYearRange(new Date().toISOString());
+    });
+    await main();
+    expect(recordedBody()).toMatchObject({ errors: 1, written: 1 });
+    expect(process.exitCode).toBe(0);
+    mockFetchDaily.mockRejectedValueOnce(new Error("fetch failed"));
+    process.chdir(mkdtempSync(join(tmpdir(), "vwap-daily-")));
+    await main();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("保留が無ければYahooにも保存先にも触れずに終わる", async () => {
+    vi.mocked(loadHeldCodes).mockResolvedValue({ codes: [], outside: ["Z"] });
+    await main();
+    expect(process.exitCode).toBe(0);
+    expect(fetchDailySessionReference).not.toHaveBeenCalled();
+    expect(mockFetchDaily).not.toHaveBeenCalled();
+    expect(mockRecord).not.toHaveBeenCalled();
+  });
+
+  it.each(["--codes=A", "--limit=1", "--scheduled-date=2026-12-24"])("%s とは併用できない", async (other) => {
+    process.argv.push(other);
+    await expect(main()).rejects.toThrow("--held");
+    expect(mockLoadCodes).not.toHaveBeenCalled();
   });
 });
 
