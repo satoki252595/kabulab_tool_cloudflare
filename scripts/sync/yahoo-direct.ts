@@ -2,12 +2,18 @@
 import { sharedEnv } from "../../src/shared/env.js";
 import { assertD1SingleQueryResponse, d1HttpQueryUrl } from "../../src/shared/db/d1-http-client.js";
 import { YahooRateLimitError, rateLimitRetryAt, redactYahooDiagnostic, yahooFetchDirect, type YahooTransport } from "../../src/shared/yahoo/client.js";
-import { assertYahooCooldown, checkedYahooDeadline, isAllowedYahooTarget, YahooSharedCooldownError, YAHOO_COOLDOWN_SELECT, YAHOO_COOLDOWN_UPSERT } from "../../src/shared/yahoo/shared-cooldown.js";
+import { assertYahooCooldown, checkedYahooDeadline, isAllowedYahooTarget, YahooSharedCooldownError, YAHOO_COOLDOWN_SELECT, YAHOO_COOLDOWN_UPSERT, type YahooCooldown } from "../../src/shared/yahoo/shared-cooldown.js";
 
 // diag(INC-20261029-kabulab_tool_cloudflare-yahoo-cooldown-read-fail): 撤去予定
 const COOLDOWN_READ_DIAG_TAG = "[INC-20261029-kabulab_tool_cloudflare-yahoo-cooldown-read-fail]";
-/** この SELECT は1回だけ。リトライは足さない。 */
-const COOLDOWN_READ_ATTEMPT = 1;
+/**
+ * 停止状態のSELECTは、応答を受け取る前の通信断だけ読み直す (最大3回)。1銘柄ごとに2回読むので、
+ * 1回の接続リセットやタイムアウトで残り全銘柄の取得が止まり、業種別の当日集計も欠けていた
+ * (2026-12-02・12-04・12-18)。読むだけなのでやり直しても状態は変わらず、Yahooへの再送でもない。
+ * HTTPエラー・壊れた応答・不正な行は、従来どおり1回で停止する。
+ */
+const COOLDOWN_READ_RETRY_WAITS_MS = [2_000, 10_000];
+const COOLDOWN_READ_TIMEOUT_MS = 20_000;
 const COOLDOWN_READ_TEXT_CHARS = 200;
 const COOLDOWN_READ_BODY_BYTES = 4096;
 /** 失敗応答の本文待ちの合計。各 read は開始からの残り時間で打ち切る。 */
@@ -184,6 +190,7 @@ function cooldownReadDiagLine(
   error: unknown,
   secrets: readonly string[],
   elapsed: number | undefined,
+  attempt: number,
   bodyPrefix?: string,
   bodyError?: { name: string; message: string },
 ): string {
@@ -208,7 +215,7 @@ function cooldownReadDiagLine(
     }
   }
   if (elapsed !== undefined) detail.elapsed_ms = elapsed;
-  detail.attempt = COOLDOWN_READ_ATTEMPT;
+  detail.attempt = attempt;
   return `${COOLDOWN_READ_DIAG_TAG} ${JSON.stringify(detail)}`;
 }
 
@@ -217,11 +224,12 @@ function emitCooldownReadDiag(
   error: unknown,
   secrets: readonly string[],
   elapsed: number | undefined,
+  attempt: number,
   bodyPrefix?: string,
   bodyError?: { name: string; message: string },
 ): void {
   try {
-    console.error(cooldownReadDiagLine(trace, error, secrets, elapsed, bodyPrefix, bodyError));
+    console.error(cooldownReadDiagLine(trace, error, secrets, elapsed, attempt, bodyPrefix, bodyError));
   } catch {
     // 計測行の失敗では停止例外を変えない
   }
@@ -231,7 +239,7 @@ export function createStockYahooDirectTransport(): YahooTransport {
   const url = d1HttpQueryUrl(), token = sharedEnv.CLOUDFLARE_API_TOKEN();
   const diagSecrets = [token, ...d1PathSecrets(url)].filter((secret) => secret.length > 0);
   async function query(sql: string, params: number[], trace?: CooldownReadTrace) {
-    const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(60_000),
+    const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(trace ? COOLDOWN_READ_TIMEOUT_MS : 60_000),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ sql, params }) });
     if (!response.ok) {
@@ -263,36 +271,44 @@ export function createStockYahooDirectTransport(): YahooTransport {
     const parsed = new URL(target);
     if (!isAllowedYahooTarget(parsed, decodeURIComponent(parsed.pathname))) throw new Error("Yahoo direct target is not allowed");
     beforeRequest?.();
-    let cooldown;
-    const trace: CooldownReadTrace = { stage: "fetch" };
-    const started = safeNow();
-    try {
-      const { rows } = await query(YAHOO_COOLDOWN_SELECT, [], trace);
-      if (rows.length !== 1) throw new Error("Yahoo cooldown row missing");
-      assertYahooCooldown(rows[0]);
-      cooldown = rows[0];
-    } catch (error) {
-      const elapsed = elapsedMs(started);
-      // 本文の待ちは source 時計の確認より後。例外・パース失敗は待ちが無いので先に残す。
-      if (trace.stage !== "http-status") emitCooldownReadDiag(trace, error, diagSecrets, elapsed);
-      beforeRequest?.(); // 実source/停止時計に達した例外をDB不明へ塗り替えない。
-      if (trace.stage === "http-status") {
-        try {
-          let bodyPrefix: string | undefined;
-          let bodyError: { name: string; message: string } | undefined;
-          if (trace.failedResponse) {
-            try {
-              bodyPrefix = await readBodyPrefix(trace.failedResponse);
-            } catch (readError) {
-              bodyError = errorBits(readError, diagSecrets);
-            }
-          }
-          emitCooldownReadDiag(trace, error, diagSecrets, elapsed, bodyPrefix, bodyError);
-        } catch {
-          // 計測行の失敗では停止例外を変えない
+    let cooldown: YahooCooldown | undefined;
+    for (let attempt = 1; cooldown === undefined; attempt++) {
+      const trace: CooldownReadTrace = { stage: "fetch" };
+      const started = safeNow();
+      try {
+        const { rows } = await query(YAHOO_COOLDOWN_SELECT, [], trace);
+        if (rows.length !== 1) throw new Error("Yahoo cooldown row missing");
+        assertYahooCooldown(rows[0]);
+        cooldown = rows[0];
+      } catch (error) {
+        const elapsed = elapsedMs(started);
+        // 本文の待ちは source 時計の確認より後。例外・パース失敗は待ちが無いので先に残す。
+        if (trace.stage !== "http-status") emitCooldownReadDiag(trace, error, diagSecrets, elapsed, attempt);
+        beforeRequest?.(); // 実source/停止時計に達した例外をDB不明へ塗り替えない。
+        const wait = trace.stage === "fetch" ? COOLDOWN_READ_RETRY_WAITS_MS[attempt - 1] : undefined;
+        if (wait !== undefined) {
+          await new Promise((resolve) => setTimeout(resolve, wait));
+          beforeRequest?.(); // 待つ間に期限を過ぎたら読み直さない。
+          continue;
         }
+        if (trace.stage === "http-status") {
+          try {
+            let bodyPrefix: string | undefined;
+            let bodyError: { name: string; message: string } | undefined;
+            if (trace.failedResponse) {
+              try {
+                bodyPrefix = await readBodyPrefix(trace.failedResponse);
+              } catch (readError) {
+                bodyError = errorBits(readError, diagSecrets);
+              }
+            }
+            emitCooldownReadDiag(trace, error, diagSecrets, elapsed, attempt, bodyPrefix, bodyError);
+          } catch {
+            // 計測行の失敗では停止例外を変えない
+          }
+        }
+        throw new YahooSharedCooldownError();
       }
-      throw new YahooSharedCooldownError();
     }
     beforeRequest?.(); // D1待機後にsource期限を再確認する。
     if (Date.now() < cooldown.retry_at_ms) {
