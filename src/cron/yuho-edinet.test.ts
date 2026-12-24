@@ -284,14 +284,37 @@ describe("catchup 応答契約: 実失敗だけ非 2xx", () => {
     const loader: HoldingPriceSourceLoader = vi.fn();
     vi.mocked(listDocuments).mockResolvedValue({ results: [] } as never);
     const review = { scope: "initial-attention-sample-and-selected-window" as const, attentionHasMore: true, attentionSample: [], queueSize: 1, queueHasMore: false, queuedSourcePageIds: [], sources: [] };
-    vi.mocked(resumePendingShareholdingsPrices).mockResolvedValueOnce({ usedRows: 10, resumed: 1, held: 1, pending: true, review });
+    vi.mocked(resumePendingShareholdingsPrices).mockClear()
+      .mockResolvedValueOnce({ usedRows: 10, resumed: 1, held: 1, pending: true, review })
+      .mockResolvedValueOnce({ usedRows: 0, resumed: 0, held: 0, pending: true, review });
     const result = await runCatchup(undefined, loader);
+    expect(resumePendingShareholdingsPrices).toHaveBeenCalledTimes(2);
     expect(resumePendingShareholdingsPrices).toHaveBeenLastCalledWith({ sourceDb: db, maxRows: 100, shouldStop: expect.any(Function),
       budget: { remainingChunks: 116, remainingBytes: 256 * 1024 * 1024 }, loadSources: loader });
     expect(vi.mocked(rebuildYuhoGrowthProjection).mock.invocationCallOrder.at(-1)).toBeLessThan(vi.mocked(resumePendingShareholdingsPrices).mock.invocationCallOrder.at(-1)!);
     expect(result.byStatus).toMatchObject({ "holdings_price:resumed": 1, "holdings_price:requires_review": 1, "holdings_price:pending": 1 });
     expect(result.holdingsPrices?.review).toEqual(review);
     expect(catchupHttpStatus(result)).toBe(500);
+  });
+  it("価格の窓は前へ進んでいる間だけ続け、要確認の見本を二重に数えない", async () => {
+    vi.mocked(listDocuments).mockResolvedValue({ results: [] } as never);
+    const source = { docId: "S1007203", stockCode: "7203", edinetCode: "E02144", fiscalYearEnd: "2026-03-31" } as never;
+    const sample = { archivePageId: "held-page", source, reason: "要確認" };
+    const window = (id: string, resumed: number, held: number, pending: boolean) => ({ usedRows: resumed * 10, resumed, held, pending,
+      review: { scope: "initial-attention-sample-and-selected-window" as const, attentionHasMore: false, attentionSample: [sample], queueSize: 6, queueHasMore: pending,
+        queuedSourcePageIds: [id], sources: [{ archivePageId: id, source, status: "held" as const, reason: "保留", pending: false }] } });
+    vi.mocked(resumePendingShareholdingsPrices).mockClear()
+      .mockResolvedValueOnce(window("a", 5, 1, true)).mockResolvedValueOnce(window("b", 4, 2, true)).mockResolvedValueOnce(window("c", 3, 1, false));
+    const result = await runCatchup(undefined, vi.fn());
+    expect(resumePendingShareholdingsPrices).toHaveBeenCalledTimes(3);
+    const budgets = vi.mocked(resumePendingShareholdingsPrices).mock.calls.map(([args]) => args.budget);
+    expect(new Set(budgets).size).toBe(3);
+    expect(result.holdingsPrices).toMatchObject({ usedRows: 120, resumed: 12, held: 2, pending: false });
+    expect(result.holdingsPrices?.review.sources.map(s => s.archivePageId)).toEqual(["a", "b", "c"]);
+
+    vi.mocked(resumePendingShareholdingsPrices).mockClear().mockResolvedValueOnce(window("a", 0, 1, true));
+    await runCatchup(undefined, vi.fn());
+    expect(resumePendingShareholdingsPrices).toHaveBeenCalledTimes(1);
   });
   it("Workerの通常callerでは価格loader/S3処理を呼ばない", async () => {
     vi.mocked(listDocuments).mockResolvedValue({ results: [] } as never);

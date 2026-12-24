@@ -107,6 +107,16 @@ function hashDocId(docId: string): number {
   return h >>> 0;
 }
 
+/** 続けて実行した価格の窓の合計。要確認の見本は毎回同じものが返るので、HOLDには窓の中の分だけを足す。 */
+function addPriceWindow(total: HoldingPriceResumeResult, next: HoldingPriceResumeResult): HoldingPriceResumeResult {
+  const sampled = next.review.attentionSample.filter(s => !next.review.queuedSourcePageIds.includes(s.archivePageId)).length;
+  return {
+    usedRows: total.usedRows + next.usedRows, resumed: total.resumed + next.resumed,
+    held: total.held + next.held - sampled, pending: next.pending,
+    review: { ...next.review, sources: [...total.review.sources, ...next.review.sources] },
+  };
+}
+
 export async function runYuhoEdinetCatchup(
   db: Database,
   shard?: ShardOpts,
@@ -415,14 +425,20 @@ export async function runYuhoEdinetCatchup(
   }
 
   // 原本/進捗/L2を先に確定する。Nodeの保存価格loaderだけを注入し、WorkerへS3/fsを持ち込まない。
-  // 価格は別100明細/116chunk/256MiB/300秒。sourceの残枠・失敗状態を変更しない。
+  // 価格は1窓ごとに別100明細/116chunk/256MiB、全体で300秒。sourceの残枠・失敗状態を変更しない。
   if (pastDeadline()) reachedCap = true;
   if (!shard && holdingPriceSourceLoader && canStartFinalization()) {
     const priceStarted = Date.now();
-    const prices = await resumePendingShareholdingsPrices({ sourceDb: db, maxRows: 100,
-      shouldStop: () => Date.now() - priceStarted > TIME_BUDGET_MS ||
-        (deadlineMs !== undefined && Date.now() >= deadlineMs - 60_000),
+    const shouldStop = () => Date.now() - priceStarted > TIME_BUDGET_MS ||
+      (deadlineMs !== undefined && Date.now() >= deadlineMs - 60_000);
+    const nextWindow = () => resumePendingShareholdingsPrices({ sourceDb: db, maxRows: 100, shouldStop,
       budget: { remainingChunks: 116, remainingBytes: 256 * 1024 * 1024 }, loadSources: holdingPriceSourceLoader });
+    // 1窓は5書類まで。書類は1日7〜16件増えて1窓では追いつかないので、時間が残り前へ進んでいる間は次の窓を続ける。
+    let window = await nextWindow(), prices = window;
+    while (window.pending && window.resumed > 0 && !shouldStop()) {
+      window = await nextWindow();
+      prices = addPriceWindow(prices, window);
+    }
     holdingsPrices = prices;
     if (prices.resumed > 0) byStatus["holdings_price:resumed"] = prices.resumed;
     if (prices.held > 0) byStatus["holdings_price:requires_review"] = prices.held;
