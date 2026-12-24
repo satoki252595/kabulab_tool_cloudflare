@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as irSchema from "../db/schema.js";
 
 vi.mock("../../../../src/shared/notion-archive/index.js", () => ({
-  recordPrimaryData: vi.fn(), verifyArchivedAttachments: vi.fn(), upsertDisclosuresByStock: vi.fn(),
+  recordPrimaryData: vi.fn(), verifyArchivedAttachments: vi.fn(), upsertDisclosuresByStock: vi.fn(), fetchArchivedIrPdf: vi.fn(),
 }));
 vi.mock("../../../../src/shared/db/active-equity.js", () => ({
   loadIngestCodeToId: vi.fn(async () => new Map([["1001", 1], ["1002", 2], ["1003", 3], ["1004", 4]])),
@@ -15,7 +15,7 @@ vi.mock("../services/official-pdf.js", async (original) => ({ ...(await original
 vi.mock("../services/pdf-sentiment/index.js", () => ({ classifyPdfSentimentWithText: vi.fn(async (bytes: Uint8Array) => ({
   result: { sentiment: "skipped", method: null, score: null }, text: new TextDecoder().decode(bytes) || null })) }));
 vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => undefined) }));
-import { upsertDisclosuresByStock } from "../../../../src/shared/notion-archive/index.js";
+import { fetchArchivedIrPdf, upsertDisclosuresByStock } from "../../../../src/shared/notion-archive/index.js";
 import { backfillUnsavedDisclosures, type DisclosureBackfillInput } from "../services/disclosure-backfill.js";
 import { keepsEveryCharacter, recheckDisclosureTexts } from "../services/disclosure-text-recheck.js";
 import { fetchOfficialPdf } from "../services/official-pdf.js";
@@ -151,7 +151,7 @@ describe("過去の適時開示の PDF・本文の補完", () => {
 
 describe("保存済み本文の再点検", () => {
   const judgedBefore = new Date("2026-12-24T22:00:00+09:00");
-  let published: Map<string, string | "transient">;
+  let published: Map<string, string | "transient">, archived: Map<string, string>;
   const judged = (tdnetId: string) => sqlite.prepare("SELECT pdf_sentiment_at at FROM ir_disclosures WHERE tdnet_id=?").get(tdnetId)!.at as number;
   /** 判定まで済んだ保存済みの行。text を省くと「本文なし」。 */
   function saved(tdnetId: string, stockId: number, now: string | "transient" | null, text?: string, at = judgedBefore.getTime() / 1000 - 1) {
@@ -163,7 +163,12 @@ describe("保存済み本文の再点検", () => {
     from: new Date("2026-05-01T00:00:00+09:00"), toExclusive: new Date("2026-09-01T00:00:00+09:00"),
     shard: { part: 0, of: 1 }, deadlineMs: Date.now() + 60_000, ...change });
   beforeEach(() => {
-    published = new Map();
+    published = new Map(); archived = new Map();
+    vi.mocked(fetchArchivedIrPdf).mockImplementation(async (pageId) => {
+      const text = archived.get(pageId);
+      if (text === undefined) throw new Error(`保管原本を読めません ${pageId}`);
+      return new TextEncoder().encode(text);
+    });
     vi.mocked(fetchOfficialPdf).mockImplementation(async (url) => {
       const text = published.get(/([^/]+)\.pdf$/.exec(url)![1]);
       return text === undefined ? { status: "unavailable", attempts: [] } : text === "transient" ? { status: "transient", attempts: [] }
@@ -183,12 +188,23 @@ describe("保存済み本文の再点検", () => {
     expect((await recheck()).targets).toEqual({ stocks: 0, disclosures: 0 });
   });
 
-  it("前の本文の文字が残らない開示と、公開先に無い開示は触らず、件数を知らせて次回も対象に残す", async () => {
+  it("前の本文の文字が残らない開示と、公開先にも保管にも無い開示は触らず、件数を知らせて次回も対象に残す", async () => {
     saved("other", 1, "本文other", "別の本文"); saved("gone", 1, null, "本文gone"); saved("unreadable", 1, "", "本文unreadable");
+    sqlite.exec("UPDATE ir_disclosures SET notion_page_id=NULL WHERE tdnet_id='gone'");
     expect(await recheck()).toMatchObject({ same: 0, repaired: 0, noSource: 1, conflicts: ["other", "unreadable"], failures: [] });
     expect(sent()).toEqual([]);
     expect(stored("other")).toMatchObject({ text: "別の本文" }); expect(stored("unreadable")).toMatchObject({ status: "ok", text: "本文unreadable" });
     expect((await recheck()).targets.disclosures).toBe(3);
+  });
+
+  it("公開先に無い開示は保管原本と比べて抜けを補い、保管原本を読めなければ失敗として知らせる", async () => {
+    for (const id of ["same", "cut", "lost"]) saved(id, 1, null, id === "same" ? "本文same" : "文");
+    saved("listed", 1, "本文listed", "本文listed"); archived.set("page-same", "本文same"); archived.set("page-cut", "本文cut");
+    expect(await recheck()).toMatchObject({ same: 2, repaired: 1, noSource: 0, conflicts: [],
+      failures: [{ tdnetId: "lost", message: "保管原本を読めません page-lost" }] });
+    expect(sent()).toEqual([["cut"]]);
+    expect(stored("cut")).toMatchObject({ text: "本文cut" }); expect(stored("lost")).toMatchObject({ text: "文" });
+    expect(vi.mocked(fetchArchivedIrPdf).mock.calls.map(([pageId]) => pageId)).toEqual(["page-same", "page-cut", "page-lost"]);
   });
 
   it("保管原本から読んだ本文が公開先と違うときと、書込の失敗は、失敗として知らせる", async () => {

@@ -823,7 +823,7 @@ async function fetchIrPdf(
 }
 
 /** 保存済み添付からの再開。添付の矛盾・取得失敗は発行元へ切り替えず停止する。 */
-async function fetchArchivedIrPdf(pageId: string): Promise<Uint8Array> {
+export async function fetchArchivedIrPdf(pageId: string): Promise<Uint8Array> {
   const files = await listPageFiles(pageId, "IR資料");
   if (files.length !== 1 || files[0].kind !== "file") {
     throw new Error(`保管済み IR資料が単一の実添付ではありません: ${pageId}`);
