@@ -294,6 +294,34 @@ TABLE_LICENSE: dict[str, TableLicense] = {
         "services/otakara-yutai/data-scripts/yutai-full-import.ts の YUTAI_GENRES。"
         "2026-10-05 本番 readonly 全16行の name/slug/description が固定値と完全一致",
     ),
+    # --- 2026-12-25 の日次点検が「地図に無い表」と知らせた 8 表 -------------
+    "yuho_issued_shares": _row_tag(
+        "EDINET（有報・半期・四半期報告書の時点発行済株式数）",
+        "services/yuho-quant/src/db/schema.ts。license_tag NOT NULL（本番 DDL で確認）",
+    ),
+    "yuho_issued_shares_docs": _operational(
+        "発行済株式数の書類ごとの処理状態と件数。株式数そのものは持たない"
+    ),
+    "ir_buyback_pdf_archive": _uniform(
+        LicenseTag.FACTUAL_CITE,
+        "TDnet（東証 適時開示）の自社株買い PDF の台帳と、本文から読んだ上限株数・金額・期間",
+        "services/ir-catalog/src/db/schema.ts。ir_disclosures と同じ出所",
+    ),
+    "stock_sync_failures": _operational(
+        "株式同期の失敗の分類とエラー文。株価・指標の値は持たない"
+    ),
+    "vwap_daily_holds": _operational(
+        "日足の再取得を見合わせている銘柄の理由と日付。株価は持たない"
+    ),
+    "edinet_dps_source_absence": _operational(
+        "取得元に書類が無かった日の観測。書類番号・銘柄コード・日付だけを持つ"
+    ),
+    "ir_pdf_source_absence": _operational(
+        "取得元に原本が無かった日の観測。開示 ID と日付だけを持つ"
+    ),
+    "tdnet_xbrl_source_absence": _operational(
+        "取得元に原本が無かった日の観測。書類番号・銘柄コード・日付だけを持つ"
+    ),
 }
 
 # 行タグで判定する表は `license_tag` 列を持っていなければ嘘になる。
@@ -315,7 +343,8 @@ ROW_TAG_COLUMN = "license_tag"
 # JPX overlay の2表を含む）。出自未分類だったのは overlay 2表のみ。
 # 2026-10-10: ir_notion_stock_pages を足して 34。本番 D1（kabulab-cf）に 2026-10-11 適用済み（統括がコネクタで実行、sqlite_master で確認）。
 # 適用前にこの宣言だけが main に入ると、ops_check は vanished（failure）になる。
-OBSERVED_TABLE_COUNT = 34
+# 2026-12-25: 本番 sqlite_master の実測で 47 表。10-10 以降に増えた分をまとめて反映した。
+OBSERVED_TABLE_COUNT = 47
 
 # 本番 `sqlite_master` から除く名前。SQLite と D1 の内部表。
 _INTERNAL_PREFIXES = ("sqlite_", "_cf_", "d1_", "__drizzle")

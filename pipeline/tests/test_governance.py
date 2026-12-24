@@ -54,8 +54,9 @@ def _observed() -> dict[str, str | None]:
         head = statement.strip()
         if head.upper().startswith("CREATE TABLE"):
             out[head.split("(", 1)[0].split()[-1]] = head
-    for name in G.TABLE_LICENSE:
-        out.setdefault(name, f"CREATE TABLE {name} (id INTEGER PRIMARY KEY)")
+    for name, spec in G.TABLE_LICENSE.items():
+        tag = f", {G.ROW_TAG_COLUMN} TEXT NOT NULL" if spec.kind is G.TableKind.ROW_TAG else ""
+        out.setdefault(name, f"CREATE TABLE {name} (id INTEGER PRIMARY KEY{tag})")
     return out
 
 
@@ -210,12 +211,18 @@ PROD_TABLE_NAMES: frozenset[str] = frozenset(
         "ir_disclosure_texts", "yuho_text_sections", "yuho_edinet_catchup_progress",
         "yutai_benefits", "yutai_genres",
         "universe_official_events", "universe_overlay_state",
+        # 2026-12-25 の実測で足した分。
+        "edinet_dps_source_absence", "ir_buyback_pdf_archive", "ir_pdf_source_absence",
+        "jss_financial_forecasts", "jss_per_share_facts", "stock_sync_failures",
+        "tdnet_xbrl_source_absence", "vwap_daily_holds", "yahoo_proxy_cooldown",
+        "yuho_edinet_reported_changes", "yuho_edinet_reported_resolutions",
+        "yuho_issued_shares", "yuho_issued_shares_docs",
     }
 )
 
 
 class TestProductionSnapshot:
-    """通常 ops_check の期待表（実測33 + ir_notion_stock_pages）すべてに区分があること。
+    """本番 D1 で観測した表（2026-12-25 の実測で 47 表）すべてに区分があること。
 
     当初は「本番 PRAGMA を読めないので 27 表しか登録できない」としていたが、
     読み取り専用の `sqlite_master` 照会で残り 3 表（`swing_market_context` /
