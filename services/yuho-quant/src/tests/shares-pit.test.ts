@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseSharesPit, submitDateTimeToEpoch } from "../services/edinet/shares-pit.js";
+import { unzip } from "../services/edinet/zip.js";
 
 const load = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
@@ -163,8 +164,51 @@ describe("時点発行済株式数の抽出 (実原本)", () => {
     } as const;
     expect(parseSharesPit(zip, { ...base, code: "7203" }).status).toBe("held");
     expect(parseSharesPit(zip, { ...base, docTypeCode: "120" }).status).toBe("held");
-    expect(parseSharesPit(zip, { ...base, submitDateTime: "2026-11-26 15:37" }).status).toBe("held");
+    expect(parseSharesPit(zip, { ...base, submitDateTime: "2026-12-05 15:37" }).status).toBe("held");
     expect(parseSharesPit(zip.subarray(0, zip.length - 22), base).status).toBe("held");
+  });
+
+  describe("表紙の提出日と EDINET の提出日時のずれ (9252)", () => {
+    const zip = load("issued-shares-9252-S100X7D0.zip"); // 表紙 2025-11-28、版数 01 (原報)
+    const parse = (submitDateTime: string, docTypeCode = "120") =>
+      parseSharesPit(zip, { docId: "S100X7D0", code: "9252", edinetCode: "E37098", docTypeCode, submitDateTime });
+    const basisKinds = (r: ReturnType<typeof parse>) => (r.status === "ok" ? [...new Set(r.facts.map((f) => f.basisKind))].sort() : r.status);
+
+    it("予定日より数日遅れて提出された書類は、同じ書類として読む", () => {
+      expect(basisKinds(parse("2025-12-05 10:39"))).toEqual(["filing-date", "period-end"]); // 7日
+      expect(parse("2025-12-06 10:39").status).toBe("held"); // 8日
+    });
+
+    it("予定日より早く提出された書類では、提出より後の日付の株数を保存しない", () => {
+      const r = parse("2025-11-27 15:00");
+      expect(basisKinds(r)).toEqual(["period-end"]);
+      expect(r.status === "ok" && slim(r.facts)).toEqual([
+        ["issued", "period-end", "all-classes", 2762891, 1],
+        ["issued", "period-end", "ordinary", 2762891, 1],
+        ["treasury", "period-end", "all-classes", 69000, 1],
+      ]);
+    });
+
+    it("原報の版数の書類を訂正報告書として渡されたら、日付のずれを認めない", () => {
+      expect(parse("2025-12-01 10:39", "130").status).toBe("held");
+    });
+  });
+
+  it("第四号様式の有報と、第2四半期の様式名のままの半期報告書を読む", () => {
+    const renamed = (name: string, from: string, to: string) => new Map(
+      [...unzip(load(name))].map(([path, bytes]) => [path.replace(from, to), bytes] as const));
+    const annual = { docId: "S100X7D0", code: "9252", edinetCode: "E37098", submitDateTime: "2025-11-28 10:39" };
+    const zip = load("issued-shares-9252-S100X7D0.zip");
+    const form4 = renamed("issued-shares-9252-S100X7D0.zip", "jpcrp030000-asr", "jpcrp040000-asr");
+    const facts = (r: ReturnType<typeof parseSharesPit>) => (r.status === "ok" ? r.facts : r);
+    expect(facts(parseSharesPit(zip, { ...annual, docTypeCode: "120" }, form4))).toEqual(facts(parseSharesPit(zip, { ...annual, docTypeCode: "120" })));
+    expect(parseSharesPit(zip, { ...annual, docTypeCode: "160" }, form4).status).toBe("held");
+
+    const half = { docId: "S100ZK83", code: "8316", edinetCode: "E03614", submitDateTime: "2026-11-27 15:37" };
+    const halfZip = load("shares-pit-halfyear-8316-S100ZK83.zip");
+    const q2 = renamed("shares-pit-halfyear-8316-S100ZK83.zip", "jpcrp040300-ssr", "jpcrp040300-q2r");
+    expect(facts(parseSharesPit(halfZip, { ...half, docTypeCode: "160" }, q2))).toEqual(facts(parseSharesPit(halfZip, { ...half, docTypeCode: "160" })));
+    expect(parseSharesPit(halfZip, { ...half, docTypeCode: "120" }, q2).status).toBe("held");
   });
 
   it("submitDateTime (JST) を真の UTC epoch へ変換する", () => {

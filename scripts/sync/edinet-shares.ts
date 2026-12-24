@@ -7,9 +7,9 @@
  *   inspect-saved  --doc=S...                     保管済み type1 の要素を出す
  *   export-fixture --doc=S... --out=path.zip      保管済み type1 を fixture 化
  *   ingest-doc     --date=YYYY-MM-DD --doc=S...   1通を取得・保管・抽出・保存
- *   backfill-annual [--limit=N] [--code=XXXX] [--min-period=YYYY-MM-DD] [--retry-held]
+ *   backfill-annual [--limit=N] [--code=XXXX] [--docs=S...,S...] [--min-period=YYYY-MM-DD] [--retry-held]
  *                  yuho_documents の有報を保管 ZIP から再解析 (新規源 GET なし)
- *   backfill-filings [--limit=N] [--code=XXXX] [--retry-held]
+ *   backfill-filings [--limit=N] [--code=XXXX] [--min-period=YYYY-MM-DD] [--retry-held]
  *                  jss_financials の EDINET 四半期/半期 doc を取得・保管・抽出
  *   catchup        [--days=3] [--limit=60]        直近日の一覧から新規分を取り込む
  *   compare        [--min-period=YYYY-MM-DD]      純利益÷EPS 代用値との誤差分布
@@ -28,7 +28,7 @@ import type { Database } from "../../services/yuho-quant/src/db/client.js";
 import { yuhoEnv } from "../../services/yuho-quant/src/env.js";
 import { captureListSnapshot } from "../../services/yuho-quant/src/services/edinet/list-snapshot.js";
 import { downloadDocument, EdinetDocumentFetchError } from "../../services/yuho-quant/src/services/edinet/client.js";
-import { recordEdinetZip, readSavedEdinetZip, checkDocsCustody, SavedEdinetZipMissingError } from "../../services/yuho-quant/src/services/edinet/archive.js";
+import { recordEdinetZip, readLegacySavedEdinetZip, readSavedEdinetZip, checkDocsCustody, SavedEdinetZipIdentityMissingError, SavedEdinetZipMissingError } from "../../services/yuho-quant/src/services/edinet/archive.js";
 import { edinetArchiveMetadata, edinetArchiveNativeMetadata } from "../../services/yuho-quant/src/services/edinet/archive-metadata.js";
 import { resolveReportPeriodEnd, secCodeToTicker, type EdinetDoc } from "../../services/yuho-quant/src/services/edinet/types.js";
 import { unzip } from "../../services/yuho-quant/src/services/edinet/zip.js";
@@ -58,6 +58,12 @@ function intArg(args: readonly string[], key: string, fallback: number): number 
   return Number(raw);
 }
 
+function minPeriodArg(args: readonly string[]): string | undefined {
+  const raw = optArg(args, "min-period");
+  if (raw !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw new Error("--min-period は YYYY-MM-DD で指定してください");
+  return raw;
+}
+
 function makeDb(): Database {
   return createD1HttpDb(yuhoSchema) as unknown as Database;
 }
@@ -85,6 +91,19 @@ function identityFromListDoc(doc: EdinetDoc): { identity: SharesPitIdentity; for
     identity: { docId: doc.docID, code, edinetCode: doc.edinetCode, docTypeCode: doc.docTypeCode!, submitDateTime: doc.submitDateTime },
     formCode: doc.formCode,
   };
+}
+
+/** 保管済みの type1 と一覧の提出日時を組で読む。type別行に無ければ、同じ書類の旧形式の行を使う。 */
+async function readSavedZipWithSubmission(docId: string): Promise<{ pageId: string; bytes: Buffer; submitDateTime: string }> {
+  try {
+    const saved = await readSavedEdinetZip(docId, 1);
+    // 一覧の生メタを `primary` に包んで保管した行もある (2026-10-03 の type 別保管)。
+    const { submitDateTime } = edinetArchiveNativeMetadata(saved.metadata);
+    if (typeof submitDateTime === "string") return { pageId: saved.pageId, bytes: saved.bytes, submitDateTime };
+  } catch (e) {
+    if (!(e instanceof SavedEdinetZipIdentityMissingError)) throw e;
+  }
+  return readLegacySavedEdinetZip(docId);
 }
 
 /** 一覧メタがある1通を取得・保管・抽出・保存する。台帳に ok 済みなら何もしない。 */
@@ -222,7 +241,7 @@ async function backfillAnnual(args: readonly string[]): Promise<0 | 1> {
   sharedEnv.CLOUDFLARE_API_TOKEN(); sharedEnv.CLOUDFLARE_ACCOUNT_ID(); sharedEnv.D1_DATABASE_ID();
   const limit = intArg(args, "limit", 500);
   const codeFilter = optArg(args, "code");
-  const minPeriod = optArg(args, "min-period");
+  const minPeriod = minPeriodArg(args);
   const retryHeld = args.includes("--retry-held");
   const fetchMissing = args.includes("--fetch-missing");
   const reprocessMissingTreasury = args.includes("--reprocess-missing-treasury");
@@ -272,9 +291,9 @@ async function backfillAnnual(args: readonly string[]): Promise<0 | 1> {
     try {
       const prev = processed.get(row.docId);
       if (prev !== undefined) await deleteSharesDoc(db, row.docId);
-      let saved: Awaited<ReturnType<typeof readSavedEdinetZip>>;
+      let saved: Awaited<ReturnType<typeof readSavedZipWithSubmission>>;
       try {
-        saved = await readSavedEdinetZip(row.docId, 1);
+        saved = await readSavedZipWithSubmission(row.docId);
       } catch (e) {
         if (!(e instanceof SavedEdinetZipMissingError) || !fetchMissing) throw e;
         // type別保管が無い旧通は、提出日の一覧から再取得する (repair と同じ経路)。
@@ -289,17 +308,9 @@ async function backfillAnnual(args: readonly string[]): Promise<0 | 1> {
         addOutcome(tally, await ingestFromListDoc(db, doc, processed, { retryHeld }));
         continue;
       }
-      // 一覧の生メタを `primary` に包んで保管した行もある (2026-10-03 の type 別保管)。
-      const native = edinetArchiveNativeMetadata(saved.metadata);
-      const submit = native.submitDateTime;
-      if (typeof submit !== "string" || native.docID !== row.docId) {
-        console.warn(`[edinet-shares] 保存メタの提出日時を確定できません doc=${row.docId}`);
-        tally.errors++;
-        continue;
-      }
       const identity: SharesPitIdentity = {
         docId: row.docId, code: row.code, edinetCode: row.edinetCode,
-        docTypeCode: row.docTypeCode, submitDateTime: submit,
+        docTypeCode: row.docTypeCode, submitDateTime: saved.submitDateTime,
       };
       const result = parseSharesPit(Buffer.from(saved.bytes), identity);
       if (result.periodEnd === null) {
@@ -334,6 +345,7 @@ async function backfillFilings(args: readonly string[]): Promise<0 | 1> {
   sharedEnv.CLOUDFLARE_API_TOKEN(); sharedEnv.CLOUDFLARE_ACCOUNT_ID(); sharedEnv.D1_DATABASE_ID();
   const limit = intArg(args, "limit", 100);
   const codeFilter = optArg(args, "code");
+  const minPeriod = minPeriodArg(args);
   const retryHeld = args.includes("--retry-held");
   const db = makeDb();
   const codeToId = await loadIngestCodeToId(db);
@@ -341,6 +353,7 @@ async function backfillFilings(args: readonly string[]): Promise<0 | 1> {
   const enumRows = await exactRows(
     "SELECT code, doc_id, fiscal_period_end, disclosed_at FROM jss_financials" +
     " WHERE source = 'EDINET' AND doc_id IS NOT NULL AND disclosure_type IN ('1Q','2Q','3Q','中間')" +
+    (minPeriod === undefined ? "" : ` AND fiscal_period_end >= '${minPeriod}'`) +
     " GROUP BY doc_id ORDER BY fiscal_period_end DESC"
   );
   const seen = new Set<string>();
@@ -417,10 +430,7 @@ async function catchup(args: readonly string[]): Promise<0 | 1> {
 /** 本決算で正式値と代用値 (純利益÷EPS) を突き合わせ、誤差分布を出す (読取専用)。 */
 async function compare(args: readonly string[]): Promise<0> {
   sharedEnv.CLOUDFLARE_API_TOKEN(); sharedEnv.CLOUDFLARE_ACCOUNT_ID(); sharedEnv.D1_DATABASE_ID();
-  const minPeriod = optArg(args, "min-period");
-  if (minPeriod !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(minPeriod)) {
-    throw new Error("--min-period は YYYY-MM-DD で指定してください");
-  }
+  const minPeriod = minPeriodArg(args);
   const rows = await exactRows(
     "SELECT s.code, s.period_end, s.doc_id, s.disclosed_at, s.basis_kind, s.metric, s.share_scope, s.shares," +
     " f.net_income, f.eps, f.consolidated" +
