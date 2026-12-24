@@ -31,12 +31,14 @@ import math
 import mimetypes
 import tempfile
 import zipfile
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from uuid import UUID
 
 from ..config import Settings
 from ..contracts.stock_code import parse_stock_code
-from ..models import RawArtifact
+from ..models import RawArtifact, Source
 from ..request_guard import RequestNotStartedError
 from . import schema as S
 from .client import NotionClient, NotionUnknownResultError
@@ -291,12 +293,42 @@ def load_raw_page_map(
             "date": {"equals": data_date.isoformat()},
         },
     )
+    return _oldest_page_ids(pages, _raw_sha256_of)
 
-    def sha_of(page: dict) -> str:
-        rich = page.get("properties", {}).get(S.RAW_PROP_SHA256, {}).get("rich_text", [])
-        return rich[0].get("plain_text", "").strip() if rich else ""
 
-    return _oldest_page_ids(pages, sha_of)
+def _raw_sha256_of(page: dict) -> str:
+    rich = page.get("properties", {}).get(S.RAW_PROP_SHA256, {}).get("rich_text", [])
+    return rich[0].get("plain_text", "").strip() if rich else ""
+
+
+@dataclass(frozen=True)
+class RawDay:
+    """⑤ のうち、ある取得元の、あるデータ基準日の行。"""
+
+    page_ids: dict[str, str]  # SHA256 → page_id（同じ SHA256 は最古勝ち）
+    urls: frozenset[str]  # 保管済みの取得 URL
+
+
+def load_raw_day(
+    client: NotionClient, settings: Settings, *, source: Source, data_date: date
+) -> RawDay:
+    """何が保管済みかを調べるために、⑤ の 1 日分を読む。
+
+    読み切れなければ例外にする（`strict`）。途中までの結果で比べると、
+    保管済みの書類を「無い」と数えてしまう。
+    """
+    pages = client.query_database(
+        settings.db_id("raw_files"),
+        filter={
+            "and": [
+                {"property": S.PROP_SOURCE, "select": {"equals": source.value}},
+                {"property": S.PROP_DATA_DATE, "date": {"equals": data_date.isoformat()}},
+            ]
+        },
+        strict=True,
+    )
+    urls = (page.get("properties", {}).get(S.RAW_PROP_URL, {}).get("url") for page in pages)
+    return RawDay(_oldest_page_ids(pages, _raw_sha256_of), frozenset(url for url in urls if url))
 
 
 def _expected_attachment(path: Path, artifact: RawArtifact, original_name: str) -> tuple[str, bool, str]:

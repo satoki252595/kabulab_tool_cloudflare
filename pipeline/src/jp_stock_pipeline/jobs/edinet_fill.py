@@ -1,0 +1,228 @@
+"""edinet_fill: EDINET の原本と Notion ④ 開示書類の抜けを、翌日以降に埋める。
+
+`edinet_daily` は 1 日 1 回、その日の一覧だけを処理する。そのため
+- 動かなかった日（2026-07-06・07-13〜17・10-05）と途中で止まった日（10-19）は、
+  日付を指定して動かし直さない限り抜けたままになる。
+- 対象会社の見分け方を直す前（2026-09-10 まで）の大量保有報告書は、ほぼ全部が無い。
+
+- 対象は前日まで。EDINET の一覧にある対象書類を、⑤ 原本の取得 URL・④ の書類管理番号と
+  比べ、足りない書類だけを日次ジョブと同じ処理へ渡す。
+- 比べるのはその日に提出された書類だけ。過去の書類が情報修正で再び載った行は、
+  提出した日の側で数える。
+- 有報・半期などの財務書類を先に、その中では新しい日から処理する。件数の多い
+  大量保有報告書は後へ回す。
+- 後から入れても新しい値は戻らない。③ と D1 は、開示日時が古い書類では上書きしない。
+- 取得できない書類は失敗に数えて次へ進み、続けて失敗したら取得元の障害とみて止める。
+  保管の結果が分からないときは、日次ジョブと同じくその場で止める。
+- 時間の上限に来たら次の書類へ進まない。同じ指定でもう一度動かせば続きから始まる。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+
+from ..collectors import edinet
+from ..convert import json_to_parquet
+from ..http import FetchError
+from ..models import RawArtifact, Source, now_jst
+from ..notion import file_upload, upsert
+from ..notion.client import NotionUnknownResultError
+from . import edinet_daily
+from .runner import (
+    STATUS_VERIFIED_NO_CHANGE,
+    JobContext,
+    apply_limit,
+    build_parser,
+    main_exit,
+    run_job,
+)
+from .tdnet_disclosure_fill import resolve_period
+
+logger = logging.getLogger(__name__)
+
+JOB_NAME = "edinet_fill"
+DEFAULT_BUDGET_MINUTES = 100.0
+# 一覧 API への GET の間隔。
+LIST_INTERVAL_SECONDS = 1.0
+MAX_CONSECUTIVE_FETCH_ERRORS = 3
+
+TYPE_XBRL, TYPE_PDF, TYPE_CSV = 1, 2, 5
+
+
+@dataclass
+class DayGap:
+    day: date
+    artifact: RawArtifact
+    targets: int
+    missing: list[dict]
+    sha_map: dict[str, str]
+    disclosures: dict[str, tuple[str, dict]]
+    list_page_id: str | None = field(default=None)
+
+
+def is_financial(doc: dict) -> bool:
+    return doc.get("docTypeCode") in edinet_daily.FINANCIAL_DOC_TYPES
+
+
+def select_targets(
+    docs: list[dict], day: date, edinet_map: dict[str, str]
+) -> tuple[list[dict], int]:
+    """その日に提出された対象書類と、会社を特定できない年次報告書の件数を返す。
+
+    後者は、非上場会社か未登録の会社。日次ジョブが公式の会社一覧で見分け、
+    未登録なら失敗として知らせるので、ここでは数だけを残す。
+    """
+    targets: list[dict] = []
+    unidentified = 0
+    for doc in docs:
+        if not edinet.is_target_document(doc) or not edinet.has_identifiable_company(doc):
+            continue
+        if (doc.get("submitDateTime") or "")[:10] != day.isoformat():
+            continue
+        if (
+            edinet.has_sec_code(doc)
+            or edinet.is_large_holding(doc)
+            or edinet.resolve_company_code(doc, edinet_map) is not None
+        ):
+            targets.append(doc)
+        else:
+            unidentified += 1
+    return targets, unidentified
+
+
+def is_missing(doc: dict, urls: frozenset[str], disclosures: dict[str, tuple[str, dict]]) -> bool:
+    """原本（財務書類の本文・PDF）か ④ の行のどれかが無いか。"""
+    doc_id = doc["docID"]
+
+    def held(*doc_types: int) -> bool:
+        return any(edinet.document_url(doc_id, doc_type) in urls for doc_type in doc_types)
+
+    return (
+        doc_id not in disclosures
+        or (is_financial(doc) and not held(TYPE_CSV, TYPE_XBRL))
+        or (doc.get("pdfFlag") == "1" and not held(TYPE_PDF))
+    )
+
+
+def load_day_gap(ctx: JobContext, day: date, edinet_map: dict[str, str]) -> DayGap:
+    artifact, docs = edinet.list_documents(ctx.settings, day)
+    targets, unidentified = select_targets(docs, day, edinet_map)
+    if unidentified:
+        logger.info("%s: 会社を特定できない年次報告書 %d 件（日次ジョブの判定に任せる）", day, unidentified)
+    if not targets:
+        return DayGap(day, artifact, 0, [], {}, {})
+    held = file_upload.load_raw_day(ctx.client, ctx.settings, source=Source.EDINET, data_date=day)
+    disclosures = upsert.load_disclosure_page_entries(ctx.client, ctx.settings, disclosed_date=day)
+    missing = [doc for doc in targets if is_missing(doc, held.urls, disclosures)]
+    return DayGap(
+        day, artifact, len(targets), missing, held.page_ids,
+        {doc["docID"]: disclosures[doc["docID"]] for doc in missing if doc["docID"] in disclosures},
+    )
+
+
+def execute(ctx: JobContext) -> None:
+    since, until = resolve_period(ctx.args, now_jst().date())
+    deadline = time.monotonic() + ctx.args.budget_min * 60
+    master_map, edinet_map, master_map_ok = edinet_daily._load_master_maps(ctx)
+    if not master_map_ok:
+        # 逆引き無しで比べると、大量保有報告書を会社なしの行で作ってしまう。
+        raise RuntimeError("① の銘柄表を読めないため、抜けを判定しない")
+    gaps: list[DayGap] = []
+    day = until
+    while day >= since:
+        if gaps:
+            time.sleep(LIST_INTERVAL_SECONDS)
+        gap = load_day_gap(ctx, day, edinet_map)
+        gaps.append(gap)
+        if gap.missing:
+            financial = sum(is_financial(doc) for doc in gap.missing)
+            logger.info(
+                "%s: 対象 %d 件 / 無い %d 件（財務 %d・大量保有 %d）",
+                day, gap.targets, len(gap.missing), financial, len(gap.missing) - financial,
+            )
+        day -= timedelta(days=1)
+    total = sum(len(gap.missing) for gap in gaps)
+    logger.info(
+        "EDINET の抜け %s〜%s: 対象 %d 件 / 無い %d 件",
+        since, until, sum(gap.targets for gap in gaps), total,
+    )
+    if ctx.settings.dry_run:
+        logger.info("dry-run: 保存はしない")
+        return
+    if total == 0:
+        ctx.confirm_zero_work(STATUS_VERIFIED_NO_CHANGE)
+        return
+    _fill(
+        ctx, gaps, total=total, deadline=deadline,
+        master_map=master_map, edinet_map=edinet_map,
+    )
+
+
+def _fill(
+    ctx: JobContext, gaps: list[DayGap], *, total: int, deadline: float,
+    master_map: dict[str, str], edinet_map: dict[str, str],
+) -> None:
+    queue = [(gap, doc) for gap in gaps for doc in gap.missing]
+    queue.sort(key=lambda item: not is_financial(item[1]))
+    targets = apply_limit(queue, ctx.args.limit)
+    tried = fetch_errors = 0
+    for gap, doc in targets:
+        if time.monotonic() >= deadline:
+            break
+        tried += 1
+        try:
+            if gap.list_page_id is None:
+                json_to_parquet.convert_artifact(gap.artifact, "json")
+                gap.list_page_id = ctx.upload_raw(
+                    gap.artifact, sha_map=gap.sha_map, sha_map_date=gap.day
+                )
+            edinet_daily._process_document(
+                ctx, doc, gap.list_page_id,
+                master_map=master_map, master_map_ok=True, edinet_map=edinet_map,
+                disc_map=gap.disclosures, disc_map_ok=True, target_date=gap.day,
+                sha_map=gap.sha_map,
+            )
+        except (file_upload.RawUploadError, NotionUnknownResultError):
+            raise  # 保管が不明なまま次の書類を取得しない。
+        except FetchError as exc:
+            ctx.add_failure(doc["docID"], f"EDINET から取得できない: {exc}")
+            fetch_errors += 1
+            if fetch_errors >= MAX_CONSECUTIVE_FETCH_ERRORS:
+                raise RuntimeError(f"EDINET の取得に {fetch_errors} 件続けて失敗したため止める") from exc
+            continue
+        except Exception as exc:  # noqa: BLE001 - 1 書類の失敗で残りを止めない
+            ctx.add_failure(doc["docID"], f"書類処理失敗: {exc}")
+        else:
+            ctx.add_success()
+        fetch_errors = 0
+        if tried % 100 == 0:
+            logger.info("進み: %d / %d 件", tried, len(targets))
+    remaining = total - tried
+    logger.info(
+        "EDINET の抜けを埋めた: 処理 %d 件 / 失敗 %d 件 / 次回へ %d 件",
+        ctx.processed, ctx.failed, remaining,
+    )
+    if remaining and ctx.args.limit is None:
+        ctx.add_failure("remaining", f"時間の上限で {remaining} 件を残した")
+
+
+def _iso_date(value: str) -> date:
+    return datetime.strptime(value, "%Y-%m-%d").date()
+
+
+def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None) -> int:
+    parser = build_parser("EDINET の原本と ④ 開示書類の抜けを翌日以降に埋める（再開可能）")
+    parser.add_argument("--since", type=_iso_date, default=None, help="提出日の開始 (YYYY-MM-DD)")
+    parser.add_argument("--until", type=_iso_date, default=None, help="提出日の終了 (既定は前日)")
+    parser.add_argument(
+        "--budget-min", type=float, default=DEFAULT_BUDGET_MINUTES,
+        help="新しい書類に進む時間の上限（分）",
+    )
+    return run_job(JOB_NAME, execute, argv, parser=parser, env=env)
+
+
+if __name__ == "__main__":
+    main_exit(main())

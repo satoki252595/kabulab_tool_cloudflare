@@ -156,6 +156,11 @@ def resolve_company_code(doc: dict, edinet_map: dict[str, str]) -> str | None:
     return code
 
 
+def document_url(doc_id: str, doc_type: int) -> str:
+    """書類本体の取得 URL。⑤ の「取得URL」にも同じ形で残る（APIキーは含めない）。"""
+    return f"{EDINET_API_BASE}/documents/{doc_id}?type={doc_type}"
+
+
 def _require_api_key(settings: Settings) -> str:
     if not settings.edinet_api_key:
         raise ConfigError("EDINET_API_KEY が未設定。EDINET API v2 には必須 (§12)")
@@ -267,7 +272,7 @@ def fetch_document(
         datatype=datatype,
         scope=normalize_sec_code(code) or doc_id,
         data_date=data_date,
-        url=f"{url}?type={doc_type}",  # Subscription-Key は記録しない
+        url=document_url(doc_id, doc_type),
         ext=ext,
         license_tag=LicenseTag.COMMERCIAL_OK,
         base_dir=settings.raw_data_dir,
