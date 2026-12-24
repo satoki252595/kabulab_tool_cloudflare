@@ -49,11 +49,12 @@ class _FakeStore(SqliteD1):
             self.con.execute(stmt)
         # kabulab-cf 所有の表。**区分の宣言から名前を導いている**（ここに
         # リテラルで並べると宣言と二重管理になり、どちらが古いか分からなくなる）。
-        # 列の中身は検査が見ないので最小で足りる。
-        for name in sorted(G.TABLE_LICENSE):
+        # 検査が見る列は行タグだけなので、ほかは最小で足りる。
+        for name, spec in sorted(G.TABLE_LICENSE.items()):
             if name.startswith("jss_") or name in ("core_stocks", "yutai_benefits"):
                 continue
-            self.con.execute(f"CREATE TABLE IF NOT EXISTS {name} (id INTEGER PRIMARY KEY)")
+            tag = f", {G.ROW_TAG_COLUMN} TEXT NOT NULL" if spec.kind is G.TableKind.ROW_TAG else ""
+            self.con.execute(f"CREATE TABLE IF NOT EXISTS {name} (id INTEGER PRIMARY KEY{tag})")
         self.con.commit()
 
     @property

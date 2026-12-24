@@ -44,6 +44,14 @@
       "kind": "column-map",
       "tag": null
     },
+    "edinet_dps_source_absence": {
+      "kind": "operational",
+      "tag": "commercial-ok"
+    },
+    "ir_buyback_pdf_archive": {
+      "kind": "uniform",
+      "tag": "factual-cite"
+    },
     "ir_disclosure_texts": {
       "kind": "uniform",
       "tag": "factual-cite"
@@ -53,6 +61,10 @@
       "tag": "factual-cite"
     },
     "ir_notion_stock_pages": {
+      "kind": "operational",
+      "tag": "commercial-ok"
+    },
+    "ir_pdf_source_absence": {
       "kind": "operational",
       "tag": "commercial-ok"
     },
@@ -120,6 +132,10 @@
       "kind": "uniform",
       "tag": "personal-only"
     },
+    "stock_sync_failures": {
+      "kind": "operational",
+      "tag": "commercial-ok"
+    },
     "swing_daily_ohlcv": {
       "kind": "uniform",
       "tag": "personal-only"
@@ -140,6 +156,10 @@
       "kind": "uniform",
       "tag": "personal-only"
     },
+    "tdnet_xbrl_source_absence": {
+      "kind": "operational",
+      "tag": "commercial-ok"
+    },
     "universe_official_events": {
       "kind": "uniform",
       "tag": "personal-only"
@@ -147,6 +167,10 @@
     "universe_overlay_state": {
       "kind": "uniform",
       "tag": "personal-only"
+    },
+    "vwap_daily_holds": {
+      "kind": "operational",
+      "tag": "commercial-ok"
     },
     "yahoo_proxy_cooldown": {
       "kind": "operational",
@@ -167,6 +191,14 @@
     "yuho_edinet_reported_resolutions": {
       "kind": "uniform",
       "tag": "personal-only"
+    },
+    "yuho_issued_shares": {
+      "kind": "row-tag",
+      "tag": null
+    },
+    "yuho_issued_shares_docs": {
+      "kind": "operational",
+      "tag": "commercial-ok"
     },
     "yuho_order_facts": {
       "kind": "uniform",
