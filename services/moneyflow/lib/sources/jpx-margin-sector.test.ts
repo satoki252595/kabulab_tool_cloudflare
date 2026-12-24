@@ -221,24 +221,27 @@ describe("resolveMarginSectorBatches (直近 5 営業日の見直し)", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); sqlite.close(); });
 
-  it("未保管の日と、最初の版だけ保管して後から訂正された日を、新しい順に返す", async () => {
-    const archived = new Set(["2026-10-15", "2026-10-16", "2026-10-20"].map(key));
+  it("未保管の日と、最初の版だけ保管して後から訂正された日を先に、保管済みの日を後に返す", async () => {
+    const archived = new Set(["2026-10-16", "2026-10-20", "2026-10-21"].map(key));
     const batches = await resolveMarginSectorBatches(async (name) => archived.has(name));
-    // 10-14 は 5 営業日より前なので見ない。
-    expect(batches.map((batch) => batch.key)).toEqual([key("2026-10-21"), `${key("2026-10-20")}-r1`, key("2026-10-19")]);
-    expect(batches.map((batch) => batch.snapshot)).toEqual(["2026-10-21", "2026-10-20", "2026-10-19"].map(day));
-    expect(batches[1]!.mapping).toEqual(buildMarginSectorInput(day("2026-10-20") as never, tickerSector, master));
+    // 10-14 は 5 営業日より前なので見ない。10-20 は訂正版だけを対象にし、最初の版は返さない。
+    const order = ["2026-10-20", "2026-10-19", "2026-10-15", "2026-10-21", "2026-10-16"];
+    expect(batches.map((batch) => batch.key)).toEqual(order.map((date) => `${key(date)}${date === "2026-10-20" ? "-r1" : ""}`));
+    expect(batches.map((batch) => batch.snapshot)).toEqual(order.map(day));
+    expect(batches[0]!.mapping).toEqual(buildMarginSectorInput(day("2026-10-20") as never, tickerSector, master));
   });
 
   it("定時は、最新と最も古い未保管の 2 日までにする (範囲から先に外れる日を残さない)", async () => {
     const none = async () => false, later = Date.now() + 60_000;
     expect((await resolveMarginSectorBatches(none)).map((batch) => batch.key)).toHaveLength(5);
     expect((await resolveMarginSectorBatches(none, later)).map((batch) => batch.key)).toEqual([key("2026-10-21"), key("2026-10-15")]);
-    const onlyLatest = async (name: string) => name !== key("2026-10-21");
-    expect((await resolveMarginSectorBatches(onlyLatest, later)).map((batch) => batch.key)).toEqual([key("2026-10-21")]);
   });
 
-  it("すべて保管済みなら最新の 1 日だけを返す (観測ログの書き漏れを確かめ直す)", async () => {
-    expect((await resolveMarginSectorBatches(async () => true)).map((batch) => batch.key)).toEqual([key("2026-10-21")]);
+  it("保管済みの日も毎回返す (書込が途中で切れた日を、翌日以降の回が埋める)", async () => {
+    const recent = [key("2026-10-21"), `${key("2026-10-20")}-r1`, ...["2026-10-19", "2026-10-16", "2026-10-15"].map(key)];
+    const onlyLatest = async (name: string) => name !== key("2026-10-21");
+    for (const archived of [onlyLatest, async () => true]) {
+      expect((await resolveMarginSectorBatches(archived, Date.now() + 60_000)).map((batch) => batch.key)).toEqual(recent);
+    }
   });
 });

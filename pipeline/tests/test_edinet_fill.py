@@ -30,7 +30,10 @@ CSV, PDF, XBRL = mod.TYPE_CSV, mod.TYPE_PDF, mod.TYPE_XBRL
 
 
 def _args(**kw) -> argparse.Namespace:
-    base = {"date": None, "since": BEFORE, "until": None, "limit": None, "budget_min": 100.0}
+    base = {
+        "date": None, "since": BEFORE, "until": None, "limit": None,
+        "financial_only": False, "budget_min": 100.0,
+    }
     return argparse.Namespace(**(base | kw))
 
 
@@ -127,6 +130,28 @@ def test_財務書類を先に新しい日から埋め大量保有は後へ回�
         ("一覧", YESTERDAY), ("S2", ()), ("一覧", BEFORE), ("S3", ()), ("S1", ()), ("S4", ()),
     ]
     assert (ctx.processed, ctx.failed) == (4, 0)
+
+
+def test_財務書類だけの指定では大量保有を数えず残件にもしない(monkeypatch, tmp_path) -> None:
+    world = _World(monkeypatch, tmp_path, {
+        YESTERDAY: [_holding("S1", YESTERDAY), _doc("S2", YESTERDAY)],
+        BEFORE: [_holding("S3", BEFORE)],
+    })
+    ctx = world.run(financial_only=True)
+    assert world.events == [("一覧", YESTERDAY), ("S2", ())]
+    assert (ctx.processed, ctx.failed) == (1, 0)
+
+
+@pytest.mark.parametrize(("argv", "financial_only"), [
+    ([], False), (["--financial-only"], True),
+])
+def test_財務書類だけの指定は引数で受け取る(monkeypatch, argv, financial_only) -> None:
+    seen: list[argparse.Namespace] = []
+    monkeypatch.setattr(
+        mod, "run_job", lambda name, execute, args, *, parser, env: seen.append(parser.parse_args(args)) or 0
+    )
+    assert mod.main(argv) == 0
+    assert seen[0].financial_only is financial_only
 
 
 @pytest.mark.parametrize(("doc", "stored", "row", "missing"), [

@@ -371,7 +371,7 @@ export function marginSectorResolved({ key, snapshotJson, snapshot, mapping }: M
 }
 
 async function resolve(_now: Date, dryRun?: boolean, deadlineMs?: number): Promise<ResolvedBatch> {
-  // dry-run は Notion を読まない。保管済みとみなし、最新の 1 日だけを組み立てる。
+  // dry-run は Notion を読まない。保管済みとみなし、直近の日を新しい順に組み立てる。
   const archived = dryRun === true ? async () => true : (key: string) => isArchived("moneyflow", key);
   const [latest, ...rest] = (await resolveMarginSectorBatches(archived, deadlineMs)).map(marginSectorResolved);
   return { ...latest!, rest };

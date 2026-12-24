@@ -28,7 +28,7 @@ uv run pytest        # テスト
 | 銘柄マスタ同期 | `uv run python -m jp_stock_pipeline.jobs.master_sync` |
 | TDnet開示 | `uv run python -m jp_stock_pipeline.jobs.tdnet_hourly` |
 | EDINET書類 | `uv run python -m jp_stock_pipeline.jobs.edinet_daily` |
-| EDINET書類の抜けを埋める | `uv run python -m jp_stock_pipeline.jobs.edinet_fill --since YYYY-MM-DD`（`--dry-run` で件数だけ調べる） |
+| EDINET書類の抜けを埋める | `uv run python -m jp_stock_pipeline.jobs.edinet_fill --since YYYY-MM-DD`（`--dry-run` で件数だけ調べる。`--financial-only` で大量保有を除く） |
 | 需給日次 | `uv run python -m jp_stock_pipeline.jobs.supply_daily` |
 
 全ジョブ `--dry-run` 対応（Notion に書き込まない）。

@@ -10,7 +10,7 @@
 - 比べるのはその日に提出された書類だけ。過去の書類が情報修正で再び載った行は、
   提出した日の側で数える。
 - 有報・半期などの財務書類を先に、その中では新しい日から処理する。件数の多い
-  大量保有報告書は後へ回す。
+  大量保有報告書は後へ回す（`--financial-only` を付けると財務書類だけにする）。
 - 後から入れても新しい値は戻らない。③ と D1 は、開示日時が古い書類では上書きしない。
 - 取得できない書類は失敗に数えて次へ進み、続けて失敗したら取得元の障害とみて止める。
   保管の結果が分からないときは、日次ジョブと同じくその場で止める。
@@ -110,6 +110,8 @@ def is_missing(doc: dict, urls: frozenset[str], disclosures: dict[str, tuple[str
 def load_day_gap(ctx: JobContext, day: date, edinet_map: dict[str, str]) -> DayGap:
     artifact, docs = edinet.list_documents(ctx.settings, day)
     targets, unidentified = select_targets(docs, day, edinet_map)
+    if ctx.args.financial_only:
+        targets = [doc for doc in targets if is_financial(doc)]
     if unidentified:
         logger.info("%s: 会社を特定できない年次報告書 %d 件（日次ジョブの判定に任せる）", day, unidentified)
     if not targets:
@@ -217,6 +219,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None) ->
     parser = build_parser("EDINET の原本と ④ 開示書類の抜けを翌日以降に埋める（再開可能）")
     parser.add_argument("--since", type=_iso_date, default=None, help="提出日の開始 (YYYY-MM-DD)")
     parser.add_argument("--until", type=_iso_date, default=None, help="提出日の終了 (既定は前日)")
+    parser.add_argument(
+        "--financial-only", action="store_true",
+        help="大量保有報告書を除き、有報・半期・四半期などの財務書類だけを埋める",
+    )
     parser.add_argument(
         "--budget-min", type=float, default=DEFAULT_BUDGET_MINUTES,
         help="新しい書類に進む時間の上限（分）",
