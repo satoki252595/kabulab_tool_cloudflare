@@ -70,6 +70,23 @@ export const edinetDpsSourceAbsence = sqliteTable("edinet_dps_source_absence", {
 });
 
 /**
+ * 短信 XBRL の原本不在の観測台帳。writer (pipeline の tdnet_xbrl_backfill) が
+ * JPX「上場会社情報サービス」で 404 を観測した短信を記録する。判定基準は
+ * edinet_dps_source_absence と同じで、複数日続いたものだけを「原本の恒久不在」
+ * として再取得の対象と未取得の警告から分け、件数と doc_id をログに出し続ける。
+ * 取得できたら resolved_at を立てる。
+ */
+export const tdnetXbrlSourceAbsence = sqliteTable("tdnet_xbrl_source_absence", {
+  docId: text("doc_id").primaryKey(),
+  code: text("code").notNull(),
+  firstSeenAt: text("first_seen_at").notNull(),
+  lastSeenAt: text("last_seen_at").notNull(),
+  lastSeenDate: text("last_seen_date").notNull(),
+  observedDays: integer("observed_days").notNull(),
+  resolvedAt: text("resolved_at"),
+});
+
+/**
  * VWAP 日足の HOLD 継続台帳。writer (ingest-daily) が銘柄ごとの HOLD を
  * upsert し、書込成功で resolved_at を立てる。ops_check は読み取りのみで、
  * 前進していない HOLD を自動再取得の計画から外すために使う。原本ではなく

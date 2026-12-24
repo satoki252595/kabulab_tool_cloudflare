@@ -55,6 +55,8 @@ MAX_PAGES = 40
 
 # 公式一覧の1ページ件数。2026-11-02 の実ページは `1～100件 / 全N件`。
 OFFICIAL_PAGE_SIZE = 100
+# ページャが 1 度に出すページ番号の区切り（_expected_pager_numbers）。
+OFFICIAL_PAGER_BLOCK = 10
 
 # fresh 判定で増やす公式一覧 GET の上限（1ページ目を含む）。
 # 時間判定が既に upstream_stopped のときは census 自体を呼ばない（追加 0）。
@@ -90,6 +92,25 @@ def _known_page_numbers(html_text: str, target_date: date) -> set[int]:
         for num, d in _PAGE_LINK_RE.findall(html_text)
         if d == datestr
     }
+
+
+def _expected_pager_numbers(page_no: int, last_page: int) -> set[int]:
+    """その日が last_page ページあるとき、page_no ページ目のページャに出る番号。
+
+    公式一覧のページャは 10 ページごとの区切りで、同じ区切りの番号と、前後の
+    区切りへ移る 1 ページ分だけを出す（全 12 ページの日は 1〜10 ページ目に
+    1〜11、11〜12 ページ目に 10〜12）。全ページが並ぶのは 10 ページ以下の日だけ。
+    保存済みの公式一覧 789 ページ（2026-11-04〜12-11、最大 23 ページ）が全て
+    この並びだった。10 ページを超える日を全番号と比べていたため、決算集中日
+    （2026-11-12・13）の取込が毎時ここで止まっていた。
+    """
+    block_start = (page_no - 1) // OFFICIAL_PAGER_BLOCK * OFFICIAL_PAGER_BLOCK + 1
+    return set(
+        range(
+            max(1, block_start - 1),
+            min(last_page, block_start + OFFICIAL_PAGER_BLOCK) + 1,
+        )
+    )
 
 
 def parse_official_page(
@@ -413,14 +434,17 @@ def _read_official_page(
         ), gets
     expected_last = (total + OFFICIAL_PAGE_SIZE - 1) // OFFICIAL_PAGE_SIZE
     known = _known_page_numbers(html, target_date)
-    expected_pages = set(range(1, expected_last + 1))
+    expected_pages = _expected_pager_numbers(page_no, expected_last)
     if known and known != expected_pages:
         return _census(
             "partial",
             count=None,
             skipped_rows=0,
             gets=gets,
-            detail=f"ページャ {sorted(known)} が kaijiSum の {expected_last} ページと違う",
+            detail=(
+                f"{page_no}ページ目のページャ {sorted(known)} が"
+                f" kaijiSum の {expected_last} ページと違う"
+            ),
         ), gets
     if not known and expected_last > 1:
         return _census(

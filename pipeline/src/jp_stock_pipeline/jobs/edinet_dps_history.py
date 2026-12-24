@@ -27,7 +27,7 @@ import logging
 from collections import defaultdict
 from datetime import UTC, date, datetime
 
-from ..cloud_store import per_share_facts
+from ..cloud_store import per_share_facts, source_absence
 from ..cloud_store.d1 import D1Error, D1Store
 from ..collectors import edinet
 from ..convert import xbrl_to_csv
@@ -44,13 +44,6 @@ JOB_NAME = "edinet_dps_history"
 MARKER_REASON = "dps_history_backfill"
 DEFAULT_LIMIT = 100
 
-_ABSENCE_TERMINAL_EXISTS = (
-    "EXISTS (SELECT 1 FROM edinet_dps_source_absence a"
-    " WHERE a.doc_id = jss_financials.doc_id"
-    " AND a.resolved_at IS NULL AND a.observed_days >= 3"
-    " AND (julianday(a.last_seen_at) - julianday(a.first_seen_at)) * 86400 >= 172800)"
-)
-
 _TARGETS_SQL = (
     "SELECT doc_id, code, fiscal_period_end, consolidated, disclosed_at,"
     " license_tag, stock_id, data_date, raw_page_id"
@@ -60,32 +53,8 @@ _TARGETS_SQL = (
     " AND NOT EXISTS (SELECT 1 FROM jss_per_share_facts f"
     "   WHERE f.doc_id = jss_financials.doc_id AND f.metric = 'dps_actual'"
     f"   AND f.diagnostic_reason = '{MARKER_REASON}')"
-    f" AND NOT {_ABSENCE_TERMINAL_EXISTS}"
+    f" AND NOT {source_absence.terminal_exists(source_absence.EDINET_DPS, 'jss_financials.doc_id')}"
     " GROUP BY doc_id ORDER BY disclosed_at ASC"
-)
-
-_TERMINAL_ABSENT_SQL = (
-    "SELECT doc_id FROM edinet_dps_source_absence"
-    " WHERE resolved_at IS NULL AND observed_days >= 3"
-    " AND (julianday(last_seen_at) - julianday(first_seen_at)) * 86400 >= 172800"
-    " ORDER BY doc_id"
-)
-
-_RECORD_ABSENCE_SQL = (
-    "INSERT INTO edinet_dps_source_absence"
-    " (doc_id, code, first_seen_at, last_seen_at, last_seen_date, observed_days, resolved_at)"
-    " VALUES (?, ?, ?, ?, ?, 1, NULL)"
-    " ON CONFLICT(doc_id) DO UPDATE SET"
-    " observed_days = observed_days"
-    " + CASE WHEN last_seen_date <> excluded.last_seen_date THEN 1 ELSE 0 END,"
-    " last_seen_at = excluded.last_seen_at,"
-    " last_seen_date = excluded.last_seen_date,"
-    " resolved_at = NULL"
-)
-
-_RESOLVE_ABSENCE_SQL = (
-    "UPDATE edinet_dps_source_absence SET resolved_at = ?"
-    " WHERE doc_id = ? AND resolved_at IS NULL"
 )
 
 _EXISTING_SQL = (
@@ -122,23 +91,15 @@ def _is_source_not_found(exc: Exception) -> bool:
 
 
 def _record_absence(store: D1Store, target: dict, *, now: datetime) -> None:
-    """本文404の観測を台帳へ残す。記録失敗はログのみで本処理を変えない。"""
-    try:
-        store.query(_RECORD_ABSENCE_SQL, [
-            target["doc_id"], target["code"],
-            now.astimezone(UTC).isoformat(), now.astimezone(UTC).isoformat(),
-            now.date().isoformat(),
-        ])
-    except Exception:  # noqa: BLE001 - 台帳は運用メタデータ
-        logger.exception("原本不在の台帳記録に失敗: doc_id=%s", target["doc_id"])
+    """本文404の観測を台帳へ残す。"""
+    source_absence.record(
+        store, source_absence.EDINET_DPS,
+        doc_id=target["doc_id"], code=target["code"], now=now)
 
 
 def _resolve_absence(store: D1Store, doc_id: str, *, now: datetime) -> None:
-    """取得できた書類の不在観測を解消済みにする。失敗はログのみ。"""
-    try:
-        store.query(_RESOLVE_ABSENCE_SQL, [now.astimezone(UTC).isoformat(), doc_id])
-    except Exception:  # noqa: BLE001 - 台帳は運用メタデータ
-        logger.exception("原本不在の解消記録に失敗: doc_id=%s", doc_id)
+    """取得できた書類の不在観測を解消済みにする。"""
+    source_absence.resolve(store, source_absence.EDINET_DPS, doc_id=doc_id, now=now)
 
 
 def _prioritize_by_company(valid: list[tuple[date, dict]]) -> list[tuple[date, dict]]:
@@ -286,12 +247,12 @@ def execute(ctx: JobContext) -> None:
         logger.info("dry-run: 取得・書込は行わない")
         return
     store = D1Store(ctx.settings.cloud_store, writer=JOB_NAME)
-    terminal_absent = store.query(_TERMINAL_ABSENT_SQL)
+    terminal_absent = source_absence.terminal_doc_ids(store, source_absence.EDINET_DPS)
     if terminal_absent:
         logger.warning(
             "原本の恒久不在として対象から分離: %d 件 (%s)",
             len(terminal_absent),
-            ", ".join(str(row["doc_id"]) for row in terminal_absent[:10]),
+            ", ".join(terminal_absent[:10]),
         )
     targets = store.query(_TARGETS_SQL)
     limit = ctx.args.limit if ctx.args.limit is not None else DEFAULT_LIMIT

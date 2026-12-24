@@ -325,7 +325,7 @@ def test_official_get_cap_is_40(monkeypatch, tmp_path, caplog):
             total=4001,
             start=1,
             end=100,
-            pages=list(range(1, 42)),
+            pages=list(range(1, 12)),
             rows=[_row(i) for i in range(100)],
         )
     }
@@ -334,6 +334,58 @@ def test_official_get_cap_is_40(monkeypatch, tmp_path, caplog):
     assert calls == [tof.page_url(TARGET, 1)]
     assert len(calls) <= 40
     assert "GET 上限 40" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("page_no", "last_page", "expected"),
+    [
+        (1, 2, range(1, 3)),
+        (1, 10, range(1, 11)),
+        (1, 12, range(1, 12)),
+        (11, 12, range(10, 13)),
+        (10, 23, range(1, 12)),
+        (15, 23, range(10, 22)),
+        (21, 23, range(20, 24)),
+    ],
+)
+def test_pager_shows_only_its_block_of_ten(page_no, last_page, expected):
+    """2026-11-12（12 ページ）・11-13（23 ページ）の保存原本で確かめた番号の並び。"""
+    assert tof._expected_pager_numbers(page_no, last_page) == set(expected)
+
+
+def _busy_day(total: int) -> dict[str, bytes]:
+    """10 ページを超える日。ページャは同じ区切りの 10 ページと前後 1 ページだけを出す。"""
+    last = (total + 99) // 100
+    pages = {}
+    for page_no in range(1, last + 1):
+        start = (page_no - 1) * 100 + 1
+        end = min(page_no * 100, total)
+        block = range(1, 12) if page_no <= 10 else range(10, last + 1)
+        pages[tof.page_url(TARGET, page_no)] = _page(
+            TARGET, total=total, start=start, end=end, pages=list(block),
+            rows=[_row(i) for i in range(start, end + 1)],
+        )
+    return pages
+
+
+def test_busy_day_over_ten_pages_is_confirmed(monkeypatch, tmp_path):
+    """決算集中日（全 12 ページ）でも件数を確定する。以前はここで毎時失敗した。"""
+    calls = _install_fetch(monkeypatch, _busy_day(1150))
+    census = tof.census_official_list(_ctx(tmp_path, TARGET).settings, TARGET)
+    assert (census.status, census.count, census.gets) == ("confirmed", 1150, 12), census.detail
+    assert len(calls) == 12
+
+
+def test_pager_that_disagrees_with_the_total_is_partial(monkeypatch, tmp_path):
+    """件数は 12 ページ分なのにページャが 9 までなら、一覧が揃ったとは言わない。"""
+    pages = _busy_day(1150)
+    pages[tof.page_url(TARGET, 1)] = _page(
+        TARGET, total=1150, start=1, end=100, pages=list(range(1, 10)),
+        rows=[_row(i) for i in range(1, 101)],
+    )
+    _install_fetch(monkeypatch, pages)
+    census = tof.census_official_list(_ctx(tmp_path, TARGET).settings, TARGET)
+    assert (census.status, census.count) == ("partial", None)
 
 
 def _record() -> DisclosureRecord:

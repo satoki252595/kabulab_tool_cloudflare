@@ -56,9 +56,11 @@ logger = logging.getLogger(__name__)
 
 JOB_NAME = "tdnet_hourly"
 
-# 繁忙日（決算集中日）は1日1000件超もあるため上限を大きく取り、
-# 上限到達時は公式ページ全件で補完する（無警告の取りこぼし防止）
-YANOSHIN_LIMIT = 1000
+# 1日の一覧の上限。決算集中日は 2,000 件を超える（2026-11-13 は 2,232 件）。
+# 1,000 件で切っていた間は、超えた分を公式ページから補っても XBRL の URL が付かず、
+# 短信の財務が入らなかった。4,000 は公式一覧で読む上限（40 ページ × 100 件）と同じ。
+# 到達時は公式ページ全件で補完する（無警告の取りこぼし防止）。
+YANOSHIN_LIMIT = 4000
 
 
 def _collect(ctx: JobContext, target_date: date) -> list[tuple[RawArtifact, list[DisclosureRecord], dict[str, str]]]:
@@ -102,11 +104,14 @@ def _process_financial_xbrl(
     master_resolved: bool = False,
     sha_map: dict[str, str] | None = None,
     sha_map_date=None,
-) -> None:
+) -> bool:
     """短信 XBRL → 原本⑤ → tidy → ③ upsert (§8.2)。
 
     master_resolved=True のとき master_id(事前①マップ由来)を ③ relation に使い、
     内部の find_stock_master_page(① per-record 検索)を省く (§8.3)。
+
+    返り値は ③ まで書けたか。False は原本だけ保管した（決算期末を導出できず
+    ③ を作れない書類）。
     """
     assert_scheduled_source(ctx.args, now_jst())
     resp = fetch(xbrl_url, **source_request_options(ctx.args))
@@ -154,7 +159,7 @@ def _process_financial_xbrl(
     )
     if fin is None:
         logger.info("③レコード生成不可 (決算期末を導出できず): %s", record.doc_id)
-        return
+        return False
     # ① relation: 事前マップが解決済みならそれを使い検索を省く。未解決時のみ per-record。
     if not master_resolved:
         try:
@@ -194,6 +199,7 @@ def _process_financial_xbrl(
     ctx.cloud_financial_forecast(
         fin, diagnostics, doc_id=record.doc_id, raw_sha256=artifact.sha256
     )
+    return True
 
 
 def _load_map_guarded(loader, label: str):

@@ -13,6 +13,7 @@
 | Actions `catchup.yml` | CF dispatch | TDnet→Node有報・保有明細 | 共通資格・保存設定が成功すればTDnet失敗でもEDINETを実行。取消・資格失敗では停止。旧biztag定期writerは停止 | なし |
 | ActionsのPython処理 | CF dispatch: `supply_daily.yml`／`tdnet_hourly.yml`／`edinet_daily.yml`、毎月1日06時: `master_sync.yml` | 日証金、TDnet速報、財務サマリ、公式提出者マスタ | 予定日時・受付/追加IO締切と各原本の日付・主体・writer契約を検査 | なし |
 | Actions `mechanical-publishing.yml` | 毎日04:17、有効化済み | 保存済み本文39・基本補足（最大50社）→優待機械要約（最大60群） | 本文の既知HOLDでも独立した優待へ進む。共有owner/pendingが未閉鎖なら後続の依存生成前に停止。原文取込・Macとも同じR2共有writer | なし |
+| Actions `tdnet-xbrl-backfill.yml` | 毎日22:10 JST（GitHub schedule）、手動（期間・分担を指定） | `ir_disclosures` にXBRL付きの短信としてあるのに原本台帳にも `jss_financials` にも無い書類を、JPX「上場会社情報サービス」から取り直して原本・財務・会社予想を保存する | 当日分はJPXに未掲載のため前日まで。新しい開示から順に、1jobの時間上限（既定150分）で止まり次回が続きを処理。404は台帳 `tdnet_xbrl_source_absence` へ記録し3日以上・48時間以上続いた分だけ恒久不在として分ける。404の連続・拒否・障害・保管不明では停止。分担は銘柄コード単位で、Notion通信は全jobの合計を1job分に保つ | なし |
 | Actions `tdnet-buyback-archive.yml` | 毎日20:40 JST（GitHub schedule） | 自社株買い関連開示のPDF原本をR2 `kabulab-cf/tdnet-buyback-pdf/` へ退避し台帳 `ir_buyback_pdf_archive` に記録（取得上限の決定的抽出を含む）。候補は `ir_disclosures` の直近40日 | 原本確定不能は `unavailable` 行として記録。一過性失敗は行を作らず翌日以降が古い順に回収。一次データは日別バッチでNotionへ実体記録（ルール6） | なし |
 | Actionsの監視 | `ops_check.yml`（日次）／`cloud_check.yml`（手動）／CF期限確認 | 鮮度・実run・schema・公開資格・配備 | 取得失敗でも判定を実行。自動的な再取得で埋めない | なし |
 | Mac月次手動 | Calendar予定＋メール通知のコマンド | 適格新規/実入力変更のClef判定、競合入力準備 | 旧LaunchAgentの2labelはdisable＋bootout。受入済みruntime・state・未完intent・原本を保持し、共有writerを使用 | Clef判定のみあり |
