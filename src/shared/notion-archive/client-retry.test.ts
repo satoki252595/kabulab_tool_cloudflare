@@ -245,12 +245,45 @@ describe("notion-archive client retry", () => {
     expect(fetchCount).toBe(1);
   });
 
-  it("singleAttempt PATCHの明示429も追加送信しない", async () => {
+  it("singleAttempt PATCHの明示429も追加送信せず、未実行と分かる型で返す", async () => {
     script = [{ status: 429, retryAfter: "0" }];
-    const { notionRequest } = await load();
-    await expect(notionRequest("PATCH", "/pages/old", { archived: true }, { singleAttempt: true }))
-      .rejects.toThrow("429 で拒否");
+    const { notionRequest, NotionRejectedError } = await load();
+    const failure = notionRequest("PATCH", "/pages/old", { archived: true }, { singleAttempt: true });
+    await expect(failure).rejects.toBeInstanceOf(NotionRejectedError);
+    await expect(failure).rejects.toThrow("429 で拒否");
     expect(fetchCount).toBe(1);
+  });
+
+  it("resendRejectedなら明示429だけを送り直す", async () => {
+    script = [{ status: 429, retryAfter: "0" }, { status: 429, retryAfter: "0" }, { status: 200, body: { id: "old" } }];
+    const { notionRequest } = await load();
+    await expect(notionRequest("PATCH", "/pages/old", { archived: true }, { singleAttempt: true, resendRejected: true }))
+      .resolves.toEqual({ id: "old" });
+    expect(fetchCount).toBe(3);
+  });
+
+  it.each([
+    { status: 0, throwMsg: "fetch failed" },
+    { status: 500 },
+    { status: 529, retryAfter: "0" },
+  ])("resendRejectedでも結果不明は再送しない: %j", async (response) => {
+    script = [{ status: 429, retryAfter: "0" }, response];
+    const { notionRequest, NotionUnknownResultError } = await load();
+    await expect(notionRequest("PATCH", "/pages/old", { archived: true }, { singleAttempt: true, resendRejected: true }))
+      .rejects.toBeInstanceOf(NotionUnknownResultError);
+    expect(fetchCount).toBe(2);
+  });
+
+  it.each([
+    [429, true],
+    [529, false],
+  ])("%iが続いて尽きたとき、未実行の型にするのは429だけ", async (status, rejected) => {
+    script = Array.from({ length: 7 }, () => ({ status, retryAfter: "0" }));
+    const { notionRequest, NotionRejectedError } = await load();
+    const error = await notionRequest("GET", "/pages/old").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error instanceof NotionRejectedError).toBe(rejected);
+    expect(fetchCount).toBe(7);
   });
 
 });

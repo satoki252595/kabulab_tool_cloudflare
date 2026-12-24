@@ -21,6 +21,7 @@ import { ingestDocument } from "../../services/yuho-quant/src/services/ingest.js
 import { ExistingTextReadbackMismatchError } from "../../services/yuho-quant/src/services/text-backup.js";
 import { rebuildYuhoGrowthProjection } from "../../services/yuho-quant/src/services/projection.js";
 import { checkDocsCustody } from "../../services/yuho-quant/src/services/edinet/archive.js";
+import { NotionRejectedError } from "../shared/notion-archive/client.js";
 import { resumePendingShareholdings, resumePendingShareholdingsPrices, type HoldingPriceSourceLoader } from "../shared/notion-archive/shareholdings.js";
 import type { ShareholdingsNotApplicable } from "../../services/yuho-quant/src/services/edinet/shareholdings.js";
 import type { Database as YuhoDatabase } from "../../services/yuho-quant/src/db/client.js";
@@ -267,6 +268,17 @@ describe("catchup 応答契約: 実失敗だけ非 2xx", () => {
     const sourceCount = vi.mocked(listDocuments).mock.calls.length;
     await expect(runCatchup(new Date(deadline + 1), undefined, deadline + 60_000)).rejects.toThrow("in-flight");
     expect(listDocuments).toHaveBeenCalledTimes(sourceCount); expect(ingestDocument).toHaveBeenCalledTimes(1);
+  });
+  it("Notionが429で受け付けなかった文書は印を残さず、次runが同じ文書から再開する", async () => {
+    const now = new Date("2026-10-14T10:00:00Z");
+    vi.mocked(listDocuments).mockResolvedValueOnce({ results: [annualDoc("7203")] } as never).mockResolvedValue({ results: [] } as never);
+    vi.mocked(ingestDocument).mockRejectedValueOnce(new NotionRejectedError("Notion 単発要求 (PATCH /pages/x) が 429 で拒否されました (再送なし)"))
+      .mockResolvedValue({ outcome: "ingested", parseStatus: "no_order_table", overseasParseStatus: "no_overseas_table", textParseStatus: "no_text_sections" } as never);
+    await expect(runCatchup(now)).rejects.toThrow("429");
+    expect(sqlite.prepare("SELECT count(*) n FROM yuho_edinet_catchup_progress WHERE in_flight_doc_id IS NOT NULL").get()?.n).toBe(0);
+    const result = await runCatchup(new Date(now.getTime() + 60_000));
+    expect(vi.mocked(ingestDocument).mock.calls.map(([, input]) => input.doc.docID)).toEqual(["S1007203", "S1007203"]);
+    expect(result.ingested).toBe(1);
   });
   it("原本・L2完了を優先した後、Nodeの価格loaderだけを別予算で呼び未完を隠さない", async () => {
     const loader: HoldingPriceSourceLoader = vi.fn();

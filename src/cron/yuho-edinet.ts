@@ -30,6 +30,7 @@ import { ingestDocument } from "../../services/yuho-quant/src/services/ingest.js
 import { ExistingTextReadbackMismatchError } from "../../services/yuho-quant/src/services/text-backup.js";
 import { checkDocsCustody } from "../../services/yuho-quant/src/services/edinet/archive.js";
 import { rebuildYuhoGrowthProjection } from "../../services/yuho-quant/src/services/projection.js";
+import { NotionRejectedError } from "../shared/notion-archive/client.js";
 import { isExplicitNotApplicableHoldings, resumePendingShareholdings, resumePendingShareholdingsPrices, type HoldingPriceSourceLoader, type HoldingPriceResumeResult } from "../shared/notion-archive/shareholdings.js";
 
 const WINDOW_DAYS = 60;
@@ -345,8 +346,9 @@ export async function runYuhoEdinetCatchup(
           await sleep(300);
           continue;
         }
-        if (error instanceof EdinetDocumentFetchError) {
-          // 未確定archive/DB送信はこの型にならない。既知源失敗だけ次定時runへ。
+        if (error instanceof EdinetDocumentFetchError || error instanceof NotionRejectedError) {
+          // 未確定archive/DB送信はこの型にならない。既知の源失敗と、Notionが受け付けなかった
+          // 429 だけ次定時runへ。書きかけの保有明細は保管ページ側の状態が別に止める。
           await saveProgress(db, row, {inFlightDocId: null});
         }
         throw error; // 同runの次文書/source/L2へ進まない。

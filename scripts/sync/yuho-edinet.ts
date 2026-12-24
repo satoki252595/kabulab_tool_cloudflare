@@ -58,7 +58,7 @@ export async function main(args = process.argv.slice(2)): Promise<0 | 1> {
 /**
  * code=unknown の分類。ログに載せるのは name・kind・message の sha256 先頭12桁だけ。
  * 本文、stack、cause、URL、SQL、bind、鍵は読まない（kind の3桁以外に本文を含めない）。
- * 優先順は `D1 HTTP ` 直後のちょうど3桁、`EDINET` 始まり、TypeError、それ以外。
+ * 優先順は `D1 HTTP ` 直後のちょうど3桁、`EDINET` 始まり、Notion の明示429、TypeError、それ以外。
  * 非 Error、または message が文字列でないときは値を文字列化しない。ダイジェスト入力は空。
  */
 export function classifyYuhoEdinetUnknownFailure(error: unknown): { name: string; kind: string; msgSha: string } {
@@ -78,6 +78,7 @@ export function classifyYuhoEdinetUnknownFailure(error: unknown): { name: string
       if (status !== undefined) return `d1_http_${status}`;
     }
     if (message.startsWith("EDINET")) return "edinet_other";
+    if (readName(value) === "NotionRejectedError") return "notion_429";
     if (value instanceof TypeError) return "network";
     return "other";
   }
