@@ -34,7 +34,7 @@ CSV, PDF, XBRL = mod.TYPE_CSV, mod.TYPE_PDF, mod.TYPE_XBRL
 def _args(**kw) -> argparse.Namespace:
     base = {
         "date": None, "since": BEFORE, "until": None, "limit": None,
-        "financial_only": False, "budget_min": 100.0,
+        "financial_only": False, "shard": (1, 1), "budget_min": 100.0,
     }
     return argparse.Namespace(**(base | kw))
 
@@ -170,6 +170,31 @@ def test_財務書類だけの指定では大量保有を数えず残件にも�
     assert (ctx.processed, ctx.failed) == (1, 0)
 
 
+def test_分担しても全件をちょうど1回ずつ扱い同じ会社は同じ分担に入る(monkeypatch, tmp_path) -> None:
+    companies = [f"{n:04d}" for n in range(1001, 1013)]
+    lists = {
+        day: [_doc(f"{day.day}-{code}", day, secCode=f"{code}0") for code in companies]
+        for day in (BEFORE, YESTERDAY)
+    }
+    lists[YESTERDAY].append(_holding("保有", YESTERDAY))
+    seen: list[list[str]] = []
+    for index in (1, 2, 3):
+        world = _World(monkeypatch, tmp_path, lists)
+        world.run(shard=(index, 3))
+        seen.append(world.processed)
+    everything = [doc["docID"] for docs in lists.values() for doc in docs]
+    assert sorted(doc_id for part in seen for doc_id in part) == sorted(everything)
+    assert all(seen)
+    owners = [{doc_id.split("-")[-1] for doc_id in part if doc_id != "保有"} for part in seen]
+    assert sum(len(owner) for owner in owners) == len(companies)
+
+
+def test_会社の分からない書類は書類ごとに分担する() -> None:
+    holding = _holding("S1", YESTERDAY)
+    assert mod.shard_key(holding, {"E00001": "1001"}) == "1001"
+    assert mod.shard_key(holding, {}) == "S1"
+
+
 @pytest.mark.parametrize(("argv", "financial_only"), [
     ([], False), (["--financial-only"], True),
 ])
@@ -180,6 +205,7 @@ def test_財務書類だけの指定は引数で受け取る(monkeypatch, argv, 
     )
     assert mod.main(argv) == 0
     assert seen[0].financial_only is financial_only
+    assert seen[0].shard == (1, 1)
 
 
 @pytest.mark.parametrize(("doc", "stored", "row", "missing"), [

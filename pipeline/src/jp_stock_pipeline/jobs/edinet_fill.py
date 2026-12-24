@@ -18,6 +18,7 @@
 - 後から入れても新しい値は戻らない。③ と D1 は、開示日時が古い書類では上書きしない。
 - 取得できない書類は失敗に数えて次へ進み、続けて失敗したら取得元の障害とみて止める。
   保管の結果が分からないときは、日次ジョブと同じくその場で止める。
+- 分担 (`--shard`) は会社単位。同じ会社の財務の行を、別の処理が同時に書かないため。
 - 時間の上限に来たら次の書類へ進まない。同じ指定でもう一度動かせば続きから始まる。
 """
 
@@ -48,6 +49,7 @@ from .runner import (
     run_job,
 )
 from .tdnet_disclosure_fill import resolve_period
+from .tdnet_xbrl_backfill import in_shard, parse_shard
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +115,11 @@ def select_targets(
         else:
             unidentified += 1
     return targets, unidentified
+
+
+def shard_key(doc: dict, edinet_map: dict[str, str]) -> str:
+    """分担を決める値。会社を特定できない書類は、会社の行に触らないので書類ごとに分ける。"""
+    return edinet.resolve_company_code(doc, edinet_map) or doc["docID"]
 
 
 def is_missing(doc: dict, urls: frozenset[str], disclosures: dict[str, tuple[str, dict]]) -> bool:
@@ -223,6 +230,7 @@ def load_day_gap(
 ) -> DayGap:
     artifact, docs = edinet.list_documents(ctx.settings, day)
     targets, unidentified = select_targets(docs, day, edinet_map)
+    targets = [doc for doc in targets if in_shard(shard_key(doc, edinet_map), ctx.args.shard)]
     if ctx.args.financial_only:
         targets = [doc for doc in targets if is_financial(doc)]
     if unidentified:
@@ -272,8 +280,9 @@ def execute(ctx: JobContext) -> None:
     unreflected = [doc["docID"] for gap in gaps for doc in gap.unreflected]
     total = sum(len(gap.missing) for gap in gaps) + len(unreflected)
     logger.info(
-        "EDINET の抜け %s〜%s: 対象 %d 件 / 無い %d 件 / 財務の行に未反映 %d 件%s",
-        since, until, sum(gap.targets for gap in gaps), total - len(unreflected), len(unreflected),
+        "EDINET の抜け %s〜%s (分担 %d/%d): 対象 %d 件 / 無い %d 件 / 財務の行に未反映 %d 件%s",
+        since, until, *ctx.args.shard,
+        sum(gap.targets for gap in gaps), total - len(unreflected), len(unreflected),
         f"（{', '.join(unreflected[:10])}）" if unreflected else "",
     )
     if ctx.settings.dry_run:
@@ -347,6 +356,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None) ->
     parser.add_argument(
         "--financial-only", action="store_true",
         help="大量保有報告書を除き、有報・半期・四半期などの財務書類だけを埋める",
+    )
+    parser.add_argument(
+        "--shard", type=parse_shard, default=(1, 1), help="分担 (例 1/3。会社単位)"
     )
     parser.add_argument(
         "--budget-min", type=float, default=DEFAULT_BUDGET_MINUTES,
