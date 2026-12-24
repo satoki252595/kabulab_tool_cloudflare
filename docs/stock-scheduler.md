@@ -117,7 +117,7 @@ D1読取はN社で通常`2N+1`回（各2API＋N225）。従来proxyの同じPK�
   (欠落・空・空白は fetch 前に落とす)。手動 stocks 未指定は現契約維持。
   時刻のバックデート・原本日付の上書きなし。
 - 新 dispatch target `scheduled-stocks` は株式 only。株式成功後のmoneyflowは
-  `sector-turnover`だけを連鎖する。他の取得元は独立CF起動が担当し、株式停止で止めない。
+  `sector-turnover`だけを連鎖する (許容内失敗があっても連鎖する)。他の取得元は独立CF起動が担当し、株式停止で止めない。
 - 独立moneyflowは非Yahoo27取得元とYahoo1取得元を別jobで取得し、joinは両jobの
   結果を閉鎖してから進み、joinは両lane成功を待つ。既知のsource失敗だけならYahooは続け、不明結果では停止する。ジョブ間の共有Notion枠が未成立のため、取得順は非Yahoo→Yahooを維持する。
   Yahoo共通排他と各Notion枠1.6/1.0 RPSは保持し、全体の2.9 RPS保証とは扱わない。両laneの同run・同attempt・

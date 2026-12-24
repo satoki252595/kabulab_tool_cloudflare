@@ -904,6 +904,23 @@ describe("notion-archive moneyflow", () => {
       expect(await observationExists(dbId, "2026-08|k|d")).toBe(false);
     });
 
+    it("observationPeriodEnds は区分ごとの期間終了を返し、読み切れない・区分が重複する範囲では停止する", async () => {
+      const row = (category: string, end: string | null) => ({ id: category, properties: {
+        区分: { type: "rich_text", rich_text: [{ plain_text: category }] }, 期間終了: { type: "date", date: end === null ? null : { start: end } },
+      } });
+      const page = (results: unknown[], has_more = false) => ({ results, has_more, next_cursor: has_more ? "c1" : null });
+      route("POST", `/v1/databases/${dbId}/query`, [
+        page([row("化学", "2026-12-18"), row("鉱業", null)]), page([row("化学", "2026-12-18")], true),
+        page([row("化学", "2026-12-18"), row("化学", "2026-12-17")]),
+      ]);
+      const { observationPeriodEnds } = await load();
+      const prefix = "2026-W51|sector_down_turnover|";
+      expect(await observationPeriodEnds(dbId, prefix)).toEqual(new Map([["化学", "2026-12-18"], ["鉱業", null]]));
+      expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ filter: { property: "キー", title: { starts_with: prefix } }, page_size: 100 });
+      await expect(observationPeriodEnds(dbId, prefix)).rejects.toThrow(/query未完/);
+      await expect(observationPeriodEnds(dbId, prefix)).rejects.toThrow(/区分が空か重複/);
+    });
+
     it("POST の Unknown は同型・cause 保持で obsKey context を先頭に残し、再送しない", async () => {
       route("POST", `/v1/databases/${dbId}/query`, [{ results: [] , has_more: false, next_cursor: null }]);
       const harnessFetch = globalThis.fetch;

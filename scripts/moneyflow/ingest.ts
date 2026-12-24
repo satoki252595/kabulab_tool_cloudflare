@@ -39,6 +39,7 @@ import {
   ensureObservationsDb,
   ensureRunLogDb,
   isArchived,
+  observationPeriodEnds,
   recordPrimaryData,
   recordRunLog,
   upsertIndicatorDef,
@@ -47,6 +48,7 @@ import {
   type MoneyflowRunStatus,
 } from "../../src/shared/notion-archive/index.js";
 import { sharedEnv } from "../../src/shared/env.js";
+import { lastJpxSessionOnOrBefore } from "../../src/shared/market-calendar.js";
 import { rootCauseMessage } from "../../src/shared/errors.js";
 import { NotionUnknownResultError } from "../../src/shared/notion-archive/client.js";
 import { NotionConfigError } from "../../src/shared/notion-archive/env.js";
@@ -190,6 +192,23 @@ export function parseAsOfArg(argv: readonly string[]): string | null {
 export function sectorTurnoverRange(asOfYmd: string): { from: string; to: string; period: string } {
   const asOf = new Date(`${asOfYmd}T00:00:00.000Z`);
   return { from: mostRecentMondayOf(asOf), to: asOfYmd, period: isoWeekLabelOf(asOf) };
+}
+
+/** 書き漏れを見直す、as-of 週より前の週数。 */
+const SECTOR_TURNOVER_RECHECK_WEEKS = 4;
+
+/**
+ * 見直す週の範囲を新しい順に返す純関数。to はその週の最後の JPX 営業日
+ * (週を通して休場なら集計する日が無いので除く)。
+ */
+export function pastSectorTurnoverRanges(asOfYmd: string): Array<{ from: string; to: string; period: string }> {
+  const day = (ymd: string, days: number) => new Date(Date.parse(`${ymd}T00:00:00.000Z`) + days * 86_400_000).toISOString().slice(0, 10);
+  const { from: monday } = sectorTurnoverRange(asOfYmd);
+  return Array.from({ length: SECTOR_TURNOVER_RECHECK_WEEKS }, (_, i) => day(monday, -7 * (i + 1))).flatMap((from) => {
+    const session = lastJpxSessionOnOrBefore(day(from, 6));
+    if (session === undefined) throw new Error(`sector-turnover: ${from} の週の JPX 営業日を確定できません`);
+    return session.date < from ? [] : [sectorTurnoverRange(session.date)];
+  });
 }
 
 const DRY_RUN = process.argv.includes("--dry-run");
@@ -533,33 +552,21 @@ export function verifySectorTurnoverResult(
   });
 }
 
-async function runSectorTurnover(): Promise<RunOutcome> {
-  // as-of 固定入力があればそれを使い、無ければ当日 UTC (手動実行の既存挙動)。
-  // 連鎖実行では producer の実 tradingDate が入る。midnight の today 再計算はしない。
-  const asOf = AS_OF ?? new Date().toISOString().slice(0, 10);
-  const { from, to, period } = sectorTurnoverRange(asOf);
-  const asOfProvenance = AS_OF === null ? "today(UTC)" : "fixed";
-  const result = await fetchSectorTurnoverFromWorker(from, to);
-
-  // dry-run も保存前と同じ検証を先に通す。不合格は成功にしない。
-  const rows = verifySectorTurnoverResult({ from, to }, result);
-
-  if (DRY_RUN) {
-    console.info(JSON.stringify({ source: "sector-turnover", dryRun: true, asOf, asOfProvenance, result }, null, 2));
-    return { source: "sector-turnover", ok: true, detail: `dry-run ${from}〜${to} (asOf=${asOf} ${asOfProvenance})` };
-  }
-
-  const { dbId: obsDbId } = await ensureObservationsDb();
+/** 1 週分 (業種 × 4 指標) の観測行。書く順は業種ごとに 4 指標で、sector_down_turnover が最後。 */
+function sectorTurnoverInputs(
+  range: { from: string; to: string; period: string },
+  rows: ReturnType<typeof verifySectorTurnoverResult>
+): ObservationInput[] {
   const turnoverPageId = requireIndicatorPageId("sector_turnover");
   const sharePageId = requireIndicatorPageId("sector_turnover_share");
   const upPageId = requireIndicatorPageId("sector_up_turnover");
   const downPageId = requireIndicatorPageId("sector_down_turnover");
 
-  const inputs = rows.flatMap((row): ObservationInput[] => {
+  return rows.flatMap((row): ObservationInput[] => {
     const common = {
-      period,
-      periodStart: result.from,
-      periodEnd: result.to,
+      period: range.period,
+      periodStart: range.from,
+      periodEnd: range.to,
       category: row.sector,
       categoryKind: "業種" as const,
       changeFromPrev: null,
@@ -593,11 +600,48 @@ async function runSectorTurnover(): Promise<RunOutcome> {
       unit: "円",
     }];
   });
-  await upsertObservationBatch(obsDbId, inputs);
+}
+
+/**
+ * as-of 週を書き、続けて前の 4 週のうち書き終わっていない週を埋める。週の途中や最終日に
+ * 動かなかった回があっても、翌週までの回が拾う。
+ *
+ * 書き終わった週 (最後に書く指標が全業種とも、その週の最終営業日までの集計になっている)
+ * は計算し直さない。母集団は現在上場している銘柄なので、後から計算し直すと、その後に
+ * 上場廃止になった銘柄の売買代金が過去の週から消えてしまう。
+ */
+async function runSectorTurnover(): Promise<RunOutcome> {
+  // as-of 固定入力があればそれを使い、無ければ当日 UTC (手動実行の既存挙動)。
+  // 連鎖実行では producer の実 tradingDate が入る。midnight の today 再計算はしない。
+  const asOf = AS_OF ?? new Date().toISOString().slice(0, 10);
+  const range = sectorTurnoverRange(asOf);
+  const asOfProvenance = AS_OF === null ? "today(UTC)" : "fixed";
+  const result = await fetchSectorTurnoverFromWorker(range.from, range.to);
+
+  // dry-run も保存前と同じ検証を先に通す。不合格は成功にしない。
+  const rows = verifySectorTurnoverResult(range, result);
+
+  if (DRY_RUN) {
+    console.info(JSON.stringify({ source: "sector-turnover", dryRun: true, asOf, asOfProvenance, result }, null, 2));
+    return { source: "sector-turnover", ok: true, detail: `dry-run ${range.from}〜${range.to} (asOf=${asOf} ${asOfProvenance})` };
+  }
+
+  const { dbId: obsDbId } = await ensureObservationsDb();
+  await upsertObservationBatch(obsDbId, sectorTurnoverInputs(range, rows));
+
+  const filled: string[] = [];
+  for (const past of pastSectorTurnoverRanges(asOf)) {
+    const pastRows = verifySectorTurnoverResult(past, await fetchSectorTurnoverFromWorker(past.from, past.to));
+    const ends = await observationPeriodEnds(obsDbId, `${past.period}|sector_down_turnover|`);
+    if (pastRows.every((row) => ends.get(row.sector) === past.to)) continue;
+    await upsertObservationBatch(obsDbId, sectorTurnoverInputs(past, pastRows));
+    filled.push(past.period);
+  }
   return {
     source: "sector-turnover",
     ok: true,
-    detail: `${result.sectors.length}業種 × 4指標を記録 (${period}, ${result.from}〜${result.to}, asOf=${asOf} ${asOfProvenance}, 週カバレッジ ${result.coverage.covered}/${result.coverage.universe}・asOf日 ${result.coverage.asOfDayCovered})`,
+    detail: `${result.sectors.length}業種 × 4指標を記録 (${range.period}, ${result.from}〜${result.to}, asOf=${asOf} ${asOfProvenance}, 週カバレッジ ${result.coverage.covered}/${result.coverage.universe}・asOf日 ${result.coverage.asOfDayCovered})` +
+      (filled.length === 0 ? "" : `・埋めた過去の週 ${filled.join(", ")}`),
   };
 }
 
