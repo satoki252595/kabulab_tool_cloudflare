@@ -65,17 +65,14 @@ describe("jpxPreviousYearPageIfEmpty", () => {
     );
   });
 
-  it("前年のページを1つに決められなければ throw する (URL を推測しない)", () => {
-    const selects = [
-      "", // 年を選ぶ欄が無い
-      yearSelect([[`${DIR}/02.html`, "2027年"]]), // 前年が無い
-      yearSelect([[`${DIR}/02-00-archives-01.html`, "2026年"], [`${DIR}/02-00-archives-02.html`, "2026年"]]), // 重複
-      yearSelect([["https://example.com/02.html", "2026年"]]), // JPX のこの一覧の外
-    ];
-    for (const select of selects) {
+  it("前年のページが年を選ぶ欄に無い・1つに決められないなら throw する (URL を推測しない)", () => {
+    const missing = ["", yearSelect([[`${DIR}/02.html`, "2027年"]])];
+    for (const select of missing) {
       expect(() => jpxPreviousYearPageIfEmpty(page(EMPTY_TWO_ROWS, select), JANUARY, "試験")).toThrow(
-        /2026年のページを1つに決められません/
+        /年を選ぶ欄に2026年のページがありません/
       );
     }
+    const ambiguous = yearSelect([[`${DIR}/02-00-archives-01.html`, "2026年"], [`${DIR}/02-00-archives-02.html`, "2026年"]]);
+    expect(() => jpxPreviousYearPageIfEmpty(page(EMPTY_TWO_ROWS, ambiguous), JANUARY, "試験")).toThrow(/1つに決められません/);
   });
 });

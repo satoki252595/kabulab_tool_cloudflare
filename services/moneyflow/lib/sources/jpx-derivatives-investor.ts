@@ -43,6 +43,7 @@
  *
  * ## 公表タイミング (実機確認 2026-09-27)
  * - (1) 投資部門別取引状況: 一覧ページに直近 5 週分の CSV/PDF リンクが載る。
+ *   それより古い週は、一覧の「年を選ぶ欄」から開く年のページに残る。
  *   実測時点 (2026-09-27) で最新は対象週 2026-09-07〜09-11 のファイルで、
  *   一覧ページの構成から「対象週の翌週の第4営業日(通常木曜)15:30 目処」に
  *   公表される運用と分かる。
@@ -57,6 +58,7 @@
  */
 
 import * as XLSX from "xlsx";
+import { jpxYearPageUrl } from "./jpx-year-pages.js";
 
 // ブラウザ相当 UA。src/shared/jpx/sectors.ts・services/vwap-analysis/lib/margin.ts が
 // 使っているものと同じ文字列 (JPX の WAF は UA ヘッダの有無で 403/200 が変わることを
@@ -66,7 +68,8 @@ const UA =
   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 const JPX_BASE = "https://www.jpx.co.jp";
-const SECTOR_INDEX_URL = `${JPX_BASE}/markets/statistics-derivatives/sector/index.html`;
+const SECTOR_DIR = "/markets/statistics-derivatives/sector/";
+const SECTOR_INDEX_URL = `${JPX_BASE}${SECTOR_DIR}index.html`;
 const OI_YEARLIST_URL = `${JPX_BASE}/automation/markets/derivatives/open-interest/json/open_interest_yearlist.json`;
 
 async function fetchWithUa(url: string): Promise<Response> {
@@ -189,6 +192,18 @@ export function extractInvestorTypeCsvLinks(html: string): InvestorTypeCsvLink[]
 
 export async function fetchInvestorTypeIndexHtml(): Promise<string> {
   return fetchText(SECTOR_INDEX_URL);
+}
+
+/**
+ * 一覧 (直近5週) から消えた週を探すため、その年のページに載る週を新しい順に返す。
+ * 年のページは一覧の「年を選ぶ欄」から引く。欄にその年が無ければ undefined。
+ */
+export async function fetchInvestorTypeYearLinks(
+  indexHtml: string,
+  year: number
+): Promise<InvestorTypeCsvLink[] | undefined> {
+  const url = jpxYearPageUrl(indexHtml, year, SECTOR_DIR);
+  return url === undefined ? undefined : extractInvestorTypeCsvLinks(await fetchText(url));
 }
 
 /**

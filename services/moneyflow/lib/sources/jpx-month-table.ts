@@ -11,13 +11,12 @@
  * 従来の厳密な解析 (様式変更なら throw) に任せる。
  */
 
-const BASE = "https://www.jpx.co.jp";
+import { jpxYearPageUrl } from "./jpx-year-pages.js";
+
+const DIR = "/markets/statistics-equities/investor-type/";
 const TABLE_RE = /<table\b[^>]*>([\s\S]*?)<\/table>/g;
 const ROW_RE = /<tr\b[^>]*>([\s\S]*?)<\/tr>/g;
 const CELL_RE = /<t([hd])\b[^>]*>([\s\S]*?)<\/t\1>/g;
-const YEAR_SELECT_RE = /<select\b[^>]*\bclass="[^"]*\bbacknumber\b[^"]*"[^>]*>([\s\S]*?)<\/select>/g;
-const OPTION_RE = /<option\b[^>]*\bvalue="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g;
-const YEAR_PAGE_PATH_RE = /^\/markets\/statistics-equities\/investor-type\/[\w-]+\.html$/;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 /** まだ1件も載っていない年の一覧と、その前年のページ。 */
@@ -76,17 +75,11 @@ export function jpxPreviousYearPageIfEmpty(html: string, now: Date, what: string
       `${what}: ${emptyYear}年の一覧に1件も載っていません (1月分は2月上旬に載るはず)。様式変更の可能性があります`
     );
   }
-  const label = `${emptyYear - 1}年`;
-  const paths = [...html.matchAll(YEAR_SELECT_RE)]
-    .flatMap((s) => [...s[1]!.matchAll(OPTION_RE)])
-    .filter((o) => o[2]!.trim() === label)
-    .map((o) => o[1]!);
-  const path = paths[0];
-  if (paths.length !== 1 || path === undefined || !YEAR_PAGE_PATH_RE.test(path)) {
+  const url = jpxYearPageUrl(html, emptyYear - 1, DIR);
+  if (url === undefined) {
     throw new Error(
-      `${what}: ${emptyYear}年の一覧は未掲載ですが、年を選ぶ欄から${label}のページを1つに決められません ` +
-        `(${paths.length}件: ${paths.join(", ")})。様式変更の可能性があります`
+      `${what}: ${emptyYear}年の一覧は未掲載ですが、年を選ぶ欄に${emptyYear - 1}年のページがありません。様式変更の可能性があります`
     );
   }
-  return { emptyYear, url: `${BASE}${path}` };
+  return { emptyYear, url };
 }

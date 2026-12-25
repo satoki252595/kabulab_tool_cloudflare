@@ -41,10 +41,12 @@
  * 最新の週だけを見ていると、公表から次の公表までの間に失敗が続いた週は二度と入らない
  * (2026-09-14〜18 週の投資部門別と 2026-10-02 の建玉が実際に欠けた)。そこで毎回、投資部門別は
  * 一覧に載っている全週 (直近 5 週)、建玉は直近 {@link JPX_DERIV_FUTURES_OI_WEEKS} 週を見て、
- * 一次データに無い週も取り込む ({@link withMissedWeeks})。一覧から消えた週は取り直せない。
+ * 一次データに無い週も取り込む ({@link withMissedWeeks})。投資部門別は、手動実行のときだけ
+ * 年のページも読み、一覧から消えた週も取り直す ({@link investorTypePastWeeks})。
  *
  * ## 取得回数 (JPX は高頻度の自動取得を控えるよう求めている)
- * - weekly: `resolve()` は一覧 HTML を 1 回。`fetch()` は未保管の週だけ CSV を 1 回取る
+ * - weekly: `resolve()` は一覧 HTML を 1 回 (手動実行は年のページも 1〜2 回)。`fetch()` は
+ *   未保管の週だけ CSV を 1 回取る
  * - futures-oi: `resolve()` は年一覧 JSON + 週一覧 JSON の 2 回 (年初だけ前年分も読んで 3 回)。
  *   `fetch()` は未保管の週だけ xlsx を 1 回取る。解析は保管後の `toObservations()` で行う
  */
@@ -59,6 +61,7 @@ import {
   fetchIndexFuturesOiFile,
   fetchInvestorTypeCsvData,
   fetchInvestorTypeIndexHtml,
+  fetchInvestorTypeYearLinks,
   investorTypeCsvArchiveInput,
   listIndexFuturesOiLinks,
   parseIndexFuturesOiWorkbook,
@@ -97,6 +100,9 @@ export const JPX_DERIV_MAX_AGE_DAYS = 35;
 
 /** 建玉で取り損ねを探す範囲 (週)。索引には数年分が載るので、四半期分に区切る。 */
 export const JPX_DERIV_FUTURES_OI_WEEKS = 13;
+
+/** 保管済みかを 1 回に照会するキーの上限 (`findBackupRowsByKeys` の契約)。 */
+const ARCHIVE_LOOKUP_KEYS = 40;
 
 /**
  * weekly spec で記録する商品 (帳票種別コード → 取得元モジュールの商品名)。**固定規則**。
@@ -396,22 +402,37 @@ function toPrimaryFiles(files: readonly JpxDerivModulePrimaryFile[]): PrimaryFil
   return files.map((f) => ({ filename: f.filename, bytes: f.bytes, contentType: f.contentType }));
 }
 
+async function archivedKeysAmong(keys: readonly string[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  for (let i = 0; i < keys.length; i += ARCHIVE_LOOKUP_KEYS) {
+    const rows = await findBackupRowsByKeys("moneyflow", keys.slice(i, i + ARCHIVE_LOOKUP_KEYS));
+    for (const row of rows) found.add(row.key);
+  }
+  return found;
+}
+
 /**
  * 最新の週に、一次データへまだ保管していない過去の週を足す。`batches` は新しい順。
  * 定時実行 (期限あり) は 1 回に古い 1 週だけ (投資部門別は 1 週で 484 行を書くため)、
  * 手動実行は全部。dry-run は Notion を読まないので最新の週だけ。
+ *
+ * @param past `batches` より古い週 (新しい順)。年のページには収集を始める前の週も載るため、
+ *   保管済みの最も古い週より新しいものだけを取り損ねとみなす
  */
 async function withMissedWeeks(
   specName: string,
   batches: readonly ResolvedBatch[],
   dryRun: boolean | undefined,
-  deadlineMs: number | undefined
+  deadlineMs: number | undefined,
+  past: readonly ResolvedBatch[] = []
 ): Promise<ResolvedBatch> {
   const [latest, ...older] = batches;
   if (!latest) throw new Error(`[${specName}] 対象の週がありません`);
   if (dryRun === true) return latest;
-  const archived = new Set((await findBackupRowsByKeys("moneyflow", older.map((b) => b.key))).map((r) => r.key));
-  const missed = older.filter((b) => !archived.has(b.key));
+  const candidates = [...older, ...past];
+  const archived = await archivedKeysAmong(candidates.map((b) => b.key));
+  const oldestArchived = candidates.reduce((last, b, i) => (archived.has(b.key) ? i : last), -1);
+  const missed = candidates.filter((b, i) => !archived.has(b.key) && (i < older.length || i < oldestArchived));
   return { ...latest, rest: deadlineMs === undefined ? missed : missed.slice(-1) };
 }
 
@@ -552,15 +573,44 @@ function weeklyBatch(link: InvestorTypeCsvLink): ResolvedBatch {
   };
 }
 
+/**
+ * 一覧 (直近 5 週) から消えた週を、年のページから新しい順に返す。最新の週の年に加え、
+ * 年初 (四半期分さかのぼると前の年に入る間) は前の年のページも読む。
+ */
+async function investorTypePastWeeks(
+  indexHtml: string,
+  listed: readonly InvestorTypeCsvLink[]
+): Promise<InvestorTypeCsvLink[]> {
+  const latest = listed[0];
+  const oldest = listed[listed.length - 1];
+  if (!latest || !oldest) return [];
+  const quarterBefore = utcDateOf(latest.periodTo, `[${JPX_DERIV_WEEKLY_SPEC_NAME}]`).getTime() - 13 * 7 * DAY_MS;
+  const years = new Set([Number(latest.periodTo.slice(0, 4)), new Date(quarterBefore).getUTCFullYear()]);
+  const past = new Map<string, InvestorTypeCsvLink>();
+  for (const year of years) {
+    const links = await fetchInvestorTypeYearLinks(indexHtml, year);
+    if (links === undefined) {
+      console.warn(`[${JPX_DERIV_WEEKLY_SPEC_NAME}] 年を選ぶ欄に${year}年のページが無く、その年の古い週は確かめていません`);
+      continue;
+    }
+    for (const link of links) if (link.periodTo < oldest.periodTo) past.set(link.periodTo, link);
+  }
+  return [...past.values()].sort((a, b) => (a.periodTo < b.periodTo ? 1 : -1));
+}
+
 export const jpxDerivativesInvestorWeeklySpec: MoneyflowSourceSpec = {
   name: JPX_DERIV_WEEKLY_SPEC_NAME,
   indicators: JPX_DERIV_WEEKLY_INDICATORS,
   async resolve(now, dryRun, deadlineMs) {
-    const links = extractInvestorTypeCsvLinks(await fetchInvestorTypeIndexHtml());
+    const indexHtml = await fetchInvestorTypeIndexHtml();
+    const links = extractInvestorTypeCsvLinks(indexHtml);
     const latest = links[0];
     if (!latest) throw new Error(`[${JPX_DERIV_WEEKLY_SPEC_NAME}] 一覧ページに CSV リンクがありません`);
     assertJpxDerivFresh(JPX_DERIV_WEEKLY_SPEC_NAME, latest.periodTo, now);
-    return withMissedWeeks(JPX_DERIV_WEEKLY_SPEC_NAME, links.map(weeklyBatch), dryRun, deadlineMs);
+    // 定時は毎日 5 週を見るので足りる。年のページまで読むのは手動実行だけ。
+    const manual = dryRun !== true && deadlineMs === undefined;
+    const past = manual ? await investorTypePastWeeks(indexHtml, links) : [];
+    return withMissedWeeks(JPX_DERIV_WEEKLY_SPEC_NAME, links.map(weeklyBatch), dryRun, deadlineMs, past.map(weeklyBatch));
   },
   toObservations: jpxDerivWeeklyToObservations,
 };
