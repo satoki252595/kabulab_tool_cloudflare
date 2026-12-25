@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { sqliteTable, text, type BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { parseStockCode } from "../../../../../src/shared/jpx/stock-code.js";
 import { stocks } from "../../../../../src/shared/db/core-schema.js";
+import { yuhoDocuments } from "../../db/schema.js";
 import { isAnnualSecuritiesReport, isUnassignedEdinetSecCode, resolveReportPeriodEnd, secCodeToTicker, type EdinetDoc } from "./types.js";
 
 // Python master_sync が実 Notion ① から更新する既存の逆引き区画。読み取りのみ。
@@ -58,6 +59,34 @@ export async function loadEdinetTickerMap(
         throw new Error("EDINET提出者の銘柄逆引きが不正または非一意です。");
       }
       out.set(row.edinetCode, row.ticker);
+    }
+  }
+  return out;
+}
+
+/**
+ * 証券コードの無い有報の提出者を、銘柄へ引く。① の逆引きに無い会社だけ、取り込み済みの
+ * 有報の提出者コードで引く。上場廃止になると ① から外れ、一覧の証券コードも空になるため。
+ * 同じ提出者の有報が2つ以上の銘柄に付いている会社は、どちらか決められないので引かない。
+ */
+export async function loadAnnualFilerTickers(
+  db: BaseSQLiteDatabase<"async", unknown, Record<string, unknown>>,
+  edinetCodes: string[]
+): Promise<Map<string, string>> {
+  const out = await loadEdinetTickerMap(db, edinetCodes);
+  const unknown = [...new Set(edinetCodes)].filter((code) => !out.has(code));
+  for (let i = 0; i < unknown.length; i += 90) {
+    const past = new Map<string, string[]>();
+    for (const row of await db
+      .selectDistinct({ edinetCode: yuhoDocuments.edinetCode, ticker: stocks.code })
+      .from(yuhoDocuments)
+      .innerJoin(stocks, eq(yuhoDocuments.stockId, stocks.id))
+      .where(inArray(yuhoDocuments.edinetCode, unknown.slice(i, i + 90)))) {
+      past.set(row.edinetCode, [...(past.get(row.edinetCode) ?? []), row.ticker]);
+    }
+    for (const [edinetCode, tickers] of past) {
+      if (tickers.length === 1) out.set(edinetCode, tickers[0]);
+      else console.warn(`[edinet] 過去の有報が複数の銘柄に付いているため特定しない: ${edinetCode} → ${tickers.join(", ")}`);
     }
   }
   return out;

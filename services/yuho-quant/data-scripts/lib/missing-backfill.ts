@@ -41,8 +41,8 @@ import {
   type ExtractedSection,
   type TextParseStatus,
 } from "../../src/services/edinet/text-sections.js";
+import { resolvePeriodEnd } from "../../src/services/edinet/document-period.js";
 import {
-  resolveReportPeriodEnd,
   isUnassignedEdinetSecCode,
   secCodeToTicker,
   type EdinetDoc,
@@ -235,14 +235,15 @@ export async function processMissingDoc(
       deps.tally("skipped_invalid_meta");
       return;
     }
-    const periodEnd = resolveReportPeriodEnd(doc);
-    if (!periodEnd) {
+    const period = await resolvePeriodEnd(doc, deps);
+    if (period === null) {
       deps.tally("skipped_no_period");
       return;
     }
+    const { periodEnd } = period;
     const sourceMetadata = edinetArchiveMetadata(doc, periodEnd);
-    const csvZip = await deps.downloadDocument(doc.docID, 5);
-    const csvFetchedAt = new Date().toISOString();
+    const csvZip = period.csv === null ? await deps.downloadDocument(doc.docID, 5) : period.csv.zip;
+    const csvFetchedAt = period.csv === null ? new Date().toISOString() : period.csv.fetchedAt;
     let hasOrder = false;
     let hasOverseas = false;
     let csvError = false;

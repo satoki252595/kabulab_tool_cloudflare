@@ -25,7 +25,7 @@ import {
   isAnnualSecuritiesReport,
   isUnassignedEdinetSecCode,
 } from "../../services/yuho-quant/src/services/edinet/types.js";
-import { loadEdinetTickerMap, loadKnownStockCodes, resolveAnnualTicker } from "../../services/yuho-quant/src/services/edinet/identity.js";
+import { loadAnnualFilerTickers, loadKnownStockCodes, resolveAnnualTicker } from "../../services/yuho-quant/src/services/edinet/identity.js";
 import { ingestDocument } from "../../services/yuho-quant/src/services/ingest.js";
 import { ExistingTextReadbackMismatchError } from "../../services/yuho-quant/src/services/text-backup.js";
 import { checkDocsCustody } from "../../services/yuho-quant/src/services/edinet/archive.js";
@@ -268,7 +268,7 @@ export async function runYuhoEdinetCatchup(
       const index = completed.indexOf(doc.docID); if (index >= 0) completed.splice(index, 1);
     }
     const remaining = targets.filter((doc) => !completed.includes(doc.docID));
-    const edinetToTicker = await loadEdinetTickerMap(db, remaining
+    const edinetToTicker = await loadAnnualFilerTickers(db, remaining
       .filter((doc) => isUnassignedEdinetSecCode(doc.secCode) && doc.edinetCode !== null)
       .map((doc) => doc.edinetCode!));
     const resolvedTargets = remaining.filter((doc) => {
