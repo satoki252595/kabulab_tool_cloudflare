@@ -15,47 +15,26 @@
  * 作業場所には掲載サイトの文が入るので、コミットされ得る場所は拒む (`private-path.ts`)。
  */
 import "dotenv/config";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { gzipSync } from "node:zlib";
 import { and, eq, gte, inArray, isNull, like, lte, notLike, or, sql } from "drizzle-orm";
 import { activeEquityCondition } from "../../../src/shared/db/active-equity.js";
-import { createD1HttpBatchSender, createD1HttpDb, toD1BatchStatements, type D1BatchStatement } from "../../../src/shared/db/d1-http-client.js";
-import { recordPrimaryData, verifyArchivedAttachments } from "../../../src/shared/notion-archive/index.js";
-import { currentPublishingWriter, publishingReadOnly, withSharedPublishingWriter } from "../../../scripts/mechanical-publishing/shared-writer.js";
+import { createD1HttpDb, toD1BatchStatements, type D1BatchStatement } from "../../../src/shared/db/d1-http-client.js";
 import { disclosures, disclosureTexts } from "../../ir-catalog/src/db/schema.js";
 import { jpxPdfUrl } from "../../ir-catalog/src/services/official-pdf.js";
 import * as schema from "../src/db/schema.js";
 import { stocks, yutaiBenefits, yutaiDisclosureReviews, yutaiGenres } from "../src/db/schema.js";
 import { disclosureBaseline, japanDate } from "../src/disclosure-review.js";
-import { applyAtomicBatches, buildStockPreflightStatement, snapshotStockPreimages, type StockPreimage } from "./atomic-apply.js";
+import { buildStockPreflightStatement, type StockPreimage } from "./atomic-apply.js";
+import { chunks, loadBenefits, publishBenefitChanges, sha256, type BenefitRecord } from "./benefit-publishing.js";
 import { DISCLOSURE_CONTRACT_VERSION, DisclosureResult, DisclosureTask, disclosureTaskId, planDisclosureUpdate, type DisclosurePlan } from "./disclosure-update.js";
 import { assertNotCommittable } from "./private-path.js";
-import { fetchYieldInputs } from "./recompute-yields.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
-
-/** D1 の bind 上限 (100/文) に収める IN リストの長さ。 */
-const ID_CHUNK = 80;
-
-const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const chunks = <T>(values: readonly T[]): T[][] =>
-  Array.from({ length: Math.ceil(values.length / ID_CHUNK) }, (_, i) => values.slice(i * ID_CHUNK, (i + 1) * ID_CHUNK));
 
 /** 優待以外で、適用の時期や条件に関わる開示。 */
 const RELATED_TITLES = ["公開買付", "上場廃止", "株式併合", "株式分割", "株式の分割", "株式交換", "株式移転", "合併", "決算期"];
-
-/** 対象の銘柄の、今の優待行 (全列)。反映の前後の比較にも使う。 */
-export async function loadBenefits(db: YutaiFullImportDb, stockIds: readonly number[]) {
-  const rows = [];
-  for (const ids of chunks(stockIds)) {
-    rows.push(...await db.select({ row: yutaiBenefits, genre: yutaiGenres.slug }).from(yutaiBenefits)
-      .innerJoin(yutaiGenres, eq(yutaiGenres.id, yutaiBenefits.genreId)).where(inArray(yutaiBenefits.stockId, ids)));
-  }
-  return rows.map(({ row, genre }) => ({ ...row, genre })).sort((a, b) => a.id - b.id);
-}
 
 /** まだ読んでいない優待の開示を、会社ごとの作業にする。 */
 export async function loadDisclosureTasks(
@@ -152,8 +131,6 @@ export function buildDisclosureBatch(
   return [buildStockPreflightStatement(preimage), ...toD1BatchStatements(builders)];
 }
 
-type BenefitRecord = Awaited<ReturnType<typeof loadBenefits>>[number];
-
 /** 反映後の行が計画どおりか。残した行は 1 列も変わらず、足した行以外は増えていないことを確かめる。 */
 export function assertDisclosurePost(plans: readonly DisclosurePlan[], before: readonly BenefitRecord[], after: readonly BenefitRecord[]): void {
   for (const plan of plans) {
@@ -204,57 +181,26 @@ function report({ plans, rejected, unanswered }: ReturnType<typeof planAll>): vo
   console.info(`合格 ${plans.length}社 / 不合格 ${rejected.length}社 / 結果なし ${unanswered.length}社 | 追加 ${sum((p) => p.inserts.length)}行 終了 ${sum((p) => p.finish.length)}行 削除 ${sum((p) => p.removeIds.length)}行`);
 }
 
-/** 実体を Notion に保管し、読み戻して一致を確かめる。 */
-async function archive(runId: string, phase: "input" | "post", value: unknown): Promise<string> {
-  const json = JSON.stringify(value), bytes = Uint8Array.from(gzipSync(json)), key = `yutai-disclosure-${runId}-${phase}`;
-  const files = [{ filename: `${key}.json.gz`, bytes, contentType: "application/gzip" }];
-  const saved = await recordPrimaryData({ service: "otakara-yutai", key, source: `TDnet 適時開示の本文を読んだ優待の更新 (${phase})`,
-    metadata: { runId, phase, contractVersion: DISCLOSURE_CONTRACT_VERSION, jsonSha256: sha256(json) }, files, force: false });
-  if (saved.outcome !== "recorded" || saved.fileTooLarge) throw new Error("更新の原本が Notion に新しく保管できなかったため止めます");
-  await verifyArchivedAttachments(saved.pageId, files, "適時開示からの優待更新");
-  return saved.pageId;
-}
-
-/** 計画を本番へ反映する。応答が不明なときは共有 writer を開けたまま止め、自動では再送しない。 */
+/** 計画を本番へ反映する。手順は `benefit-publishing.ts` のとおり。 */
 async function execute(dir: string, planned: ReturnType<typeof planAll>, asOf: string): Promise<void> {
   const db = createD1HttpDb(schema), codes = planned.plans.map((p) => p.task.stockCode), stockIds = planned.plans.map((p) => p.task.stockId);
-  const plans = planned.plans.map((p) => p.plan);
-  const assertUnchanged = async () => {
-    const current = await loadDisclosureTasks(db, asOf, codes);
-    const ids = new Map(current.tasks.map((t) => [t.stockCode, t.taskId]));
-    const changed = planned.plans.filter((p) => ids.get(p.task.stockCode) !== p.task.taskId).map((p) => p.task.stockCode);
-    if (changed.length > 0) throw new Error(`読んだ後に開示か今の行が変わりました。tasks からやり直してください: ${changed.join(", ")}`);
-  };
-  await assertUnchanged();
-  const before = await loadBenefits(db, stockIds);
-  const input = { asOf, tasks: planned.plans.map((p) => p.task), plans, before }, runId = `${asOf}-${sha256(JSON.stringify(input)).slice(0, 12)}`;
-  const saveLocal = (name: string, value: unknown) => {
-    mkdirSync(join(dir, "applied", runId), { recursive: true, mode: 0o700 });
-    writeFileSync(join(dir, "applied", runId, name), `${JSON.stringify(value)}\n`, { mode: 0o600, flag: "wx" });
-  };
-  saveLocal("input.json", input);
-  const inputPageId = await archive(runId, "input", input);
-  console.info(`原本と更新前を保管しました: ${inputPageId}`);
-  await withSharedPublishingWriter(async () => {
-    const writer = currentPublishingWriter();
-    if (writer === undefined) throw new Error("共有 writer がありません");
-    const batches = await publishingReadOnly(async () => {
-      await assertUnchanged();
-      if (!isDeepStrictEqual(await loadBenefits(db, stockIds), before)) throw new Error("保管した更新前と今の行が違います");
+  const plans = planned.plans.map((p) => p.plan), before = await loadBenefits(db, stockIds);
+  await publishBenefitChanges(db, {
+    kind: "disclosure-update-v1", archiveKey: "yutai-disclosure", source: "TDnet 適時開示の本文を読んだ優待の更新",
+    contractVersion: DISCLOSURE_CONTRACT_VERSION, dir, asOf, stockIds, input: { asOf, tasks: planned.plans.map((p) => p.task), plans, before },
+    assertUnchanged: async () => {
+      const current = await loadDisclosureTasks(db, asOf, codes);
+      const ids = new Map(current.tasks.map((t) => [t.stockCode, t.taskId]));
+      const changed = planned.plans.filter((p) => ids.get(p.task.stockCode) !== p.task.taskId).map((p) => p.task.stockCode);
+      if (changed.length > 0) throw new Error(`読んだ後に開示か今の行が変わりました。tasks からやり直してください: ${changed.join(", ")}`);
+    },
+    buildBatches: async (preimages) => {
       const genreIds = new Map((await db.select({ id: yutaiGenres.id, slug: yutaiGenres.slug }).from(yutaiGenres)).map((g) => [g.slug, g.id]));
-      const preimages = snapshotStockPreimages(await fetchYieldInputs(db, stockIds), stockIds);
       return plans.map((plan) => ({ stockId: plan.stockId, statements: buildDisclosureBatch(db, plan, preimages.get(plan.stockId)!, genreIds) }));
-    });
-    const publication = await writer.reserve("yutai-source-import", { kind: "disclosure-update-v1", runId }, JSON.stringify({ runId, inputPageId, plans }));
-    await applyAtomicBatches(createD1HttpBatchSender(), batches);
-    const after = await publishingReadOnly(() => loadBenefits(db, stockIds));
-    saveLocal("post.json", after);
-    assertDisclosurePost(plans, before, after);
-    const postPageId = await archive(runId, "post", after);
-    await publication.complete({ inputPageId, postPageId, postSha256: sha256(JSON.stringify(after)), stocks: plans.length,
-      inserted: plans.reduce((n, p) => n + p.inserts.length, 0), removed: plans.reduce((n, p) => n + p.removeIds.length, 0) });
+    },
+    assertPost: (after) => assertDisclosurePost(plans, before, after),
+    counts: { inserted: plans.reduce((n, p) => n + p.inserts.length, 0), removed: plans.reduce((n, p) => n + p.removeIds.length, 0) },
   });
-  console.info("反映しました。続けて pnpm sync:monthly:core で利回り・権利月・分野を作り直してください。");
 }
 
 async function main(argv: readonly string[]): Promise<void> {

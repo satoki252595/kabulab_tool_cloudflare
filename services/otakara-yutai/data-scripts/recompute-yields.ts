@@ -23,7 +23,7 @@ import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import type { D1BatchStatement } from "../../../src/shared/db/d1-http-client.js";
 import { calcYutaiYield } from "../../../src/cron/monthly.js";
 import { calculateFundamentalScore, calculateTotalScore, type ScoringInput } from "../../../src/shared/scoring.js";
-import { trustedCompanyYieldValue } from "./estimated-value-guard.js";
+import { yieldBenefit } from "./yield-scope.js";
 import { activeEquityCondition } from "../../../src/shared/db/active-equity.js";
 import { stocks as coreStocks } from "../../../src/shared/db/core-schema.js";
 import { stockFinancials, stockScores, yutaiBenefits } from "../src/db/schema.js";
@@ -234,17 +234,12 @@ export function computeYieldEntries(
     const rows = stockBenefits
       .map((b) => {
         const post = overlay.get(b.rowId);
-        const estimatedValue = trustedCompanyYieldValue(
-          post
-            ? { description: b.description, estimatedValue: post.value, estimateValueSource: post.source }
-            : b,
+        return yieldBenefit(
+          post ? { ...b, estimatedValue: post.value, estimateValueSource: post.source } : b,
           groupOf.get(b.description) ?? { minShares: [b.minShares], recordMonths: [b.recordMonth] }
         );
-        return { minShares: b.minShares, estimatedValue };
       })
-      .filter(
-        (b): b is { minShares: number; estimatedValue: number } => b.estimatedValue !== null
-      );
+      .filter((b) => b !== null);
     const next = calcYutaiYield(fin.price, rows);
     const scorePrev = inputs.scores.get(stockId) ?? null;
     const scoreInput = inputs.scoreInputs.get(stockId);

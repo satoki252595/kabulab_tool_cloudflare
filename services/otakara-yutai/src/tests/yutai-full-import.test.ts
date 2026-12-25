@@ -680,7 +680,7 @@ describe("importYutaiFull の解釈の退避", () => {
       .all(stockId)
       .map((r) => (r as { estimated_value: unknown }).estimated_value);
 
-  it("退避した出典は検証通過で戻り、legacy-null は company に上がる。不認定は値ごと null", async () => {
+  it("退避した出典は検証通過で戻り、legacy-null は company に上がる。不認定の値は掲載文の額へ読み直す", async () => {
     const [target, promoted, nulled] = HELD;
     sqlite
       .prepare("UPDATE yutai_benefits SET estimate_value_source = 'company' WHERE stock_id = ?")
@@ -698,13 +698,15 @@ describe("importYutaiFull の解釈の退避", () => {
     // legacy-null + 額面一致は company に上がる
     expect(sourceOf(promoted.id)).toEqual(["company"]);
     expect(valueOf(promoted.id)).toEqual([1000]);
-    // 不認定は source 付け替えで温存せず、値ごと null
-    expect(sourceOf(nulled.id)).toEqual([null]);
-    expect(valueOf(nulled.id)).toEqual([null]);
+    // 不認定の 1,001 円は source 付け替えで温存せず、いまの規則で読める 1,000 円にする
+    expect(sourceOf(nulled.id)).toEqual(["company"]);
+    expect(valueOf(nulled.id)).toEqual([1000]);
   });
 
-  it("共有厳密判定に落ちた推定値は要約だけ戻し、値は null で戻す", async () => {
-    const [zeroRow, lotteryRow, ...rest] = HELD;
+  it("共有厳密判定に落ちた推定値は戻さず、掲載文から読める額か null にする", async () => {
+    const [zeroRow, lotteryRow, blankRow, ...rest] = HELD;
+    // 要約だけあって額が空の行 (規則が読めなかった頃の取り込み)
+    sqlite.prepare("UPDATE yutai_benefits SET estimated_value = NULL WHERE stock_id = ?").run(blankRow.id);
     // 0 値 (旧 LLM 経路の残存)
     sqlite
       .prepare("UPDATE yutai_benefits SET estimated_value = 0 WHERE stock_id = ?")
@@ -724,10 +726,10 @@ describe("importYutaiFull の解釈の退避", () => {
     );
 
     const after = snapshot();
-    // 要約は保持、値だけ null
+    // 要約は保持し、額は掲載文 (1,000円相当) からいまの規則で読む
     expect(
-      benefitsOf(after.benefits, [zeroRow.id]).map((b) => [b.short_summary, b.estimated_value])
-    ).toEqual([["要約", null]]);
+      benefitsOf(after.benefits, [zeroRow.id, blankRow.id]).map((b) => [b.short_summary, b.estimated_value])
+    ).toEqual([["要約", 1000], ["要約", 1000]]);
     expect(
       benefitsOf(after.benefits, [lotteryRow.id]).map((b) => [b.short_summary, b.estimated_value])
     ).toEqual([[null, null]]);
@@ -736,9 +738,9 @@ describe("importYutaiFull の解釈の退避", () => {
       benefitsOf(after.benefits, [rest[0].id]).map((b) => [b.short_summary, b.estimated_value])
     ).toEqual([["要約", 1000]]);
     expect(logs.some((l) => l.includes("不認定の推定値") && l.includes("2件"))).toBe(true);
-    // 残り 18 行は legacy-null から company に上がる
+    // 残り 17 行は legacy-null から company に上がる
     expect(sourceOf(rest[0].id)).toEqual(["company"]);
-    expect(logs.some((l) => l.includes("昇格") && l.includes("18件"))).toBe(true);
+    expect(logs.some((l) => l.includes("昇格") && l.includes("17件"))).toBe(true);
   });
 
   it("未対応の出典 (web) の値は削除の前に止め、何も書かない", async () => {
@@ -875,6 +877,16 @@ describe("単発権利日の全量取込", () => {
     await importYutaiFull(db, [data, ...rest.map((s) => fetched(s.code)), fetched(NEW_HOLDER.code)], sender);
     expect(sqlite.prepare("SELECT record_date FROM yutai_benefits WHERE stock_id=?").get(oneoff.id)).toEqual({ record_date: "2026-09-02" });
     expect(sqlite.prepare("SELECT record_date FROM yutai_benefits WHERE stock_id=?").get(NEW_HOLDER.id)).toEqual({ record_date: null });
+  });
+
+  it("掲載文に書かれた一回限りの日付は入れるときに読み、文が変われば新しい文に従って止めない", async () => {
+    const [oneoff, ...rest] = HELD, limited = "架空ギフト 1,000円相当\n※2027年3月末日限定";
+    captureConsole();
+    const { sender } = makeRecordingSender();
+    await importYutaiFull(db, [fetched(oneoff.code, limited), ...rest.map((s) => fetched(s.code))], sender, actualSourceClock);
+    expect(fullRowsOf(oneoff.id).map((r) => [r.record_month, r.record_date])).toEqual([[3, "2027-03-31"]]);
+    await importYutaiFull(db, HELD.map((s) => fetched(s.code)), sender, actualSourceClock);
+    expect(fullRowsOf(oneoff.id).map((r) => [r.description, r.record_date])).toEqual([[headedDescription("株主優待", descOf(oneoff.code)), null]]);
   });
 
   it.each(["changed", "missing"])("単発の同定を失う %s は削除前に止める", async (kind) => {

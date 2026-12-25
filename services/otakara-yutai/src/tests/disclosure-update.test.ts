@@ -27,7 +27,8 @@ import {
 } from "../../data-scripts/disclosure-update.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
 import { fetchYieldInputs } from "../../data-scripts/recompute-yields.js";
-import { assertDisclosurePost, buildDisclosureBatch, loadBenefits, loadDisclosureTasks, planAll, renderTaskForReading } from "../../data-scripts/update-from-disclosures.js";
+import { loadBenefits } from "../../data-scripts/benefit-publishing.js";
+import { assertDisclosurePost, buildDisclosureBatch, loadDisclosureTasks, planAll, renderTaskForReading } from "../../data-scripts/update-from-disclosures.js";
 import { YUTAI_GENRES, type YutaiFullImportDb } from "../../data-scripts/yutai-full-import.js";
 import { yutaiDisclosureReviews } from "../db/schema.js";
 import { disclosureReviewLabel, formatJapaneseDate, japanDate } from "../disclosure-review.js";

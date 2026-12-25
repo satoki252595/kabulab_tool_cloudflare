@@ -110,11 +110,19 @@ export function publicSummaries(rows: { shortSummary: string | null }[]): string
   return [...new Set(rows.map(publicSummary))].filter((t) => t !== "");
 }
 
+/** 一回限りの優待の基準日を、重複なく古い順に並べる。 */
+function oneTimeDates(rows: { recordDate: string | null }[]): string[] {
+  return [...new Set(rows.flatMap((b) => b.recordDate === null ? [] : [b.recordDate]))].sort();
+}
+
 /** スクリーニング1ページの件数。SSR 初期表示と /api/screening の既定 limit で共有する。 */
 export const SCREENING_PAGE_SIZE = 50;
 
 /** /api/screening の limit 上限 (1 レスポンスの肥大抑止。offset とは別に 1 ページの大きさ)。 */
 export const SCREENING_MAX_LIMIT = 100;
+
+/** 一覧カードに載せる優待情報。`oneTimeDates` は一回限りの優待の基準日 (昇順)。 */
+type CardBenefits = { benefitMonths: number[]; oneTimeDates: string[]; hasAnytimeBenefit: boolean; benefitSummary: string; genres: string[] };
 
 /**
  * 一覧カードに載せる優待情報 (権利月 / 一行サマリ / ジャンル名) を銘柄 ID 別に引く。
@@ -126,8 +134,8 @@ export const SCREENING_MAX_LIMIT = 100;
 async function loadCardBenefits(
   db: Database,
   stockIds: number[],
-): Promise<Map<number, { benefitMonths: number[]; hasAnytimeBenefit: boolean; benefitSummary: string; genres: string[] }>> {
-  const out = new Map<number, { benefitMonths: number[]; hasAnytimeBenefit: boolean; benefitSummary: string; genres: string[] }>();
+): Promise<Map<number, CardBenefits>> {
+  const out = new Map<number, CardBenefits>();
   if (stockIds.length === 0) return out;
 
   const rows = await db.select({
@@ -145,6 +153,7 @@ async function loadCardBenefits(
     const mine = rows.filter((b) => b.stockId === id);
     out.set(id, {
       benefitMonths: [...new Set(mine.filter(isRecurringBenefit).map((b) => b.recordMonth))].sort((a, b) => a - b),
+      oneTimeDates: oneTimeDates(mine),
       hasAnytimeBenefit: mine.some((b) => b.recordMonth === 0 && b.recordDate === null),
       benefitSummary: publicSummaries(mine).join(" / "),
       genres: [...new Set(mine.map((b) => genreMap.get(b.genreId)).filter((n): n is string => Boolean(n)))],
@@ -295,7 +304,7 @@ app.get("/api/screening", async (c) => {
       price: row.price, per: row.per, pbr: row.pbr, dividendYield: row.dividendYield,
       yutaiYield: row.yutaiYield, rsi14: row.rsi14,
       fundamentalScore: row.fundamentalScore, technicalScore: row.technicalScore, totalScore: row.totalScore,
-      benefitMonths: b.benefitMonths, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
+      benefitMonths: b.benefitMonths, oneTimeDates: b.oneTimeDates, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
     };
   });
 
@@ -583,7 +592,7 @@ export const TIPS = {
   fundamental: "企業の財務データから割安さを評価するスコア。PER・PBR・配当利回り・ROE・優待利回りを総合評価。",
   technical: "株価チャートの動きから割安タイミングを評価するスコア。RSI・移動平均乖離率・MACDを総合評価。",
   yutai: "株主優待。一定株数を保有すると企業から商品券や食事券などがもらえる制度。企業が定める基準日の株主名簿に記載されることが条件です。",
-  yutai_yield: "優待利回り。1年分の株主優待の推定価値が、投資額（株価×最低必要株数）の何%にあたるかを示します。例: 株価1,000円×100株=10万円の投資で年3,000円相当の優待なら3%。優待の金額を推定できない銘柄では「-」になります。",
+  yutai_yield: "優待利回り。1年分の株主優待の推定価値が、投資額（株価×最低必要株数）の何%にあたるかを示します。例: 株価1,000円×100株=10万円の投資で年3,000円相当の優待なら3%。長く持つ人だけの上乗せや一回限りの優待は含めません。優待の金額を推定できない銘柄では「-」になります。",
   recorddate: "単発基準日。この日の株主だけが受け取れる優待です。一回限りの優待と、廃止が決まっていてこの日が最後になる優待があります。翌年以降は続かないため、年間の優待利回りには含めません。",
   disclosure: "適時開示。上場会社が、株主や投資家の判断に関わる決定をすぐに公表する資料です。優待の新設・変更・廃止もここで発表されます。",
   anytime: "決まった権利確定月がない優待です。受取条件は会社の発表で確認してください。受取回数が未確定なため、年間優待利回りには加算しません。",
@@ -1093,7 +1102,7 @@ app.get("/genres/:slug", async (c) => {
         <div class="stock-card">
           <div class="stock-header">
             <div class="stock-id"><span class="stock-code">${h(row.code)}</span><span class="stock-name">${h(row.name)}</span></div>
-            <div>${months.map(m => `<span class="tag">${recordMonthHtml(m)}</span>`).join("")}${rowBenefits.some(b => b.recordMonth === 0 && b.recordDate === null) ? `<span class="tag">${recordMonthHtml(0)}</span>` : ""}</div>
+            <div>${months.map(m => `<span class="tag">${recordMonthHtml(m)}</span>`).join("")}${oneTimeDates(rowBenefits).map(d => `<span class="tag">${tip("recorddate", "単発")} ${h(d)}</span>`).join("")}${rowBenefits.some(b => b.recordMonth === 0 && b.recordDate === null) ? `<span class="tag">${recordMonthHtml(0)}</span>` : ""}</div>
           </div>
           <div class="scores">
             ${scoreBadge(row.totalScore, tip("total", "総合"))}
@@ -1232,7 +1241,7 @@ app.get("/screening", async (c) => {
       price: row.price, per: row.per, pbr: row.pbr, dividendYield: row.dividendYield,
       yutaiYield: row.yutaiYield, rsi14: row.rsi14,
       fundamentalScore: row.fundamentalScore, technicalScore: row.technicalScore, totalScore: row.totalScore,
-      benefitMonths: b.benefitMonths, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
+      benefitMonths: b.benefitMonths, oneTimeDates: b.oneTimeDates, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
     };
   });
 
@@ -1294,6 +1303,7 @@ app.get("/screening", async (c) => {
     for (var i = 0; i < stocks.length; i++) {
       var s = stocks[i];
       var months = s.benefitMonths.length > 0 ? s.benefitMonths.map(function(m){return '<span class="tag">'+m+'月</span>'}).join('') : '';
+      months += s.oneTimeDates.map(function(d){return '<span class="tag">' + ${JSON.stringify(tip("recorddate", "単発"))} + ' ' + esc(d) + '</span>'}).join('');
       if (s.hasAnytimeBenefit) months += '<span class="tag">' + ${JSON.stringify(recordMonthHtml(0))} + '</span>';
       var genres = s.genres && s.genres.length > 0 ? s.genres.map(function(g){return '<span class="genre-tag">'+esc(g)+'</span>'}).join('') : '';
       html += '<a href="${BP}/stocks/' + encodeURIComponent(s.code) + '?from=screening" style="text-decoration:none;color:inherit"><div class="stock-card">' +

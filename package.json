@@ -40,6 +40,7 @@
     "yutai:summary:export": "tsx services/otakara-yutai/data-scripts/export-summary-tasks.ts",
     "yutai:summary:import": "tsx services/otakara-yutai/data-scripts/import-summary-results.ts",
     "yutai:disclosure": "tsx --env-file-if-exists=.env services/otakara-yutai/data-scripts/update-from-disclosures.ts",
+    "yutai:values": "tsx --env-file-if-exists=.env services/otakara-yutai/data-scripts/recheck-values.ts",
     "yuho:backfill": "tsx services/yuho-quant/data-scripts/backfill.ts",
     "yuho:backfill:text": "tsx services/yuho-quant/data-scripts/backfill-text-sections.ts",
     "yuho:backfill:missing": "tsx services/yuho-quant/data-scripts/backfill-missing-docs.ts",

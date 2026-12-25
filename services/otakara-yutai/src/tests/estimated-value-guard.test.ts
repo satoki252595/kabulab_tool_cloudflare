@@ -300,11 +300,11 @@ describe("qualifyCompanyNominal (額面 scope の同定。原文抜粋)", () => 
     expect(verdictOf(qualifyCompanyNominal(RAW["7512"], 2500))).toBe("qualified:face-literal");
   });
 
-  it("単価だけでは受益全体にならない (8153: 単価 500 も cross-clause の積も HOLD)", () => {
-    // 500 は notes の単価 (1枚当たり)。3枚との対応は別 clause で機械的に決めない。
-    // 人手監査は 500×3=1,500 を deterministic と認定したが、生産ガードは HOLD。
-    expect(verdictOf(qualifyCompanyNominal(RAW["8153"], 500))).toBe("hold:no_per_grant_face");
-    expect(verdictOf(qualifyCompanyNominal(RAW["8153"], 1500))).toBe("hold:no_per_grant_face");
+  it("単価だけでは受益全体にならない (8153: 単価 500 も、片方の保有区分の額も HOLD)", () => {
+    // 500 は notes の単価 (1枚当たり)。2枚・3枚に掛けた 1,000円と 1,500円は、保有年数で分かれる
+    // 2つの額なので、どちらか1つを全員の額にしない。
+    expect(verdictOf(qualifyCompanyNominal(RAW["8153"], 500))).toBe("hold:multi_face_components");
+    expect(verdictOf(qualifyCompanyNominal(RAW["8153"], 1500))).toBe("hold:multi_face_components");
   });
 
   it("額面候補が複数あれば部分も合計も作らない (3935 description)", () => {
@@ -422,9 +422,8 @@ describe("qualifyCompanyPerGrantValue (共有厳密判定。原文抜粋)", () =
     expect(verdictOf(qualifyCompanyPerGrantValue(RAW["3467"], 1000, single100))).toBe("qualified:face-literal");
   });
 
-  it("単一候補の複数 tier は qualifier に委ねる (8153 は額面なしで HOLD)", () => {
-    // 候補額 500 のみ。tier 規則は素通りし、qualifier が単価/cross-clause で落とす。
-    expect(verdictOf(qualifyCompanyPerGrantValue(RAW["8153"], 1500, single100))).toBe("hold:no_per_grant_face");
+  it("枚数だけが保有年数で違う文も、額が2種類ある tier として HOLD (8153)", () => {
+    expect(verdictOf(qualifyCompanyPerGrantValue(RAW["8153"], 1500, single100))).toBe("hold:ambiguous_condition_tiers");
   });
 });
 

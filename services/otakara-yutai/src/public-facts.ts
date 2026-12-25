@@ -9,6 +9,8 @@ export const VALUE_REASON_LABELS = {
   choice: "選択肢を合算できないため未評価",
   discount: "割引の利用額が未確定",
   foreign: "外貨額の円換算が未確認",
+  future_first_grant: "最初の権利がまだ先の優待のため未評価",
+  longer_holding_only: "長く持つ株主だけの金額のため未評価",
   lottery: "抽選の当選を前提に評価しない",
   malformed_headed_contract: "掲載条件の構造が未確認",
   mixed_share_context: "株数条件が混在して未確定",
@@ -16,8 +18,12 @@ export const VALUE_REASON_LABELS = {
   multi_month_amounts: "権利月ごとの金額対応が未確定",
   "no-value": "金額が未取得",
   no_per_grant_face: "1回の受取額を確認できない",
+  not_offered: "実施しない・実施未定の記載があるため未評価",
+  per_share_step: "株数ごとの単価のため全受取額が未確定",
+  purchase_condition: "申込み・契約をした人だけの優待のため未評価",
   resale: "売却相場を優待額に代用しない",
   unit_partial: "単価だけでは全受取額を確認できない",
+  unlinked_quantity: "1枚分の額か全体の額かを確認できない",
   unsupported_yen_notation: "金額表記を確実に解析できない",
 } as const;
 

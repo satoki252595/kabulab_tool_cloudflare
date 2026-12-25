@@ -309,6 +309,21 @@ describe("runMonthlyRebuild batch writes (L-56)", () => {
     expect(finRows.find((r) => r.stockId === 3)?.yutaiYield).toBe((1000 / (1000 * 100)) * 100);
   });
 
+  it("長く持つ人だけの上乗せ・一回限り・もらえない権利月は利回りに足さない", async () => {
+    const extra = [
+      { ...benefits[0], stockId: 1, description: "【1年以上保有】\n500円相当", estimatedValue: 500 },
+      { ...benefits[0], stockId: 2, description: "特別優待 3,000円相当\n※2027年3月末日限定", estimatedValue: 3000 },
+      { ...benefits[0], stockId: 3, description: "2,000円相当(3月末のみ)", estimatedValue: 2000, recordMonth: 3 },
+      { ...benefits[0], stockId: 3, description: "2,000円相当(3月末のみ)", estimatedValue: 2000, recordMonth: 9 },
+    ];
+    const { db, calls } = makeStub([...benefits, ...extra]);
+    await runMonthlyRebuild(db, { collectOverlay: fakeCollect, sendOverlayBatch: makeThrowingSender() });
+    const finRows = calls.filter((c) => c.table === otakaraSchema.stockFinancials)
+      .flatMap((c) => c.rows as { stockId: number; yutaiYield: number | null }[]);
+    const yieldOf = (stockId: number) => finRows.find((r) => r.stockId === stockId)?.yutaiYield;
+    expect([yieldOf(1), yieldOf(2), yieldOf(3), yieldOf(4)]).toEqual([1, 1, 3, 1]);
+  });
+
   it("同一文言の群に値なしの株数違い兄弟行があれば混在 HOLD (全行 context)", async () => {
     // 分子候補には無い NULL 兄弟行 (1000 株) が context に混ざる。
     const desc = "1,000円相当";
@@ -328,12 +343,21 @@ describe("runMonthlyRebuild batch writes (L-56)", () => {
 });
 
 describe("groupBenefitDisplaySets (月次と repair-CAS の共有集計)", () => {
-  it("8508の単発9/2を定常9月へ入れず、通常6月は保持する", () => {
+  const AS_OF = "2026-12-26";
+  it("8508の過ぎた単発9/2を9月へ入れず、通常6月は保持する", () => {
     const got = groupBenefitDisplaySets([
       { stockId: 8508, recordMonth: 6, recordDate: null, genreId: 1 },
       { stockId: 8508, recordMonth: 9, recordDate: "2026-09-02", genreId: 1 },
-    ]);
+    ], AS_OF);
     expect(got.get(8508)?.yutaiMonths).toBe("[6]");
+  });
+  it("これから基準日が来る一回限りの優待は、当日までその月とジャンルの一覧に載せる", () => {
+    const rows = [
+      { stockId: 1, recordMonth: 12, recordDate: "2026-12-31", genreId: 3 },
+      { stockId: 1, recordMonth: 0, recordDate: null, genreId: 5 },
+    ];
+    expect(groupBenefitDisplaySets(rows, "2026-12-31").get(1)).toEqual({ yutaiMonths: "[12]", yutaiGenreIds: "[3,5]" });
+    expect(groupBenefitDisplaySets(rows, "2027-01-01").get(1)).toEqual({ yutaiMonths: null, yutaiGenreIds: "[5]" });
   });
   it("銘柄ごとに月・ジャンルを昇順・重複なし JSON にする", () => {
     const got = groupBenefitDisplaySets([
@@ -341,13 +365,13 @@ describe("groupBenefitDisplaySets (月次と repair-CAS の共有集計)", () =>
       { stockId: 1, recordMonth: 3, recordDate: null, genreId: 3 },
       { stockId: 1, recordMonth: 9, recordDate: null, genreId: 5 },
       { stockId: 2, recordMonth: 2, recordDate: null, genreId: 7 },
-    ]);
+    ], AS_OF);
     expect(got.get(1)).toEqual({ yutaiMonths: "[3,9]", yutaiGenreIds: "[3,5]" });
     expect(got.get(2)).toEqual({ yutaiMonths: "[2]", yutaiGenreIds: "[7]" });
   });
 
   it("行が無い銘柄は載らない (呼び出し側が null にする)", () => {
-    const got = groupBenefitDisplaySets([{ stockId: 1, recordMonth: 3, recordDate: null, genreId: 3 }]);
+    const got = groupBenefitDisplaySets([{ stockId: 1, recordMonth: 3, recordDate: null, genreId: 3 }], AS_OF);
     expect(got.has(2)).toBe(false);
     expect(got.get(2)?.yutaiMonths ?? null).toBeNull();
   });
@@ -357,7 +381,7 @@ describe("groupBenefitDisplaySets (月次と repair-CAS の共有集計)", () =>
     const got = groupBenefitDisplaySets([
       { stockId: 1461, recordMonth: 3, recordDate: null, genreId: 10 },
       { stockId: 1461, recordMonth: 3, recordDate: null, genreId: 12 },
-    ]);
+    ], AS_OF);
     expect(got.get(1461)).toEqual({ yutaiMonths: "[3]", yutaiGenreIds: "[10,12]" });
   });
 });

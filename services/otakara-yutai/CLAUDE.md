@@ -90,6 +90,8 @@ pnpm yutai:fetch           # 原本・更新前全行をNotion物理照合して
 pnpm yutai:disclosure tasks --dir <非公開の作業場所>   # 読む開示を書き出す
 pnpm yutai:disclosure check --dir <同じ場所>           # 結果を検証する (通信しない)
 pnpm yutai:disclosure apply --dir <同じ場所> --execute # 反映。続けて sync:monthly:core
+# 額の判定規則 (grant-amount / estimated-value-guard / yield-scope) を変えたら、保存済みの全行を読み直す。
+pnpm yutai:values --dir <非公開の作業場所>             # 変わる行の一覧。--execute で反映。続けて sync:monthly:core
 pnpm biztag:monthly --runtime .runtime/mac-publishing-20261025 --preflight
 # 実行コマンドは docs/mac-monthly-manual.md。旧日次launcherは起動しない。
 # 未対応の群は理由付きHOLDで旧値・時計を保持し、未完を成功扱いしない。
