@@ -12,7 +12,8 @@ import { checkSummary, isSummaryNumbersGrounded, missingSummaryConditions } from
 import { planSummaryImport } from "../../data-scripts/summary-import.js";
 import { selectSummaryTasks, type BenefitRow } from "../../data-scripts/summary-tasks.js";
 import { benefitRowsOf, carryKey, planCarry } from "../../data-scripts/yutai-full-import.js";
-import { splitHeadedDescription, trustedCompanyYieldValue } from "../../data-scripts/estimated-value-guard.js";
+import { trustedCompanyYieldValue } from "../../data-scripts/amount-reading.js";
+import { splitHeadedDescription } from "../../data-scripts/estimated-value-guard.js";
 import { buildPublicBenefitFacts } from "../../data-scripts/public-facts.js";
 import { parsePublicBenefitFacts } from "../public-facts.js";
 import { renderBenefitFacts } from "../../app.js";

@@ -293,7 +293,7 @@ describe("runMonthlyRebuild batch writes (L-56)", () => {
   it("不認定の company 値・source NULL 値は利回りに入れない (null で書く)", async () => {
     const rows = benefits.map((b) =>
       b.stockId === 1
-        ? { ...b, description: "カタログより選択 5,000円相当", estimatedValue: 5000 }
+        ? { ...b, description: "架空券 5,000円相当または架空米を選択", estimatedValue: 5000 }
         : b.stockId === 2
           ? { ...b, estimateValueSource: null as unknown as string }
           : b

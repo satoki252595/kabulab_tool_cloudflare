@@ -34,6 +34,15 @@ describe("全文に束縛した1点選択の構造", () => {
     expect(html).not.toContain("2,000円");
   });
 
+  it("どれを選んでも同じ額なら、その額を1回分の額にする。選択肢と違う額は拒否する", () => {
+    const facts = build(description.replace("2,000円分", "1,000円分"));
+    expect(facts).toMatchObject({ version: 2, choice: true, qualifiedAmount: 1000, valueStatus: "source_amount_qualified",
+      valueReasons: ["qualified_company_per_grant"], conditionStructure: { status: "literal_parsed" } });
+    expect(parsePublicBenefitFacts(JSON.stringify(facts), "7203")).toEqual(facts);
+    expect(renderBenefitFacts(facts, 1000)).toContain("2選択肢から1点を選択（どれを選んでも掲載額は同じです）");
+    expect(() => parsePublicBenefitFacts({ ...facts, qualifiedAmount: 2000 })).toThrow(/掲載選択肢の値/);
+  });
+
   it("旧v1を改変せず読み、未知構造・番号・単位・額の昇格を拒否する", () => {
     const { conditionStructure: structure, ...legacyFields } = build(description) as Extract<ReturnType<typeof build>, { version: 2 }>;
     const legacy = { ...legacyFields, version: 1 };

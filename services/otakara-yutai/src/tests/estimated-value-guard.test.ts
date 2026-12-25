@@ -7,6 +7,7 @@
  * 補う (「合成」と明示。実 fixture とは主張しない)。
  */
 import { describe, expect, it } from "vitest";
+import { trustedCompanyYieldValue } from "../../data-scripts/amount-reading.js";
 import {
   extractQuantities,
   extractStrictYenAmounts,
@@ -19,7 +20,6 @@ import {
   qualifyCompanyPerGrantValue,
   sanitizeEstimatedValue,
   splitHeadedDescription,
-  trustedCompanyYieldValue,
   type CompanyNominalVerdict,
 } from "../../data-scripts/estimated-value-guard.js";
 

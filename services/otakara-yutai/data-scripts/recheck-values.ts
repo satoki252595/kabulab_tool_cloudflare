@@ -1,7 +1,7 @@
 /**
  * 保存済みの優待の額を、いまの判定規則で読み直して揃える CLI。通信するのは D1 と Notion だけで、
  * 掲載サイトや会社の資料は取りに行かない。規則 (`grant-amount.ts` / `estimated-value-guard.ts` /
- * `yield-scope.ts`) を変えたら実行する。
+ * `amount-reading.ts` / `yield-scope.ts`) を変えたら実行する。
  *
  *   pnpm yutai:values --dir <非公開の作業場所> [--codes 1111,2222]            # 変わる行を出すだけ
  *   pnpm yutai:values --dir <同じ場所> [--codes ...] --execute                # 保管してから反映
@@ -28,7 +28,7 @@ import { limitedRecordDate } from "./yield-scope.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
 
 /** 判定規則の版。保管した記録から、どの規則で直したかを後で辿る。 */
-export const VALUE_RULE_VERSION = "2026-12-26.1";
+export const VALUE_RULE_VERSION = "2026-12-26.2";
 
 type StoredValue = { estimatedValue: number | null; estimateValueSource: string | null; recordDate: string | null; publicFacts: PublicBenefitFacts };
 /** 1行の読み直し。`before` は書き込みの直前にもう一度照合する。 */

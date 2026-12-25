@@ -49,6 +49,7 @@ import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { toD1BatchStatements } from "../../../src/shared/db/d1-http-client.js";
 import { activeEquityCondition } from "../../../src/shared/db/active-equity.js";
 import { stockFinancials, stocks, yutaiBenefits, yutaiGenres } from "../src/db/schema.js";
+import { qualifyCompanyValue } from "./amount-reading.js";
 import { type AtomicBatchSender, snapshotStockPreimages } from "./atomic-apply.js";
 import { benefitKey } from "./benefit-key.js";
 import { checkSummary, isSummaryNumbersGrounded, missingSummaryConditions } from "./summary-contract.js";
@@ -56,11 +57,7 @@ import { buildPublicBenefitFacts } from "./public-facts.js";
 import { parsePublicBenefitFacts } from "../src/public-facts.js";
 import { assertBenefitSchedule, assertRecordMonth } from "../src/record-date.js";
 import { limitedRecordDate } from "./yield-scope.js";
-import {
-  headedDescription,
-  qualifyCompanyPerGrantValue,
-  splitHeadedDescription,
-} from "./estimated-value-guard.js";
+import { headedDescription, splitHeadedDescription } from "./estimated-value-guard.js";
 
 /**
  * carry/group キー用の本文。headed 保存形の見出し行を落として比べるので、
@@ -226,7 +223,7 @@ export type CarryPlan = {
  * 解釈の退避計画 (純関数。副作用なし、DB を触らない)。
  *
  * company / legacy-null の非 null 値は、要約取込と同じ共有厳密判定
- * (`qualifyCompanyPerGrantValue`) で company 適格を見る。不認定の値は
+ * (`qualifyCompanyValue`) で company 適格を見る。不認定の値は
  * source を null に付け替えて値を温存したりしない — 値ごと null で戻す
  * (provenance だけ隠して経済値・利回りを残すのは guard bypass のため)。
  * 通過した legacy-null は company に上げる。会社四季報由来などの
@@ -320,7 +317,7 @@ export function planCarry(
         minShares: [row.minShares],
         recordMonths: [row.recordMonth],
       };
-      const verdict = qualifyCompanyPerGrantValue(row.description, estimatedValue, {
+      const verdict = qualifyCompanyValue(row.description, estimatedValue, {
         minShares: group.minShares,
         recordMonths: group.recordMonths,
         headings: plannedMeta.get(key),
