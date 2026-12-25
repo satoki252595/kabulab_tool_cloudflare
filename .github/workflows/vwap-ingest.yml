@@ -219,6 +219,7 @@ jobs:
       # 5分足のみ (dispatch=intra)。intra_range で 60d バックフィル可能 (Yahoo上限60d)。
       # daily を伴わないので所要時間を抑えられる。以後は平日 cron の 5d 延伸が引き継ぐ。
       - name: VWAP intra backfill → R2
+        id: intra_backfill
         if: >-
           github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'intra'
         env:
@@ -251,6 +252,29 @@ jobs:
           args=()
           if [ "$TARGET" = "scheduled-margin" ]; then args+=("--scheduled-date=$SCHEDULED_DATE" "--scheduled-at=$SCHEDULED_AT"); fi
           pnpm ingest:vwap-margin "${args[@]}"
+      # 失敗率 1% 以下の取得失敗は成功扱い (stock-sync の L-57 と同じ)。成功でも失敗した
+      # 銘柄の trace を残すため、CLI が GITHUB_OUTPUT へ出した件数を Issue へコメントする。
+      # 銘柄ごとの内訳は保管済み summary の outcomes と保留台帳にある。
+      - name: 許容内失敗の件数をまとめる
+        id: tolerated
+        if: success()
+        env:
+          DAILY: ${{ steps.prices.outputs.tolerated_daily }}
+          INTRA: ${{ steps.prices.outputs.tolerated_intra }}
+          INTRA_BACKFILL: ${{ steps.intra_backfill.outputs.tolerated_intra }}
+        run: |
+          text=""
+          if [ -n "$DAILY" ]; then text="日足 ${DAILY} 件"; fi
+          for n in "$INTRA" "$INTRA_BACKFILL"; do
+            if [ -n "$n" ]; then text="${text:+${text}、}5分足 ${n} 件"; fi
+          done
+          if [ -n "$text" ]; then echo "text=${text}" >> "$GITHUB_OUTPUT"; fi
+      - name: 許容内失敗があれば Issue にコメント
+        if: success() && steps.tolerated.outputs.text != ''
+        uses: ./.github/actions/notify-failure
+        with:
+          title: "[ジョブ失敗] ${{ github.workflow }}"
+          summary: "${{ github.workflow }} は成功扱い (失敗率 1% 以下) ですが、許容内失敗がありました (${{ steps.tolerated.outputs.text }})。"
       # archive 前に producer が cwd/.vwap-summaries/ へ原本 bytes を保持する。
       # 保管失敗 (413 UNKNOWN 等) でも summary が ephemeral runner と共に消えない。
       - name: summary を失敗時 artifact に残す
@@ -318,6 +342,13 @@ jobs:
       - name: 保留中の日足を取り直す
         if: ${{ !cancelled() && (steps.intra.outputs.intra_exit == '0' || steps.intra.outputs.intra_exit == '1') }}
         run: pnpm ingest:vwap-daily --yahoo-direct --held
+      # 定時5分足の許容内失敗 (失敗率 1% 以下) も、成功扱いのまま件数を Issue へ残す。
+      - name: 許容内失敗があれば Issue にコメント
+        if: success() && steps.intra.outputs.tolerated_intra != ''
+        uses: ./.github/actions/notify-failure
+        with:
+          title: "[ジョブ失敗] ${{ github.workflow }}"
+          summary: "${{ github.workflow }} の定時5分足は成功扱い (失敗率 1% 以下) ですが、許容内失敗が ${{ steps.intra.outputs.tolerated_intra }} 件ありました。"
       - name: summary を失敗時 artifact に残す
         if: failure()
         uses: actions/upload-artifact@v4

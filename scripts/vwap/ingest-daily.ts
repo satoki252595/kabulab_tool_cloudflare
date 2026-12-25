@@ -10,7 +10,7 @@ import { buildRepairPost } from "./lib/repair-daily.js";
 import { classifyHoldReason, loadHeldCodes, recordDailyHolds } from "./lib/daily-holds.js";
 import { assertCodesInUniverse, loadCodes, rotateCodesForDate, arg } from "./lib/codes.js";
 import { sharedEnv } from "../../src/shared/env.js";
-import { archiveSummaryOrFatal, assertSavedDailyShape, bodyPin, buildIngestSummary, completedDailyFetch, findInvalidBars, hasCompletedDailyFetch, resolveExitCode, resolveRunId, sanitizeLogText, shouldSkipPut, universePin, writeSummaryLocal, type IngestCodeOutcome } from "./lib/ingest-guard.js";
+import { archiveSummaryOrFatal, assertSavedDailyShape, bodyPin, buildIngestSummary, completedDailyFetch, findInvalidBars, hasCompletedDailyFetch, reportToleratedErrors, resolveExitCode, toleratedErrorCount, resolveRunId, sanitizeLogText, shouldSkipPut, universePin, writeSummaryLocal, type IngestCodeOutcome } from "./lib/ingest-guard.js";
 import { isStrictIsoUtc, jstDateSec, tenYearRangeForDate } from "../../src/shared/vwap/proof.js";
 import { fetchDailySessionReference, qualifyDailySourceRange, resolveDailySessionSource, loadArchivedDailySessionReference } from "./lib/daily-session.js";
 import { recordPrimaryData } from "../../src/shared/notion-archive/index.js";
@@ -453,11 +453,14 @@ export async function main() {
     process.exitCode = 2;
     return;
   }
-  // errors/invalid/rateLimited 計数があれば非0終了 (銘柄 PUT0 は上で確定済み)。
+  // invalid/rateLimited と、対象の 1% を超える errors があれば非0終了 (銘柄 PUT0 は上で確定済み)。
   // R2 fault (fatal) は 2。ワークフローは exit 2 で intra を走らせない。
   // --held で残った保留は、同じ夜の1回目が失敗として通知済みで台帳にも残る。新しい失敗だけを数える。
   const stillHeld = heldOnly ? Object.values(sortedOutcomes).filter(outcome => classifyHoldReason(outcome.reason) !== null).length : 0;
-  process.exitCode = resolveExitCode({ aborted: aborted || sourceStopped, fatalUnknown: fatal, errors: errors - stillHeld, invalid, rateLimited });
+  const exitCounts = { aborted: aborted || sourceStopped, fatalUnknown: fatal, errors: errors - stillHeld, invalid, rateLimited, totalCodes: codes.length };
+  // 1% 以下の取得失敗は成功扱い。件数は GITHUB_OUTPUT へ出し、workflow が Issue へ残す。
+  reportToleratedErrors("daily", toleratedErrorCount(exitCounts), codes.length, sharedEnv.GITHUB_OUTPUT());
+  process.exitCode = resolveExitCode(exitCounts);
   } finally {
     try { logR2PutRunSummary(fatal); } catch { /* 計測だけ */ }
     restore();
