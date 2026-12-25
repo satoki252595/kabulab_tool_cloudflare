@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { calcYutaiYield } from "../../../../src/cron/monthly.js";
 import { minimumHoldingMonths } from "../../data-scripts/amount-reading.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
-import { grantedMonths, isMultiYearGrant, limitedRecordDate, yieldBenefit, type YieldBenefit } from "../../data-scripts/yield-scope.js";
+import { endedRecordDate, grantedMonths, isMultiYearGrant, limitedRecordDate, writtenRecordDate, yieldBenefit, type YieldBenefit } from "../../data-scripts/yield-scope.js";
 
 describe("limitedRecordDate (一回限りと書かれた基準日)", () => {
   it.each([
@@ -43,6 +43,34 @@ describe("limitedRecordDate (一回限りと書かれた基準日)", () => {
     ["今後は未定だが、いつの回か書かれていない", headedDescription("架空ギフト", "2,000円相当\n※今後の実施は未定。"), 9, [9]],
   ])("%s ときは null", (_name, text, month, months) => {
     expect(limitedRecordDate(text, month, months)).toBeNull();
+  });
+});
+
+describe("endedRecordDate (もう終わった内容の最後の基準日)", () => {
+  const old = headedDescription("架空割引券※2026年9月まで", "1枚");
+  it("書かれた月が過ぎていれば、その権利月の最後の回の日付を返す", () => {
+    expect(endedRecordDate(old, 9, "2026-10-01")).toBe("2026-09-30");
+    expect(endedRecordDate(old, 3, "2026-12-26")).toBe("2026-03-31");
+    expect(endedRecordDate(old, 12, "2026-12-26")).toBe("2025-12-31");
+    expect(endedRecordDate(headedDescription("架空割引券 ※２０２６年９月末まで", "1枚"), 9, "2026-12-26")).toBe("2026-09-30");
+  });
+  it("まだ続いている間は、毎回の優待として扱う", () => {
+    expect(endedRecordDate(old, 9, "2026-09-30")).toBeNull();
+    expect(endedRecordDate(old, 3, "2026-01-15")).toBeNull();
+  });
+  it.each([
+    ["始まりの日付", headedDescription("架空割引券※2026年3月より実施", "1枚")],
+    ["期間の途中に「まで」がある見出し", headedDescription("記念品（2025年～2026年3月まで期間限定）", "1個")],
+    ["本文にだけある", headedDescription("架空割引券", "1枚\n※2026年9月まで")],
+    ["見出しが無い", "1枚\n※2026年9月まで"],
+    ["無い月", headedDescription("架空割引券※2026年13月まで", "1枚")],
+  ])("%s ときは null", (_name, text) => {
+    expect(endedRecordDate(text, 9, "2026-12-26")).toBeNull();
+  });
+  it("一回限りと書かれた日付を先に使う", () => {
+    expect(writtenRecordDate(headedDescription("架空ギフト※2026年10月末限定", "1個"), 10, [10], "2026-10-01")).toBe("2026-10-31");
+    expect(writtenRecordDate(old, 9, [9], "2026-12-26")).toBe("2026-09-30");
+    expect(writtenRecordDate("1個", 9, [9], "2026-12-26")).toBeNull();
   });
 });
 

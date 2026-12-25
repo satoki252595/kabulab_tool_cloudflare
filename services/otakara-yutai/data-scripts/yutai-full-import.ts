@@ -56,7 +56,7 @@ import { checkSummary, isSummaryNumbersGrounded, missingSummaryConditions } from
 import { buildPublicBenefitFacts } from "./public-facts.js";
 import { parsePublicBenefitFacts } from "../src/public-facts.js";
 import { assertBenefitSchedule, assertRecordMonth } from "../src/record-date.js";
-import { limitedRecordDate } from "./yield-scope.js";
+import { limitedRecordDate, writtenRecordDate } from "./yield-scope.js";
 import { headedDescription, splitHeadedDescription } from "./estimated-value-guard.js";
 
 /**
@@ -741,8 +741,9 @@ export async function importYutaiFull(
         publicFacts,
         minShares: r.minShares,
         recordMonth: r.recordMonth,
-        // 引き継ぐ日付が無ければ、掲載文に一回限りと書かれた基準日を使う。
-        recordDate: carriedDate === undefined || carriedDate === null ? limitedRecordDate(r.description, r.recordMonth, months) : carriedDate,
+        // 引き継ぐ日付が無ければ、掲載文に書かれた一回限りの基準日か、もう終わった内容の最後の基準日を使う。
+        recordDate: carriedDate !== undefined && carriedDate !== null ? carriedDate
+          : sourceDate === undefined ? limitedRecordDate(r.description, r.recordMonth, months) : writtenRecordDate(r.description, r.recordMonth, months, sourceDate),
         estimatedValue: amount,
         estimateValueSource: amount === null ? null : "company",
       }));

@@ -90,7 +90,7 @@ afterEach(() => sqlite.close());
 
 /** 計画と、会社ごとの書き込みの束を作る。 */
 async function prepare() {
-  const codes = await loadBenefitStocks(db), before = await loadBenefits(db, [...codes.keys()]), plans = planValueRecheck(before, codes);
+  const codes = await loadBenefitStocks(db), before = await loadBenefits(db, [...codes.keys()]), plans = planValueRecheck(before, codes, "2026-12-26");
   const ids = plans.map((p) => p.stockId), preimages = snapshotStockPreimages(await fetchYieldInputs(db, ids), ids);
   return { codes, before, plans, batches: plans.map((p) => buildValueRecheckBatch(db, p, preimages.get(p.stockId)!)) };
 }
@@ -136,8 +136,8 @@ describe("読み直しの計画", () => {
 
   it("公開条件の無い行・対象外の銘柄の行・片方だけの確認記録は止める", async () => {
     const { before, codes } = await prepare();
-    expect(() => planValueRecheck([{ ...before[0], publicFacts: null }], codes)).toThrow("公開条件がありません");
-    expect(() => planValueRecheck(before, new Map([[1, "1299"]]))).toThrow("対象に含まれていません");
+    expect(() => planValueRecheck([{ ...before[0], publicFacts: null }], codes, "2026-12-26")).toThrow("公開条件がありません");
+    expect(() => planValueRecheck(before, new Map([[1, "1299"]]), "2026-12-26")).toThrow("対象に含まれていません");
   });
 });
 

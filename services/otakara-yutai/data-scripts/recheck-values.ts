@@ -24,11 +24,11 @@ import { buildStockPreflightStatement, type StockPreimage } from "./atomic-apply
 import { loadBenefits, publishBenefitChanges, type BenefitRecord } from "./benefit-publishing.js";
 import { assertNotCommittable } from "./private-path.js";
 import { buildDisclosureBenefitFacts, buildPublicBenefitFacts } from "./public-facts.js";
-import { limitedRecordDate } from "./yield-scope.js";
+import { writtenRecordDate } from "./yield-scope.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
 
 /** 判定規則の版。保管した記録から、どの規則で直したかを後で辿る。 */
-export const VALUE_RULE_VERSION = "2026-12-26.6";
+export const VALUE_RULE_VERSION = "2026-12-26.8";
 
 type StoredValue = { estimatedValue: number | null; estimateValueSource: string | null; recordDate: string | null; publicFacts: PublicBenefitFacts };
 /** 1行の読み直し。`before` は書き込みの直前にもう一度照合する。 */
@@ -48,8 +48,11 @@ function rebuildFacts(code: string, description: string, stored: PublicBenefitFa
     ...(officialUrl === null || verifiedAt === null ? {} : { official: { url: officialUrl, verifiedAt } }) });
 }
 
-/** いまの規則で読み直し、保存値と違う行だけを会社ごとにまとめる。同じ文の全行の株数と権利月を一緒に見る。 */
-export function planValueRecheck(rows: readonly BenefitRecord[], codes: ReadonlyMap<number, string>): ValuePlan[] {
+/**
+ * いまの規則で読み直し、保存値と違う行だけを会社ごとにまとめる。同じ文の全行の株数と権利月を一緒に見る。
+ * `today` (日本の日付) は、書かれた最後の月がもう過ぎたかを決めるのに使う。
+ */
+export function planValueRecheck(rows: readonly BenefitRecord[], codes: ReadonlyMap<number, string>, today: string): ValuePlan[] {
   const groups = new Map<string, BenefitRecord[]>();
   for (const row of rows) {
     const key = `${row.stockId}\0${row.description}`, group = groups.get(key);
@@ -66,7 +69,7 @@ export function planValueRecheck(rows: readonly BenefitRecord[], codes: Readonly
       const before = { estimatedValue: row.estimatedValue, estimateValueSource: row.estimateValueSource, recordDate: row.recordDate, publicFacts: stored };
       const publicFacts = rebuildFacts(code, description, stored, context), estimatedValue = publicFacts.qualifiedAmount;
       const after = { estimatedValue, estimateValueSource: estimatedValue === null ? null : "company",
-        recordDate: row.recordDate === null ? limitedRecordDate(description, row.recordMonth, context.recordMonths) : row.recordDate, publicFacts };
+        recordDate: row.recordDate === null ? writtenRecordDate(description, row.recordMonth, context.recordMonths, today) : row.recordDate, publicFacts };
       if (isDeepStrictEqual(before, after)) continue;
       const plan = plans.get(stockId) ?? { stockId, stockCode: code, changes: [] };
       plan.changes.push({ id: row.id, code, minShares: row.minShares, recordMonth: row.recordMonth, before, after });
@@ -129,16 +132,16 @@ async function main(argv: readonly string[]): Promise<void> {
   if (values.dir === undefined) throw new Error("使い方: yutai:values --dir <非公開の作業場所> [--codes 1111,2222] [--execute]");
   const dir = resolve(values.dir), db = createD1HttpDb(schema);
   assertNotCommittable(join(dir, "applied"));
-  const codes = await loadBenefitStocks(db, values.codes?.split(","));
-  const plans = planValueRecheck(await loadBenefits(db, [...codes.keys()]), codes);
+  const codes = await loadBenefitStocks(db, values.codes?.split(",")), today = japanDate(new Date());
+  const plans = planValueRecheck(await loadBenefits(db, [...codes.keys()]), codes, today);
   for (const line of formatValueRecheck(plans)) console.info(line);
   if (plans.length === 0 || !values.execute) return;
   const stockIds = plans.map((p) => p.stockId), before = await loadBenefits(db, stockIds);
   await publishBenefitChanges(db, {
     kind: "value-recheck-v1", archiveKey: "yutai-values", source: "保存済みの掲載文と開示を読み直した優待の額", contractVersion: VALUE_RULE_VERSION,
-    dir, asOf: japanDate(new Date()), stockIds, input: { plans, before },
+    dir, asOf: today, stockIds, input: { plans, before },
     assertUnchanged: async () => {
-      if (!isDeepStrictEqual(planValueRecheck(before, codes), plans)) throw new Error("計画を作った後に優待の行が変わりました。もう一度実行してください");
+      if (!isDeepStrictEqual(planValueRecheck(before, codes, today), plans)) throw new Error("計画を作った後に優待の行が変わりました。もう一度実行してください");
     },
     buildBatches: async (preimages) => plans.map((plan) => ({ stockId: plan.stockId, statements: buildValueRecheckBatch(db, plan, preimages.get(plan.stockId)!) })),
     assertPost: (after) => assertValueRecheckPost(plans, before, after),
