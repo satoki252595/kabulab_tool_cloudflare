@@ -70,6 +70,32 @@ export function limitedRecordDate(description: string, recordMonth: number, reco
   return date === undefined ? null : date;
 }
 
+/** 見出しの「※2026年9月まで」。内容が変わる優待で、新しい内容と並べて掲載される、前の内容の最後の月。 */
+const UNTIL = /※\s*([0-9]{4})\s*年\s*([0-9]{1,2})\s*月末?まで\s*$/;
+
+/**
+ * 「※2026年9月まで」と書かれ、その月が `today` より前に終わった優待の、最後の基準日 (YYYY-MM-DD)。
+ *
+ * 終わった後も掲載文には残るので、日付を付けないと、もう受け取れない内容が毎年の優待として並ぶ。
+ * まだ続いている間は、毎回の優待なので null。日は書かれていないため、権利月の末日とする。
+ */
+export function endedRecordDate(description: string, recordMonth: number, today: string): string | null {
+  const { heading } = splitHeadedDescription(description);
+  const until = heading === null ? null : UNTIL.exec(normalizeNumeric(heading));
+  if (until === null) return null;
+  const year = Number(until[1]), month = Number(until[2]);
+  if (month < 1 || month > 12) return null;
+  const endOf = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  if (endOf(year, month) >= today) return null;
+  return endOf(recordMonth > month ? year - 1 : year, recordMonth);
+}
+
+/** 掲載文に書かれた、その行の最後の基準日。一回限りの優待の日付か、`today` より前に終わった優待の最後の日付。 */
+export function writtenRecordDate(description: string, recordMonth: number, recordMonths: readonly number[], today: string): string | null {
+  const limited = limitedRecordDate(description, recordMonth, recordMonths);
+  return limited === null ? endedRecordDate(description, recordMonth, today) : limited;
+}
+
 /** 数年に1回だけ受け取れる優待か (「5年ごと」「5年経過毎」「保有年数が5年を迎えた年」)。 */
 export function isMultiYearGrant(description: string): boolean {
   const { heading, body } = splitHeadedDescription(description);
