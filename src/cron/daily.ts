@@ -46,9 +46,9 @@ import { createD1HttpBatchSender, createD1HttpDb, toD1BatchStatements, type D1Ba
 import { publicSectorColumn } from "../shared/db/public-columns.js";
 import { activeEquityCondition } from "../shared/db/active-equity.js";
 import {
+  annualStatementCondition,
   jssFinancials,
   pickAnnualSeries,
-  PUBLISHABLE_LICENSE_TAG,
   type JssAnnualRow,
 } from "../shared/db/jss-financials.js";
 import { sharedEnv } from "../shared/env.js";
@@ -722,8 +722,9 @@ export async function loadDailyTargets(db: Db) {
 /**
  * 優良株選定の入力にする正本の年次実績を一括で読む。
  *
- * `jss_financials` の本決算 × 公開可 (commercial-ok) だけを 1 文で引き、
- * 銘柄コードごとに束ねる (数百行。全銘柄 × 毎日の per-stock SELECT にしない)。
+ * `jss_financials` の公開可 (commercial-ok) の本決算のうち、決算の値を持つ行だけを
+ * 1 文で引き (`annualStatementCondition`)、銘柄コードごとに束ねる
+ * (全銘柄 × 毎日の per-stock SELECT にしない)。
  * 系列への整形 (最新期の区分単一化・未来期の除外。短期決算の推測除外は
  * しない) は共有 gate (`pickAnnualSeries`) が銘柄ごとに行う。年次比較の
  * 可否は `evaluateBlueChip` が判定不能に倒す。TTM 営業利益率は Yahoo のまま
@@ -749,8 +750,7 @@ export async function loadJssAnnualMap(
     .from(jssFinancials)
     .where(
       and(
-        eq(jssFinancials.disclosureType, "本決算"),
-        eq(jssFinancials.licenseTag, PUBLISHABLE_LICENSE_TAG),
+        annualStatementCondition(),
         codes === undefined ? undefined : inArray(jssFinancials.code,
           sql`(select value from json_each(${JSON.stringify([...new Set(codes)])}))`)
       )
