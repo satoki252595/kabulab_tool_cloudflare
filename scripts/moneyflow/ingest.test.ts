@@ -747,6 +747,29 @@ describe("短売り欠測", () => {
     return { calls, upsertObservationBatch, ensureObservationsDb, recordRunLog, recordPrimaryData, outcomes };
   }
 
+  it.each(["2026-11-23", "2026-12-31", "2027-01-01"])(
+    "定時起動が休場日 (平日の祝日・年末年始) に来たら、取りに行かず失敗にもしない: %s",
+    async (date) => {
+      vi.useFakeTimers({ now: new Date(`${date}T09:15:00Z`), toFake: ["Date"] });
+      const result = await runShort({ argv: [], pages: {}, records: [] });
+      expect(result.outcomes).toEqual([
+        { source: "jpx-short-selling", ok: true, detail: expect.stringMatching(new RegExp(`^${date} は休場`)) },
+      ]);
+      expect(result.calls).toEqual([]);
+      expect(result.recordPrimaryData).not.toHaveBeenCalled();
+      expect(result.upsertObservationBatch).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+    },
+  );
+
+  it("日付を指定した手動実行では、休場日でも取得して「掲載なし」で止まる", async () => {
+    const indexPath = `${DIR}/index.html`;
+    const html = listingHtml(indexPath, [[indexPath, "2026年11月"]], pdfRow("2026-11-24") + pdfRow("2026-11-20"));
+    const result = await runShort({ argv: ["--as-of=2026-11-23"], pages: { [INDEX]: html }, records: [] });
+    expect(result.outcomes[0]).toMatchObject({ ok: false, detail: expect.stringContaining("2026-11-23") });
+    expect(process.exitCode).toBe(1);
+  });
+
   it("短売り欠測: as-of=10-01は同ページの10-02を選ばず、その日だけで月次upsertする", async () => {
     const indexPath = `${DIR}/index.html`;
     const html = listingHtml(indexPath, [

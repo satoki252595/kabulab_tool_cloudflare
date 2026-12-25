@@ -48,7 +48,7 @@ import {
   type MoneyflowRunStatus,
 } from "../../src/shared/notion-archive/index.js";
 import { sharedEnv } from "../../src/shared/env.js";
-import { lastJpxSessionOnOrBefore } from "../../src/shared/market-calendar.js";
+import { lastJpxSessionOnOrBefore, marketClosure } from "../../src/shared/market-calendar.js";
 import { rootCauseMessage } from "../../src/shared/errors.js";
 import { NotionUnknownResultError } from "../../src/shared/notion-archive/client.js";
 import { NotionConfigError } from "../../src/shared/notion-archive/env.js";
@@ -364,6 +364,12 @@ async function reparseArchivedShortSelling(
 async function runShortSelling(): Promise<RunOutcome> {
   // sector-turnover と同じ窓口。未指定は当日 UTC。要求日の PDF が無ければ別日で埋めない。
   const requestedDate = AS_OF ?? new Date().toISOString().slice(0, 10);
+  // 定時起動は平日の祝日・年末年始にも来るが、公式の休場日に JPX は日次を掲載しない。
+  // 日付を指定した手動実行は、休場日の指定ミスに気づけるよう従来どおり取得して止める。
+  const closure = AS_OF === null ? marketClosure("JPX", requestedDate) : null;
+  if (closure !== null) {
+    return { source: "jpx-short-selling", ok: true, detail: `${requestedDate} は休場 (${closure.reason}) のため日次の掲載なし` };
+  }
   const data = await fetchShortSellingSector(requestedDate);
   if (DRY_RUN) {
     console.info(JSON.stringify({ source: "jpx-short-selling", dryRun: true, requestedDate, data }, null, 2));

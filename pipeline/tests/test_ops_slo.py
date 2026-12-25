@@ -570,6 +570,24 @@ class TestBusinessDayAging:
             row_count=4351, now=datetime(2026, 10, 13, 23, 30, tzinfo=slo.JST),
         ) == "green"
 
+    @pytest.mark.parametrize(
+        "dataset", ["tdnet_disclosures", "edinet_documents", "financials", "financial_forecasts"]
+    )
+    def test_年末年始は提出が無いのが正常なので提出物を加齢しない(self, dataset: str) -> None:
+        # 2026-12-31 と 2027-01-01 は平日（木・金）。最終の開示は 12/30。
+        for year, month, day in [(2026, 12, 31), (2027, 1, 1), (2027, 1, 2), (2027, 1, 3)]:
+            assert slo.judge_observation(
+                dataset, latest_data_date="2026-12-30", source_epoch=None,
+                row_count=100, now=datetime(year, month, day, 23, 30, tzinfo=slo.JST),
+            ) == "green", f"{year}-{month}-{day}"
+
+    def test_年始の営業日に止まっていれば従来どおり気づく(self) -> None:
+        for day, verdict in [(4, "yellow"), (5, "red")]:
+            assert slo.judge_observation(
+                "tdnet_disclosures", latest_data_date="2026-12-30", source_epoch=None,
+                row_count=100, now=datetime(2027, 1, day, 23, 30, tzinfo=slo.JST),
+            ) == verdict
+
 
 class TestAcceptedRed:
     def test_writerができたデータセットは受容から外す(self) -> None:

@@ -24,10 +24,12 @@
  * 禁止 (`commercial_use: prohibited`)。非公開の範囲に限る (`personal-only`)。
  * 規約は「高頻度・高負荷に繋がる可能性のある自動取得等はご遠慮いただいて
  * おります」と明記しており、1 回の実行につき一覧ページ 1 回・ファイル 1 回
- * (月次更新なので月 1 回) に留めること。
+ * (月次更新なので月 1 回) に留めること。年が替わって今年の一覧がまだ空の間だけは、
+ * 前年12月分が載る前年のページも 1 回読む (`jpx-month-table.ts`)。
  */
 
 import * as XLSX from "xlsx";
+import { jpxPreviousYearPageIfEmpty } from "./jpx-month-table.js";
 
 export type JpxInvestorProduct = "etf" | "reit";
 
@@ -183,19 +185,48 @@ export function parseJpxInvestorMonthLinks(
   );
 }
 
-/** 一覧ページを取得し、月次ファイルへのリンク一覧を年月の昇順で返す。 */
-export async function fetchJpxInvestorMonthLinks(
-  product: JpxInvestorProduct
-): Promise<JpxInvestorMonthLink[]> {
-  const url = jpxInvestorListingUrl(product);
+async function fetchListingHtml(product: JpxInvestorProduct, url: string): Promise<string> {
   const res = await fetch(url, { headers: { "User-Agent": UA } });
   if (!res.ok) {
     throw new Error(
       `JPX ${product} investor-type 一覧ページ HTTP エラー: ${res.status} ${res.statusText} (${url})`
     );
   }
-  const html = await res.text();
-  return parseJpxInvestorMonthLinks(html, product);
+  return res.text();
+}
+
+/** 月次ファイルへのリンク一覧と、それを実際に読んだページ。 */
+export interface JpxInvestorMonthListing {
+  /** 普段は今年のページ。年が替わって今年の分がまだ空の間は前年のページ。 */
+  listingUrl: string;
+  /** 年月の昇順。 */
+  links: JpxInvestorMonthLink[];
+}
+
+/**
+ * 一覧ページを取得し、月次ファイルへのリンク一覧を返す。年が替わって今年の一覧に
+ * まだ1件も載っていなければ、前年12月分が載る前年のページを読む。
+ *
+ * @throws 一覧ページの HTTP エラー、リンクが見つからない場合
+ * @throws 前年のページのはずが別の年の一覧だった場合
+ */
+export async function fetchJpxInvestorMonthListing(
+  product: JpxInvestorProduct,
+  now: Date
+): Promise<JpxInvestorMonthListing> {
+  const url = jpxInvestorListingUrl(product);
+  const html = await fetchListingHtml(product, url);
+  const previous = jpxPreviousYearPageIfEmpty(html, now, `JPX ${product} investor-type`);
+  if (previous === null) return { listingUrl: url, links: parseJpxInvestorMonthLinks(html, product) };
+  const links = parseJpxInvestorMonthLinks(await fetchListingHtml(product, previous.url), product);
+  const latest = latestJpxInvestorMonthLink(links);
+  if (!latest.yearMonth.startsWith(`${previous.emptyYear - 1}-`)) {
+    throw new Error(
+      `JPX ${product} investor-type: ${previous.emptyYear - 1}年のページのはずが最新月が ` +
+        `${latest.yearMonth} でした (${previous.url})`
+    );
+  }
+  return { listingUrl: previous.url, links };
 }
 
 export function latestJpxInvestorMonthLink(
@@ -223,15 +254,16 @@ const CONTENT_TYPE: Record<"xls" | "xlsx", string> = {
 
 /**
  * 一覧ページから最新月のファイル URL を解決し、実ファイルをダウンロードする。
- * 1 回の呼び出しで一覧ページ 1 回・ファイル 1 回のアクセスに限る (利用規約の
- * 自粛要請への配慮)。
+ * 1 回の呼び出しで一覧ページ 1 回 (年の替わり目だけ前年のページも 1 回)・
+ * ファイル 1 回のアクセスに限る (利用規約の自粛要請への配慮)。
  *
  * @throws 一覧ページ/ファイルの HTTP エラー、リンクが見つからない場合
  */
 export async function fetchLatestJpxInvestorWorkbook(
-  product: JpxInvestorProduct
+  product: JpxInvestorProduct,
+  now: Date
 ): Promise<JpxInvestorWorkbookFile> {
-  const links = await fetchJpxInvestorMonthLinks(product);
+  const { links } = await fetchJpxInvestorMonthListing(product, now);
   const latest = latestJpxInvestorMonthLink(links);
   const res = await fetch(latest.href, { headers: { "User-Agent": UA } });
   if (!res.ok) {
@@ -1214,9 +1246,10 @@ export interface JpxInvestorFetchResult {
 }
 
 export async function fetchAndParseLatestJpxInvestor(
-  product: JpxInvestorProduct
+  product: JpxInvestorProduct,
+  now: Date
 ): Promise<JpxInvestorFetchResult> {
-  const workbook = await fetchLatestJpxInvestorWorkbook(product);
+  const workbook = await fetchLatestJpxInvestorWorkbook(product, now);
   const report = parseJpxInvestorWorkbook(
     workbook.bytes,
     product,

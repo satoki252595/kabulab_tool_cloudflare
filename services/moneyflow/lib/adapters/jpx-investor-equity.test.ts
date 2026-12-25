@@ -823,6 +823,84 @@ describe.skipIf(!hasMonthly)("resolve/fetch (月次、fetch スタブで実フ�
   });
 });
 
+describe("月次: 年が替わって今年の一覧がまだ空のとき (合成ページ)", () => {
+  const DIR = "/markets/statistics-equities/investor-type";
+  const CURRENT_URL = `https://www.jpx.co.jp${DIR}/00-01.html`;
+  const PREVIOUS_URL = `https://www.jpx.co.jp${DIR}/00-01-archives-01.html`;
+  const JANUARY = new Date("2027-01-08T07:00:00Z");
+  /** 新様式の年の一覧。published の月だけ単一ファイルのリンクを置き、金額欄は常に "-"。 */
+  const yearPage = (year: number, published: readonly number[]): string => {
+    const cells = (ext: string): string =>
+      Array.from({ length: 12 }, (_, i) => i + 1)
+        .map((m) =>
+          published.includes(m)
+            ? `<td><a href="/x/stock_1_m${year}${String(m).padStart(2, "0")}.${ext}">x</a></td>`
+            : "<td>-</td>",
+        )
+        .join("");
+    const dashes = "<td>-</td>".repeat(12);
+    return (
+      `<select class="backnumber"><option value="${DIR}/00-01.html">2027年</option>` +
+      `<option value="${DIR}/00-01-archives-01.html">2026年</option></select>` +
+      `<table><tr><th class="w-space">${year}年</th>${Array.from({ length: 12 }, (_, i) => `<th class="w-space">${i + 1}月</th>`).join("")}</tr>` +
+      `<tr><td rowspan="2">株数</td>${cells("pdf")}</tr><tr>${cells("xlsx")}</tr>` +
+      `<tr><td rowspan="2">金額</td>${dashes}</tr><tr>${dashes}</tr></table>`
+    );
+  };
+  const stubPages = (routes: Record<string, string>): string[] => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      calls.push(url);
+      const body = routes[url];
+      return body === undefined ? new Response("no page", { status: 404 }) : new Response(body);
+    }));
+    return calls;
+  };
+
+  it("前年のページに載った12月分を最新月にする", async () => {
+    const calls = stubPages({ [CURRENT_URL]: yearPage(2027, []), [PREVIOUS_URL]: yearPage(2026, [9, 10, 11, 12]) });
+    const resolved = await JPX_INVESTOR_EQUITY_MONTHLY_SPEC.resolve(JANUARY);
+    expect(resolved.key).toBe("jpx-investor-equity-monthly-2026-12");
+    expect(calls).toEqual([CURRENT_URL, PREVIOUS_URL]);
+  });
+
+  it("12月分がまだなら11月分のまま (取込済みとして扱われ、止まらない)", async () => {
+    stubPages({ [CURRENT_URL]: yearPage(2027, []), [PREVIOUS_URL]: yearPage(2026, [9, 10, 11]) });
+    expect((await JPX_INVESTOR_EQUITY_MONTHLY_SPEC.resolve(JANUARY)).key).toBe("jpx-investor-equity-monthly-2026-11");
+  });
+
+  it("今年の分が1件でも載っていれば、前年のページは読まない", async () => {
+    const calls = stubPages({ [CURRENT_URL]: yearPage(2027, [1]) });
+    expect((await JPX_INVESTOR_EQUITY_MONTHLY_SPEC.resolve(new Date("2027-02-05T07:00:00Z"))).key).toBe(
+      "jpx-investor-equity-monthly-2027-01",
+    );
+    expect(calls).toEqual([CURRENT_URL]);
+  });
+
+  it("前年のページを読めない・別の年の表なら止まり、両方のページを原本として残す", async () => {
+    const current = yearPage(2027, []);
+    for (const [previous, message] of [
+      [undefined, /HTTP エラー 404/],
+      [yearPage(2025, [12]), /2026年のページのはずが2025年の表/],
+    ] as const) {
+      stubPages({ [CURRENT_URL]: current, ...(previous === undefined ? {} : { [PREVIOUS_URL]: previous }) });
+      const error = await JPX_INVESTOR_EQUITY_MONTHLY_SPEC.resolve(JANUARY).then(
+        () => { throw new Error("停止しなかった"); },
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(MoneyflowFetchError);
+      const failure = error as MoneyflowFetchError;
+      expect(failure.message).toMatch(message);
+      expect(failure.primary.files.map((f) => f.filename)).toEqual([
+        "jpx-investor-equity-monthly-index.html",
+        "jpx-investor-equity-monthly-index-2026.html",
+      ]);
+      expect(new TextDecoder().decode(failure.primary.files[0]!.bytes)).toBe(current);
+    }
+  });
+});
+
 describe("取得内解析失敗時の全原bytes保全", () => {
   it("週次一覧と取得済みXLSXを両方保持し、様式失敗を成功へ変えない", async () => {
     const html = '<table><tr><td>2026年9月第5週(9月28日～10月2日)</td><td><a href="/x/stock_1_w_20260928_20261002.pdf">PDF</a></td><td><a href="/x/stock_1_w_20260928_20261002.xlsx">Excel</a></td></tr></table>';
