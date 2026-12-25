@@ -253,6 +253,19 @@ describe("planOverlayDeltas", () => {
     expect(plan.skipped.transferAlreadyReflected).toBe(1);
   });
 
+  it("年の切り替わりで過去ページへ移った変更も、そのページを出典にして適用する", () => {
+    const byCode = new Map(coreAll().map((r) => [r.code, r]));
+    const b = batch("2026-09-29"), { transfers } = b.sources;
+    const archive = { rows: transfers.rows, coveredYears: ["2026"], rawSha: "a".repeat(64), sourceUrl: "https://www.jpx.co.jp/listing/stocks/transfers/00-archives-01.html" };
+    b.sources.transfers = { ...transfers, rows: [], coveredYears: ["2027"], archives: [archive] };
+    const plan = planOverlayDeltas(b, byCode), plain = planOverlayDeltas(batch("2026-09-29"), byCode);
+    expect(plan.marketUpdates).toEqual(plain.marketUpdates);
+    const moved = plan.eventUpserts.filter((e) => e.kind === "transfer");
+    expect(moved).toHaveLength(transfers.rows.length);
+    expect(new Set(moved.map((e) => `${e.sourceUrl} ${e.rawSha}`))).toEqual(new Set([`${archive.sourceUrl} ${archive.rawSha}`]));
+    expect(plan.eventUpserts.filter((e) => e.kind !== "transfer")).toEqual(plain.eventUpserts.filter((e) => e.kind !== "transfer"));
+  });
+
   it("transfer from/to 双方不一致は説明不能 STOP (throw)", () => {
     const byCode = new Map([
       ["3000", { id: 1, code: "3000", name: "x", market: "スタンダード（内国株式）", isActive: true }],

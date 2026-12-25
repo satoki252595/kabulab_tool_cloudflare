@@ -10,7 +10,33 @@
  * EDINET 側の挙動変更はない。
  */
 import type {} from "node:util";
+import { sha256HexBytes } from "../sha256.js";
 import { parseStockCode } from "./stock-code.js";
+
+/** 公式ページの取得結果 (custody へ直送する生バイト + 取得時の SHA)。 */
+export type OfficialFetch = {
+  url: string;
+  fetchedAt: string;
+  status: number;
+  bytes: Uint8Array;
+  sha256: string;
+};
+
+/** 公式ページを 1 回 GET する。非200 も body 付きで返す (status 検査・parse 除外は collector 側)。 */
+export async function fetchOfficialHtml(url: string): Promise<OfficialFetch> {
+  const started = Date.now();
+  const res = await fetch(url, {
+    headers: { "user-agent": "kabulab-universe/1.0 (+issue196)" },
+  });
+  const buf = new Uint8Array(await res.arrayBuffer());
+  return {
+    url,
+    fetchedAt: new Date(started).toISOString(),
+    status: res.status,
+    bytes: buf,
+    sha256: await sha256HexBytes(buf),
+  };
+}
 
 export type RawCell = {
   /** 正規化セル文 (タグ除去・実体解決・NFC・空白潰し)。 */
@@ -433,24 +459,62 @@ export function extractBackNumber(
   return { coveredYear: selected[0].year, archives };
 }
 
+/** 年の不足を知らせる HOLD。既知アーカイブの具体パスを添えて Root へ報告可能にする。 */
+function coverageHold(
+  backNumber: BackNumber,
+  yearWindow: readonly string[],
+  label: string
+): Error {
+  const known = backNumber.archives
+    .map((a) => `${a.year}:${a.path}`)
+    .join(" ");
+  return new Error(
+    `${label}: HOLD 年被覆不足 (要求=[${yearWindow.join(",")}] 宣言=[${backNumber.coveredYear}] 既知アーカイブ=[${known}])`
+  );
+}
+
 /**
- * 要求年窓 ⊆ 宣言被覆年。不足は HOLD として throw (推測で埋めない)。
- * 既知アーカイブの具体パスを添えて Root へ報告可能にする。
+ * 要求年のうち、当年ページに載っていない年の過去ページ。
+ *
+ * JPX は翌年の最初の予定を公表した時点で当年ページを翌年へ切り替え、それまでの年を
+ * 過去ページへ移す (市場区分変更は 2026-12-25 に 2027年へ切り替わった)。足りない年は、
+ * 取得元の年の選択肢にある過去ページから読む。
+ * 切り替わる前の当年ページには翌年の予定も載るので、選択肢の最新年より後の年は当年ページで
+ * 足りる。それ以外で選択肢に無い年は HOLD (推測で埋めない)。
  */
+export function archivePagesForMissingYears(
+  backNumber: BackNumber,
+  indexPath: string,
+  yearWindow: readonly string[],
+  label: string
+): { year: string; path: string }[] {
+  const { coveredYear, archives } = backNumber;
+  const indexIsNewest = archives.every((a) => a.year <= coveredYear);
+  const dir = indexPath.slice(0, indexPath.lastIndexOf("/") + 1);
+  return yearWindow
+    .filter((year) => year !== coveredYear && !(indexIsNewest && year > coveredYear))
+    .map((year) => {
+      const pages = archives.filter(
+        (a) =>
+          a.year === year &&
+          a.path.startsWith(dir) &&
+          /^(?:00-)?archives-\d{2}\.html$/.test(a.path.slice(dir.length))
+      );
+      if (pages.length !== 1 || pages[0] === undefined) {
+        throw coverageHold(backNumber, yearWindow, label);
+      }
+      return pages[0];
+    });
+}
+
+/** 要求年窓 ⊆ 宣言被覆年。不足は HOLD として throw (推測で埋めない)。 */
 export function assertCoveredYears(
   backNumber: BackNumber,
   yearWindow: readonly string[],
   label: string
 ): void {
   const missing = yearWindow.filter((y) => y !== backNumber.coveredYear);
-  if (missing.length > 0) {
-    const known = backNumber.archives
-      .map((a) => `${a.year}:${a.path}`)
-      .join(" ");
-    throw new Error(
-      `${label}: HOLD 年被覆不足 (要求=[${yearWindow.join(",")}] 宣言=[${backNumber.coveredYear}] 既知アーカイブ=[${known}])`
-    );
-  }
+  if (missing.length > 0) throw coverageHold(backNumber, yearWindow, label);
 }
 
 /**

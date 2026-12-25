@@ -14,6 +14,7 @@ import {
   parseNewListingsHtml,
 } from "./new-listings.js";
 import {
+  archivePagesForMissingYears,
   expandGrid,
   parseOfficialCode,
   requiredCoverageYears,
@@ -282,5 +283,30 @@ describe("fatal decode", () => {
         yearWindow: WIN_2026,
       })
     ).toThrow();
+  });
+});
+
+describe("年の選択肢から過去ページを選ぶ", () => {
+  const dir = "/listing/stocks/transfers/", index = `${dir}index.html`;
+  const page = (coveredYear: string, archives: [string, string][]) => ({ coveredYear, archives: archives.map(([year, path]) => ({ year, path })) });
+
+  it("当年ページに無い年だけを、同じ一覧の過去ページから取る", () => {
+    const flipped = page("2027", [["2027", index], ["2026", `${dir}00-archives-01.html`], ["2025", `${dir}00-archives-02.html`]]);
+    expect(archivePagesForMissingYears(flipped, index, ["2027"], "t")).toEqual([]);
+    expect(archivePagesForMissingYears(flipped, index, ["2026", "2027"], "t")).toEqual([{ year: "2026", path: `${dir}00-archives-01.html` }]);
+  });
+
+  it("選択肢の最新年が当年ページなら、それより後の年は当年ページで足りる", () => {
+    expect(archivePagesForMissingYears(page("2026", [["2026", index], ["2025", `${dir}archives-01.html`]]), index, ["2026", "2027"], "t")).toEqual([]);
+  });
+
+  it.each([
+    ["選択肢に無い年", page("2027", [["2027", index]]), ["2026"]],
+    ["別の一覧のページ", page("2027", [["2027", index], ["2026", "/listing/stocks/delisted/archives-01.html"]]), ["2026"]],
+    ["過去ページでない名前", page("2027", [["2027", index], ["2026", `${dir}../../markets/x.html`]]), ["2026"]],
+    ["同じ年が2つ", page("2027", [["2027", index], ["2026", `${dir}archives-01.html`], ["2026", `${dir}archives-02.html`]]), ["2026"]],
+    ["当年ページより新しい年がある", page("2026", [["2027", `${dir}next.html`], ["2026", index]]), ["2027"]],
+  ] as const)("%s は HOLD", (_label, backNumber, years) => {
+    expect(() => archivePagesForMissingYears(backNumber, index, years, "t")).toThrow(/HOLD 年被覆不足/);
   });
 });

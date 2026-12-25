@@ -8,15 +8,17 @@
  * 未来の上場予定も含むため listingDate<=target の判定は呼び出し側。
  * 会社概要/確認書のリンク先 PDF は取得しない (CompanyPDF=0)。
  */
-import { sha256HexBytes } from "../sha256.js";
 import {
   assertCoveredYears,
   assertPageTitle,
   companyNameFromCell,
   extractBackNumber,
   extractTables,
+  fetchOfficialHtml,
   parseOfficialCode,
   parseStrictDate,
+  type BackNumber,
+  type OfficialFetch,
   type RawCell,
   type RawTable,
 } from "./official-html.js";
@@ -26,28 +28,11 @@ export const JPX_NEW_LISTINGS_URL =
 const JPX_NEW_LISTINGS_PATH = "/listing/stocks/new/index.html";
 const JPX_NEW_LISTINGS_TITLE = "新規上場銘柄一覧";
 
-export type NewListingsFetch = {
-  url: string;
-  fetchedAt: string;
-  status: number;
-  bytes: Uint8Array;
-  sha256: string;
-};
+export type NewListingsFetch = OfficialFetch;
 
-export async function fetchNewListingsHtml(): Promise<NewListingsFetch> {
-  const started = Date.now();
-  const res = await fetch(JPX_NEW_LISTINGS_URL, {
-    headers: { "user-agent": "kabulab-universe/1.0 (+issue196)" },
-  });
-  const buf = new Uint8Array(await res.arrayBuffer());
-  // 非200 も body 付きで返す。status 検査・parse除外は collector 側 (B/C同時fix)。
-  return {
-    url: JPX_NEW_LISTINGS_URL,
-    fetchedAt: new Date(started).toISOString(),
-    status: res.status,
-    bytes: buf,
-    sha256: await sha256HexBytes(buf),
-  };
+/** 当年ページを 1 回 GET する。 */
+export function fetchNewListingsHtml(): Promise<NewListingsFetch> {
+  return fetchOfficialHtml(JPX_NEW_LISTINGS_URL);
 }
 
 export type NewListingRow = {
@@ -122,11 +107,12 @@ export function splitListingDateCell(cell: RawCell): string {
 
 export function parseNewListingsHtml(
   bytes: Uint8Array,
-  opts: { yearWindow: readonly string[] }
-): { rows: NewListingRow[]; coveredYears: string[]; tableIndex: number } {
+  opts: { yearWindow: readonly string[]; sourcePath?: string }
+): { rows: NewListingRow[]; coveredYears: string[]; tableIndex: number; backNumber: BackNumber } {
+  const { sourcePath = JPX_NEW_LISTINGS_PATH } = opts;
   const html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   assertPageTitle(html, JPX_NEW_LISTINGS_TITLE, "new-listings");
-  const backNumber = extractBackNumber(html, JPX_NEW_LISTINGS_PATH, "new-listings");
+  const backNumber = extractBackNumber(html, sourcePath, "new-listings");
   assertCoveredYears(backNumber, opts.yearWindow, "new-listings");
   const table = selectNewListingsTable(extractTables(html));
 
@@ -180,5 +166,6 @@ export function parseNewListingsHtml(
     rows,
     coveredYears: [backNumber.coveredYear],
     tableIndex: table.tableIndex,
+    backNumber,
   };
 }

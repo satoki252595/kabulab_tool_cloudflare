@@ -5,15 +5,18 @@
  * 被覆年は select.backnumber の唯一 selected (行の未来日付は証拠にしない)。
  * 未来の廃止予定日も含むため effectiveDate<=eligibility の判定は呼び出し側。
  */
-import { sha256Hex, sha256HexBytes } from "../sha256.js";
+import { sha256Hex } from "../sha256.js";
 import {
   assertCoveredYears,
   assertPageTitle,
   companyNameFromCell,
   extractBackNumber,
   extractTables,
+  fetchOfficialHtml,
   parseOfficialCode,
   parseStrictDate,
+  type BackNumber,
+  type OfficialFetch,
   type RawTable,
 } from "./official-html.js";
 
@@ -22,29 +25,11 @@ export const JPX_DELISTED_URL =
 const JPX_DELISTED_PATH = "/listing/stocks/delisted/index.html";
 const JPX_DELISTED_TITLE = "上場廃止銘柄一覧";
 
-/** 取得生バイト束 (custody へ直送する中間形式)。 */
-export type DelistedFetch = {
-  url: string;
-  fetchedAt: string;
-  status: number;
-  bytes: Uint8Array;
-  sha256: string;
-};
+export type DelistedFetch = OfficialFetch;
 
-export async function fetchDelistedHtml(): Promise<DelistedFetch> {
-  const started = Date.now();
-  const res = await fetch(JPX_DELISTED_URL, {
-    headers: { "user-agent": "kabulab-universe/1.0 (+issue196)" },
-  });
-  const buf = new Uint8Array(await res.arrayBuffer());
-  // 非200 も body 付きで返す。status 検査・parse除外は collector 側 (B/C同時fix)。
-  return {
-    url: JPX_DELISTED_URL,
-    fetchedAt: new Date(started).toISOString(),
-    status: res.status,
-    bytes: buf,
-    sha256: await sha256HexBytes(buf),
-  };
+/** 当年ページを 1 回 GET する。 */
+export function fetchDelistedHtml(): Promise<DelistedFetch> {
+  return fetchOfficialHtml(JPX_DELISTED_URL);
 }
 
 export type DelistedRow = {
@@ -89,11 +74,12 @@ export function selectDelistedTable(tables: readonly RawTable[]): RawTable {
  */
 export function parseDelistedHtml(
   bytes: Uint8Array,
-  opts: { yearWindow: readonly string[] }
-): { rows: DelistedRow[]; coveredYears: string[]; tableIndex: number } {
+  opts: { yearWindow: readonly string[]; sourcePath?: string }
+): { rows: DelistedRow[]; coveredYears: string[]; tableIndex: number; backNumber: BackNumber } {
+  const { sourcePath = JPX_DELISTED_PATH } = opts;
   const html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   assertPageTitle(html, JPX_DELISTED_TITLE, "delisted");
-  const backNumber = extractBackNumber(html, JPX_DELISTED_PATH, "delisted");
+  const backNumber = extractBackNumber(html, sourcePath, "delisted");
   assertCoveredYears(backNumber, opts.yearWindow, "delisted");
   const table = selectDelistedTable(extractTables(html));
 
@@ -127,6 +113,7 @@ export function parseDelistedHtml(
     rows,
     coveredYears: [backNumber.coveredYear],
     tableIndex: table.tableIndex,
+    backNumber,
   };
 }
 

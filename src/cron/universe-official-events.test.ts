@@ -6,6 +6,7 @@ import { officialEventsArchiveKey } from "../shared/jpx/delisted.js";
 import { sha256Hex, sha256HexBytes } from "../shared/sha256.js";
 import {
   collectUniverseOfficialEvents,
+  officialRows,
   type UniverseOfficialEventsDeps,
 } from "./universe-official-events.js";
 
@@ -68,6 +69,9 @@ async function harness(over: UniverseOfficialEventsDeps = {}): Promise<Harness> 
       makeFetch("https://www.jpx.co.jp/listing/stocks/new/index.html", fixture("new-listings"), "2026-09-30T00:00:02.000Z"),
     fetchTransfers: async () =>
       makeFetch("https://www.jpx.co.jp/listing/stocks/transfers/index.html", fixture("transfers"), "2026-09-30T00:00:03.000Z"),
+    fetchArchive: async (url: string) => {
+      throw new Error(`想定外の過去ページ取得: ${url}`);
+    },
     record: (async (input: RecordedInput) => {
       recorded.current = input;
       recorded.calls.push(input);
@@ -321,11 +325,78 @@ describe("入力検証 (IO 前 STOP)", () => {
   });
 });
 
+describe("年の切り替わり", () => {
+  const INDEX = "/listing/stocks/transfers/index.html", ARCHIVE = "/listing/stocks/transfers/00-archives-01.html";
+  const ARCHIVE_URL = `https://www.jpx.co.jp${ARCHIVE}`;
+  const encode = (html: string) => new TextEncoder().encode(html);
+  const transfersHtml = () => new TextDecoder().decode(fixture("transfers"));
+  /** 年の選択肢を差し替える (JPX は翌年の最初の予定が出た日に、当年ページを翌年へ切り替える)。 */
+  const withSelected = (html: string, selected: string, archiveYear = "2026") =>
+    html.replace(/<select\b[^>]*backnumber[^>]*>[\s\S]*?<\/select>/, `<select class="backnumber" size="1">${
+      [["2027", INDEX], [archiveYear, ARCHIVE]].map(([year, path]) =>
+        `<option value="${path}"${path === selected ? ' selected="selected"' : ""}>${year}年</option>`).join("")}</select>`);
+  /** 2027年へ切り替わった当年ページ。1 行目は 2027年の予定、2 行目は過去ページにも載る行。 */
+  const flipped = () => encode(withSelected(transfersHtml().replace("2026/09/25", "2027/01/04"), INDEX));
+  const archived = () => encode(withSelected(transfersHtml(), ARCHIVE));
+  const flippedHarness = (archive: { bytes: Uint8Array; status?: number }) => harness({
+    fetchTransfers: async () => makeFetch(`https://www.jpx.co.jp${INDEX}`, flipped(), "2026-12-25T00:00:03.000Z"),
+    fetchArchive: vi.fn(async (url: string) => makeFetch(url, archive.bytes, "2026-12-25T00:00:04.000Z", archive.status)),
+  });
+  const window = { baseAsOf: "2026-11-30", eligibilityAsOf: "2026-12-25" };
+
+  it("当年ページが翌年へ切り替わったら、今年分を過去ページから補い、出典をページごとに残す", async () => {
+    const h = await flippedHarness({ bytes: archived() });
+    const beforeSourceRequest = vi.fn();
+    const got = await collectUniverseOfficialEvents({ ...window, beforeSourceRequest }, h.deps);
+    expect(vi.mocked(h.deps.fetchArchive!).mock.calls).toEqual([[ARCHIVE_URL]]);
+    expect(beforeSourceRequest).toHaveBeenCalledTimes(4);
+    const [indexSha, archiveSha] = [await sha256HexBytes(Uint8Array.from(flipped())), await sha256HexBytes(Uint8Array.from(archived()))];
+    expect(officialRows(got.sources.transfers).map((r) => [r.code, r.effectiveDate, r.sourceUrl, r.rawSha])).toEqual([
+      ["9212", "2027-01-04", `https://www.jpx.co.jp${INDEX}`, indexSha],
+      ["3477", "2026-09-24", `https://www.jpx.co.jp${INDEX}`, indexSha],
+      ["9212", "2026-09-25", ARCHIVE_URL, archiveSha],
+    ]);
+    expect(got.sources.delisted.archives).toBeUndefined();
+    expect(h.recorded.current?.files.map((f) => f.filename)).toEqual(["delisted.html", "new-listings.html", "transfers.html", "transfers-2026.html", "manifest.json"]);
+    expect(h.recorded.current?.files[3]?.bytes).toEqual(archived());
+    expect(h.recorded.current?.metadata["archivePages"]).toEqual([{ key: "transfers", year: "2026", url: ARCHIVE_URL, sha256: archiveSha, fetchedAt: "2026-12-25T00:00:04.000Z" }]);
+    const m = manifestOf(h).json as { complete: boolean; sources: Record<string, unknown>[] };
+    expect(m.complete).toBe(true);
+    expect(m.sources.map((s) => [s["key"], s["selectedYear"], s["status"], s["rowCount"]])).toEqual([
+      ["delisted", "2026", "ok", 2], ["newListings", "2026", "ok", 1], ["transfers", "2027", "ok", 2], ["transfers", "2026", "ok", 2],
+    ]);
+    // 過去ページの中身が変われば指紋も変わる (同じ key で別の原本を隠さない)。
+    expect(got.eventsSha).toBe(await sha256Hex(
+      (await sha256HexBytes(Uint8Array.from(fixture("delisted")))) + (await sha256HexBytes(Uint8Array.from(fixture("new-listings")))) + (await sha256Hex(indexSha + archiveSha))));
+  });
+
+  it("まだ切り替わっていないページは、翌年の分も当年ページで足りる", async () => {
+    const h = await harness();
+    const got = await collectUniverseOfficialEvents({ baseAsOf: "2026-12-20", eligibilityAsOf: "2027-01-04" }, h.deps);
+    expect(got.coverage.years).toEqual(["2026", "2027"]);
+    expect(h.recorded.current?.files).toHaveLength(4);
+    expect(manifestOf(h).json["complete"]).toBe(true);
+  });
+
+  it.each([
+    ["過去ページが無い", { bytes: encode("<html><title>not found</title></html>"), status: 404 }, /2026年ページ HTTP 404/, "http-failed"],
+    ["過去ページが別の年", { bytes: encode(withSelected(transfersHtml(), ARCHIVE, "2025")) }, /HOLD 年被覆不足/, "parse-failed"],
+  ] as const)("%s ときは、原本を保管して止まる", async (_label, archive, message, status) => {
+    const h = await flippedHarness(archive);
+    await expect(collectUniverseOfficialEvents(window, h.deps)).rejects.toThrow(message);
+    expect(h.recorded.current?.files.map((f) => f.filename)).toContain("transfers-2026.html");
+    const m = manifestOf(h).json as { complete: boolean; failure: unknown; sources: Record<string, unknown>[] };
+    expect(m.complete).toBe(false);
+    expect(m.failure).toEqual({ stage: "parse", sources: ["transfers"] });
+    expect(m.sources[3]).toMatchObject({ key: "transfers", url: ARCHIVE_URL, status, rowCount: null });
+  });
+});
+
 describe("incomplete custody (partial-success 返却なし)", () => {
   it("年被覆 HOLD は complete を返さず、known-raw-only custody して throw する", async () => {
     const h = await harness();
     const err = await collectUniverseOfficialEvents(
-      { baseAsOf: "2025-12-15", eligibilityAsOf: "2026-01-10" },
+      { baseAsOf: "2015-12-15", eligibilityAsOf: "2016-01-10" },
       h.deps
     ).catch((e: unknown) => e);
     expect(String(err)).toMatch(/HOLD 年被覆不足/);
@@ -359,7 +430,7 @@ describe("incomplete custody (partial-success 返却なし)", () => {
   it("same-3-raw の parse 失敗後に完全形が来ても key は衝突しない", async () => {
     const h = await harness();
     await collectUniverseOfficialEvents(
-      { baseAsOf: "2025-12-15", eligibilityAsOf: "2026-01-10" },
+      { baseAsOf: "2015-12-15", eligibilityAsOf: "2016-01-10" },
       h.deps
     ).catch(() => null);
     const incompleteKey = h.recorded.current?.key ?? "";
