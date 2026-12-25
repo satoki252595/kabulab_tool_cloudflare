@@ -171,6 +171,50 @@ describe("Actions株式の明示direct transport", () => {
     expect(cooldownReadDiag(log)).toMatchObject({ kind: "exception", attempt: 1 });
   });
 
+  /** 2026-12-25 17:28 に日足の保管を止めた応答。 */
+  const overloaded = () => Response.json({ messages: [], result: null, success: false,
+    errors: [{ code: 7429, message: "D1 DB is overloaded. Too many resources consumed within a 10 second window." }] }, { status: 429 });
+
+  it("D1の一時的な過負荷は、10秒の枠が明けるまで待って読み直し、その銘柄も残りの銘柄も続ける", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const d1Fetch = vi.mocked(globalThis.fetch);
+    d1Fetch.mockResolvedValueOnce(overloaded());
+    direct.mockImplementation(async () => new Response("{}", { status: 200 }));
+    const transport = createStockYahooDirectTransport();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = transport(target);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(d1Fetch).toHaveBeenCalledTimes(1); expect(direct).not.toHaveBeenCalled();
+      await vi.runAllTimersAsync();
+      expect((await pending).status).toBe(200);
+    } finally { vi.useRealTimers(); }
+    expect((await transport(target)).status).toBe(200);
+    expect(d1Fetch).toHaveBeenCalledTimes(3); // 過負荷1 + 読み直し1 + 次の銘柄1
+    expect(direct).toHaveBeenCalledTimes(2);
+    const detail = cooldownReadDiag(log);
+    expect(detail).toMatchObject({ kind: "http-non-ok", http_status: 429, attempt: 1 });
+    expect(String(detail.body_prefix)).toContain("D1 DB is overloaded");
+  });
+
+  it("D1の過負荷が続けば3回で停止し、Yahooへは送らない", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const native = vi.fn(async () => overloaded());
+    vi.stubGlobal("fetch", native);
+    await expect(skipWaits(() => createStockYahooDirectTransport()(target))).rejects.toEqual(new YahooSharedCooldownError());
+    expect(native).toHaveBeenCalledTimes(3); expect(direct).not.toHaveBeenCalled();
+    expect(cooldownReadDiag(log, 3)).toMatchObject({ kind: "http-non-ok", http_status: 429, attempt: 3 });
+  });
+
+  it.each([401, 403, 503])("過負荷以外のHTTP %sは読み直さず、1回で停止する", async (status) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const native = vi.fn(async () => new Response("denied", { status }));
+    vi.stubGlobal("fetch", native);
+    await expect(createStockYahooDirectTransport()(target)).rejects.toEqual(new YahooSharedCooldownError());
+    expect(native).toHaveBeenCalledTimes(1); expect(direct).not.toHaveBeenCalled();
+    expect(cooldownReadDiag(log)).toMatchObject({ http_status: status, attempt: 1 });
+  });
+
   it("読み直した行が停止中なら、Yahooへ送らず停止として返す", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError("fetch failed"));
