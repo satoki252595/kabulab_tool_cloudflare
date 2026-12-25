@@ -1,7 +1,7 @@
 """正規化レコード → (SQL, params) の純粋関数群。
 
 Notion と同じ完全置換でNoneも明示反映する。③の旧COALESCEは正本で消えた
-数値を残すため廃止。財務の古い開示による巻き戻しとlicenseの緩和は防ぐ。
+数値を残すため廃止。③でどちらの書類の値を残すかは`financial_precedence`に従う。
 PKの連結区分を保持し、連結/単体/判定不明を混ぜない。
 ①のライフサイクル列は二重所有を避けるためinclude_lifecycleで出し分ける。
 値はプレースホルダ (%(name)s) で渡し、文字列連結しない。
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..licensing import stricter_tag_sql
+from ..financial_precedence import replaces_sql
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -50,52 +50,32 @@ def _build_upsert(
     pk: list[str],
     *,
     exclude_cols: tuple[str, ...] = (),
-    guard_column: str | None = None,
-    license_column: str | None = None,
+    replace_when: str | None = None,
 ) -> tuple[str, dict]:
     """INSERT ... ON CONFLICT (pk) DO UPDATE を生成する。
 
     params の挿入順がそのまま列順になる（dict は挿入順を保持）。
     exclude_cols は params から除外（INSERT 列にも UPDATE にも含めない）。
 
-    完全置換（非PK列を `c = EXCLUDED.c`）。license_columnを指定した列だけ
-    厳しい側のタグを残す。paramsの非PK列でなければValueError。
-
-    guard_column を指定すると DO UPDATE に WHERE 句を付け、
-    `EXCLUDED.<col> >= <table>.<col> OR <table>.<col> IS NULL` を満たすときだけ
-    上書きする（#14: 開示日時等で「古い方が新しい方を巻き戻す」のを防ぐ）。
-    条件を満たさない場合は Postgres の仕様どおり INSERT 自体が何もしない
-    （エラーにはならず、既存行がそのまま残る）。EXCLUDED 側が NULL（今回の
-    値が不明）なら比較は NULL＝偽になり上書きしない。既存側が NULL
-    （過去に未設定）なら常に許可する（守るべき既知の値が無いため）。
+    完全置換（非PK列を `c = EXCLUDED.c`）。replace_when に SQL の条件式を渡すと、
+    DO UPDATE の WHERE 句になり、成り立つときだけ上書きする。成り立たない場合は
+    Postgres の仕様どおり INSERT 自体が何もしない（エラーにはならず、既存行が
+    そのまま残る）。
     """
     columns = [c for c in params if c not in exclude_cols]
     send = {c: params[c] for c in columns}
     col_list = ", ".join(columns)
     placeholders = ", ".join(f"%({c})s" for c in columns)
     update_cols = [c for c in columns if c not in pk]
-    if license_column is not None and license_column not in update_cols:
-        raise ValueError(f"{license_column!r} が params の非PK列に無い: {table}")
-    assignments = []
-    for c in update_cols:
-        if c == license_column:
-            value = stricter_tag_sql(f"EXCLUDED.{c}", f"{table}.{c}")
-        else:
-            value = f"EXCLUDED.{c}"
-        assignments.append(f"{c} = {value}")
+    assignments = [f"{c} = EXCLUDED.{c}" for c in update_cols]
     set_clause = ", ".join([*assignments, "updated_at = now()"])
     pk_clause = ", ".join(pk)
     sql = (
         f"INSERT INTO {table} ({col_list}) VALUES ({placeholders}) "
         f"ON CONFLICT ({pk_clause}) DO UPDATE SET {set_clause}"
     )
-    if guard_column:
-        if guard_column not in columns:
-            raise ValueError(f"guard_column {guard_column!r} が params に無い: {table}")
-        sql += (
-            f" WHERE EXCLUDED.{guard_column} >= {table}.{guard_column}"
-            f" OR {table}.{guard_column} IS NULL"
-        )
+    if replace_when:
+        sql += f" WHERE {replace_when}"
     return sql, send
 
 
@@ -164,9 +144,7 @@ def price_upsert(record: PriceTechnicalRecord) -> tuple[str, dict]:
     return _build_upsert("prices", params, ["code", "data_date"])
 
 
-# ③のPKと厳格license列。
 FIN_PK: tuple[str, ...] = ("code", "fiscal_period_end", "disclosure_type", "consolidated")
-FIN_LICENSE_COLUMN = "license_tag"
 # 連結区分を判定できなかったレコードの PK 値。D1 (cloud_store/financials.py) と同じ値。
 UNKNOWN_CONSOLIDATED = "不明"
 
@@ -174,7 +152,8 @@ UNKNOWN_CONSOLIDATED = "不明"
 def financial_upsert(record: FinancialSummaryRecord) -> tuple[str, dict]:
     """③ 財務サマリ。(code, 決算期末, 開示種別, 連結区分) を主キー。
 
-    Notion③と同じ完全置換。未取得を前回値で補わず、開示日/licenseガードを維持する。
+    Notion③・D1 と同じ完全置換で、未取得を前回値で補わない。どちらの書類の値を残すかも
+    同じ決め方にする（`financial_precedence`）。
     """
     params = {
         "code": record.code,
@@ -205,10 +184,7 @@ def financial_upsert(record: FinancialSummaryRecord) -> tuple[str, dict]:
         **_prov(record.provenance),
     }
     return _build_upsert(
-        "financials", params, list(FIN_PK),
-        guard_column="disclosed_at",
-        license_column=FIN_LICENSE_COLUMN,
-    )
+        "financials", params, list(FIN_PK), replace_when=replaces_sql("financials"))
 
 
 def disclosure_upsert(record: DisclosureRecord) -> tuple[str, dict]:

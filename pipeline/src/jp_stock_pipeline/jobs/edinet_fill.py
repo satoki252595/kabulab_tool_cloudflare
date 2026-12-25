@@ -9,13 +9,14 @@
   比べ、足りない書類だけを日次ジョブと同じ処理へ渡す。
 - 原本と ④ が揃っていても、D1 の財務の行に反映されていない財務書類は処理し直す。
   2026-07-31 以前に提出された訂正報告書の多くは、原本だけが保管され、訂正前の数値が
-  残っていた。反映済みとみなすのは、その書類の行があるか、同じ決算期の行がその書類
-  以後の開示で更新されているとき。
+  残っていた。反映済みとみなすのは、その書類の行があるか、同じ決算期の行が、その書類
+  以後の EDINET の書類で更新されているとき。短信の行は数えない。有報・半期報告書の値を
+  短信より優先するため（`financial_precedence`）。
 - 比べるのはその日に提出された書類だけ。過去の書類が情報修正で再び載った行は、
   提出した日の側で数える。
 - 有報・半期などの財務書類を先に、その中では新しい日から処理する。件数の多い
   大量保有報告書は後へ回す（`--financial-only` を付けると財務書類だけにする）。
-- 後から入れても新しい値は戻らない。③ と D1 は、開示日時が古い書類では上書きしない
+- 後から入れても新しい値は戻らない。③ と D1 は、同じ出典の古い書類では上書きしない
   （後年の有報から作った、配当だけの行は除く。`cloud_store/financials.py`）。
 - 取得できない書類は失敗に数えて次へ進み、続けて失敗したら取得元の障害とみて止める。
   保管の結果が分からないときは、日次ジョブと同じくその場で止める。
@@ -171,13 +172,14 @@ def statement_period_end(doc: dict) -> date | None:
 
 
 def load_statement_rows(store: D1Store, codes: set[str], since: datetime) -> dict[str, list[dict]]:
-    """`since` 以後の開示で書かれた、決算の値を持つ財務の行を銘柄ごとに返す。"""
+    """`since` 以後に提出された EDINET の書類で書かれた、決算の値を持つ財務の行を銘柄ごとに返す。"""
     has_statement = " OR ".join(f"{column} IS NOT NULL" for column in _STATEMENT_COLUMNS)
     rows: dict[str, list[dict]] = {}
     for chunk in batched(sorted(codes), MAX_BOUND_PARAMS - 1):
         for row in store.query(
             "SELECT code, fiscal_period_end, disclosed_at, doc_id FROM jss_financials"
-            f" WHERE code IN ({', '.join('?' * len(chunk))}) AND disclosed_at >= ?"
+            f" WHERE code IN ({', '.join('?' * len(chunk))}) AND source = 'EDINET'"
+            " AND disclosed_at >= ?"
             f" AND ({has_statement})",
             [*chunk, int(since.timestamp())],
         ):
@@ -186,7 +188,7 @@ def load_statement_rows(store: D1Store, codes: set[str], since: datetime) -> dic
 
 
 def is_reflected(doc: dict, rows: list[dict]) -> bool:
-    """その書類の行があるか、同じ決算期の行がその書類以後の開示で更新されているか。
+    """その書類の行があるか、同じ決算期の行がその書類以後の書類で更新されているか。
 
     決算期末が分からない書類は、その書類の行があるときだけ反映済みとする。
     """

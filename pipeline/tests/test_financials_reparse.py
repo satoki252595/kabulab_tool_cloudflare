@@ -34,7 +34,9 @@ PAGE = "11111111-2222-3333-4444-555555555555"
 HEADER = "要素ID\t項目名\tコンテキストID\t相対年度\t連結・個別\t期間・時点\tユニットID\t単位\t値"
 
 
-def _original(*, revenue: int = 500, profit: int = 30, fund: str = "－") -> bytes:
+def _original(
+    *, revenue: int = 500, profit: int = 30, eps: float | None = None, fund: str = "－",
+) -> bytes:
     """EDINET の CSV 形式の有報。売上高は「営業収益」で届け出ている。"""
     facts = [
         ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration", "JPY", revenue),
@@ -44,6 +46,10 @@ def _original(*, revenue: int = 500, profit: int = 30, fund: str = "－") -> byt
         ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "", "Japan GAAP"),
         ("jpdei_cor:FundCodeDEI", "FilingDateInstant", "", fund),
     ]
+    if eps is not None:
+        facts.append((
+            "jpcrp_cor:BasicEarningsLossPerShareSummaryOfBusinessResults",
+            "CurrentYearDuration", "JPYPerShares", eps))
     lines = [HEADER] + [f"{e}\t\t{c}\t当期\tその他\t\t{u}\t\t{v}" for e, c, u, v in facts]
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
@@ -176,6 +182,39 @@ def test_existing_value_is_replaced_only_when_allowed(monkeypatch, tmp_path) -> 
     ctx = world.run(allow_replace=True)
     assert (ctx.processed, ctx.failed) == (1, 0)
     assert (world.row()["ordinary_income"], world.row()["net_sales"]) == (30.0, 500.0)
+
+
+def test_summary_tag_left_on_a_filed_report_is_corrected(monkeypatch, tmp_path) -> None:
+    """有報の値に替わった行に短信の印が残り、公開面に出なかった。値は変えずに印だけ直す。"""
+    content = _original(eps=12.0)
+    fact = _insert("jss_per_share_facts", {
+        "code": "1001", "fiscal_period_end": "2026-03-31", "disclosure_type": "本決算",
+        "consolidated": "連結", "metric": "eps", "doc_id": "S1000001", "value": 12.0,
+        "element_scope": "連結", "source_context_kind": "current", "split_basis": "unknown",
+        "check_status": "not_checkable", "disclosed_at": DISCLOSED, "source": "EDINET",
+        "license_tag": "factual-cite", "fetched_at": FETCHED,
+    })
+    seed = (_statement(content, license_tag="factual-cite", net_sales=500.0, eps=12.0),
+            _ledger(content), fact)
+    world = _World(monkeypatch, tmp_path, content, *seed)
+    before = world.row()
+    ctx = world.run()
+    assert (ctx.processed, ctx.failed) == (1, 0)
+    assert world.row() == before | {"license_tag": "commercial-ok"}
+    assert [record.provenance.license_tag for record in world.notion] == [LicenseTag.COMMERCIAL_OK]
+    (saved,) = world.store.query("SELECT license_tag FROM jss_per_share_facts")
+    assert saved["license_tag"] == "commercial-ok"
+    assert world.run().verified_zero_status == STATUS_VERIFIED_NO_CHANGE
+
+
+def test_tag_stays_while_a_value_is_not_from_the_original(monkeypatch, tmp_path) -> None:
+    """原本に無い値が残る行は、短信の値が混ざっているかもしれない。確かめるまで公開しない。"""
+    content = _original()
+    row = _statement(content, license_tag="factual-cite", net_sales=500.0, bps=700.0)
+    world = _World(monkeypatch, tmp_path, content, row, _ledger(content))
+    ctx = world.run()
+    assert (ctx.processed, ctx.failed, world.notion) == (0, 1, [])
+    assert (world.row()["license_tag"], world.row()["bps"]) == ("factual-cite", 700.0)
 
 
 def test_dividend_filled_from_later_reports_is_kept(monkeypatch, tmp_path) -> None:

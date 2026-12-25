@@ -23,7 +23,6 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from ..licensing import stricter_tag_sql
 from .d1 import D1Error
 from .financials import UNKNOWN_CONSOLIDATED
 
@@ -70,12 +69,9 @@ FLOW_FIELDS: tuple[str, ...] = (
 DPS_FIELD = "dps_forecast"
 FORECAST_FIELDS: tuple[str, ...] = FLOW_FIELDS + (DPS_FIELD,)
 
-LICENSE_COLUMN = "license_tag"
 GUARD_COLUMN = "fetched_at"
 
-OVERWRITE_COLUMNS: tuple[str, ...] = tuple(
-    c for c in COLUMNS if c not in PK and c != LICENSE_COLUMN
-)
+OVERWRITE_COLUMNS: tuple[str, ...] = tuple(c for c in COLUMNS if c not in PK)
 
 
 def build_upsert_sql(row_count: int) -> str:
@@ -88,10 +84,6 @@ def build_upsert_sql(row_count: int) -> str:
         raise D1Error("financial_forecasts: 0 行の upsert は組み立てない")
     placeholders = "(" + ", ".join("?" for _ in COLUMNS) + ")"
     assignments = [f"{c} = excluded.{c}" for c in OVERWRITE_COLUMNS]
-    assignments.append(
-        f"{LICENSE_COLUMN} = "
-        + stricter_tag_sql(f"excluded.{LICENSE_COLUMN}", f"{TABLE}.{LICENSE_COLUMN}")
-    )
     return (
         f"INSERT INTO {TABLE} ({', '.join(COLUMNS)})"
         f" VALUES {', '.join(placeholders for _ in range(row_count))}"

@@ -1270,17 +1270,8 @@ def upsert_financial_summary(
     ③ は完全置換なので、採用した行の連結単体・開示種別・タイトルも今回の値に替わる。
     キーを変えても既存行を重複させないため。作成後の重複確認 (#13) は正確なキーで行う。
 
-    **開示日時ガード (#14)**: 既存行の開示日 (FIN_PROP_DISCLOSED_AT) が今回の
-    record.disclosed_at より新しければ上書きしない。古い原報告（またはその
-    backfill・再実行）を訂正版の後に流しても、訂正後の値を巻き戻さないため。
-    どちらかの開示日が不明 (None) なら順序を判断できないので、推測で
-    ブロックせず従来どおり完全置換する（§3-1 推測で守らない）。日時の型不一致等
-    で比較自体に失敗した場合も同様に安全側＝上書き許可へ倒す。
-
-    副次効果: TDnet短信(先行)とEDINET有報(後発、より監査済み)が同一キーを
-    共有する既知の課題（Issue #14 派生）でも、有報の開示日は短信より後になる
-    のが通常のため、有報着地後に短信バッチが再実行されても有報値を守れる。
-    ただしキー自体にソースを含めていないため、これは緩和であり根治ではない。
+    **どちらの書類の値を残すか (#14)**: EDINET の書類を短信より優先し、同じ出典どうしは
+    新しい開示を残す（`financial_precedence`）。残す側が既存行なら書かず、その行を返す。
 
     **同値スキップ (L-22)**: 開示日時ガードを通過した既存行が今回のレコードと
     同値（取得日時だけの差を除く）なら PATCH せず既存 page_id を返す。日次再
@@ -1325,8 +1316,8 @@ def upsert_financial_summary(
     # existing は直前の _find_page_full で確定済み（prefetch マップ経由ではない
     # just-in-time の単発検索）なので、None の場合も含め page_resolved=True で渡し、
     # _upsert 内での _find_page 再クエリ（二重問い合わせ）を避ける。
-    # create 後の重複収束 (#13) で正のページへ書き直すときも同じガードを通す
-    # （同時に作られた別の書き手のページの方が新しい開示なら巻き戻さない）。
+    # create 後の重複収束 (#13) で正のページへ書き直すときも同じ順序で比べる
+    # （同時に作られた別の書き手のページの方を残すべきなら、巻き戻さない）。
     return _upsert(
         client,
         db_id,
@@ -1342,11 +1333,21 @@ def upsert_financial_summary(
 
 
 def financial_overwrite_allowed(existing: dict, record: FinancialSummaryRecord) -> bool:
-    """③ の既存ページを record で上書きしてよいか（開示日時ガード #14）。
+    """③ の既存ページを record で上書きしてよいか（`financial_precedence` と同じ順序）。
 
-    既存の開示日が record より新しければ False。どちらかが不明、または比較できない
+    出典が EDINET と短信に分かれるときは、EDINET の側を残す。同じ出典どうしは、既存の
+    開示日が record より新しければ False。どちらかが不明、または比較できない
     （tz aware/naive 混在等）なら推測でブロックせず True（§3-1）。
     """
+    held = _select_name(existing, S.PROP_SOURCE)
+    filed = record.provenance.source is Source.EDINET
+    if held is not None and (held == Source.EDINET.value) != filed:
+        if not filed:
+            logger.info(
+                "③ 財務サマリ: 有報・半期報告書の値があるため短信では上書きしない: %s %s %s",
+                record.code, record.fiscal_period_end, record.disclosure_type,
+            )
+        return filed
     if record.disclosed_at is None:
         return True
     existing_disclosed_at = _read_date_prop(existing, S.FIN_PROP_DISCLOSED_AT)

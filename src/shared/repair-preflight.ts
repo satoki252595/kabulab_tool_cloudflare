@@ -77,8 +77,8 @@ export function buildAtrPreflightStatement(snap: AtrPreimage): D1BatchStatement 
 }
 
 /**
- * 年次 2 列修復の full preimage。選定の入力範囲は `pickAnnualSeries` と同一:
- * asof 以前の commercial-ok 本決算の**全 scope** (`eligible`) +
+ * 年次 2 列修復の full preimage。選定の入力範囲を余さず含む (読むときに除く、
+ * 配当だけの行も数える): asof 以前の commercial-ok 本決算の**全 scope** (`eligible`) +
  * `evaluateBlueChip` の TTM 入力 + 行の per-row 日付 + 選定結果の記録
  * (asof・scope・series) + 保存出力 2 列。
  *

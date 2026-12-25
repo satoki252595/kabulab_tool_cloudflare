@@ -34,7 +34,8 @@ from jp_stock_pipeline.cloud_store.financials import (
 from jp_stock_pipeline.cloud_store.schema import FINANCIALS_PK
 from jp_stock_pipeline.convert.xbrl_to_csv import edinet_csv_zip_to_tidy, xbrl_zip_to_tidy
 from jp_stock_pipeline.convert import xbrl_to_csv as convert_module
-from jp_stock_pipeline.licensing import LicenseTag, strictness_rank, stricter_tag_sql
+from jp_stock_pipeline.financial_precedence import replaces_sql
+from jp_stock_pipeline.licensing import LicenseTag
 from jp_stock_pipeline.models import DataQuality, FinancialSummaryRecord, Provenance, Source
 from jp_stock_pipeline.notion import schema as S
 from jp_stock_pipeline.notion.client import NotionClient, _require_read_list_envelope
@@ -780,20 +781,16 @@ def _repair_sql() -> str:
         f"(SELECT 1 FROM {TABLE} f WHERE {key_match} AND {old_match}))"
     )
     assignments = [f"{c} = excluded.{c}" for c in COLUMNS if c not in FINANCIALS_PK
-                   and c not in ("doc_id", "license_tag")]
+                   and c != "doc_id"]
     assignments.append("doc_id = CASE WHEN excluded.doc_id IS NOT NULL THEN excluded.doc_id "
                        f"WHEN excluded.source = {TABLE}.source AND excluded.disclosed_at IS "
                        f"{TABLE}.disclosed_at AND ({TABLE}.raw_sha256 IS NULL OR "
                        f"{TABLE}.raw_sha256 = excluded.raw_sha256) THEN {TABLE}.doc_id ELSE NULL END")
-    assignments.append("license_tag = " + stricter_tag_sql(
-        "excluded.license_tag", f"{TABLE}.license_tag"
-    ))
     return (f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) SELECT {values} "
             f"FROM json_each(?) AS j WHERE json_type(j.value, '$.new') = 'array' AND "
             f"json_array_length(j.value, '$.new') = {len(COLUMNS)} AND ({unchanged}) "
             f"ON CONFLICT ({', '.join(FINANCIALS_PK)}) "
-            f"DO UPDATE SET {', '.join(assignments)} WHERE "
-            f"excluded.disclosed_at >= {TABLE}.disclosed_at OR {TABLE}.disclosed_at IS NULL")
+            f"DO UPDATE SET {', '.join(assignments)} WHERE {replaces_sql(TABLE)}")
 
 
 def _doc_id(item: dict) -> str | None:
@@ -894,14 +891,14 @@ def sync_d1(journal: Path, receipts: Path) -> None:
         actual = saved.get(tuple(expected[c] for c in FINANCIALS_PK))
         if actual is None:
             raise ValueError("D1同期後に財務キーがありません")
-        if (actual["disclosed_at"] is not None and
-                (expected["disclosed_at"] is None or
-                 actual["disclosed_at"] > expected["disclosed_at"])):
+        held_filed, filed = (
+            row["source"] == Source.EDINET.value for row in (actual, expected))
+        if held_filed > filed or (held_filed == filed and actual["disclosed_at"] is not None and
+                                  (expected["disclosed_at"] is None or
+                                   actual["disclosed_at"] > expected["disclosed_at"])):
             protected += 1
             continue
-        if (any(actual[c] != expected[c] for c in COLUMNS if c not in ("doc_id", "license_tag"))
-                or strictness_rank(LicenseTag(actual["license_tag"])) <
-                strictness_rank(LicenseTag(expected["license_tag"]))):
+        if any(actual[c] != expected[c] for c in COLUMNS if c != "doc_id"):
             raise ValueError("D1再読値がNotion正本と一致しません。旧キーは削除しません")
     # 正しいキーの書込・再読が済んでから、同じ原本・開示日時の誤キーだけを除く。
     new_keys = set(verified)

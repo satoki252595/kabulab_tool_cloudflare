@@ -68,7 +68,9 @@ CREATE TABLE jss_financials (
   fiscal_period_end text NOT NULL,
   disclosure_type text NOT NULL,
   consolidated text NOT NULL,
+  accounting_standard text,
   net_sales real,
+  dps_actual real,
   license_tag text NOT NULL,
   PRIMARY KEY (code, fiscal_period_end, disclosure_type, consolidated)
 );
@@ -103,9 +105,18 @@ function seedJss(
 ): void {
   harness.sqlite
     .prepare(
-      "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated, net_sales, license_tag) VALUES (?, ?, ?, ?, ?, ?)"
+      "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated, accounting_standard, net_sales, license_tag) VALUES (?, ?, ?, ?, '日本基準', ?, ?)"
     )
     .run(code, fiscalPeriodEnd, disclosureType, consolidated, netSales, licenseTag);
+}
+
+/** 後年の有報の「5年分の1株配当」から作った行。決算の値は 1 つも持たない */
+function seedDividendOnly(code: string, fiscalPeriodEnd: string): void {
+  harness.sqlite
+    .prepare(
+      "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated, dps_actual, license_tag) VALUES (?, ?, '本決算', '単体', 10, 'commercial-ok')"
+    )
+    .run(code, fiscalPeriodEnd);
 }
 
 beforeEach(() => {
@@ -265,5 +276,36 @@ describe("getStockDetail の年度売上 (jss_financials)", () => {
 
     const missing = await getStockDetail(db, "1006", AS_OF);
     expect(missing?.annualFinancials).toEqual([]);
+  });
+
+  it("配当しか分からない年は、売上の表に「—」の年として並べない", async () => {
+    await seedStock("1007");
+    for (const year of [2022, 2023, 2024]) seedDividendOnly("1007", `${year}-03-31`);
+    seedJss("1007", "2025-03-31", "本決算", "単体", 5_000_000_000);
+
+    const detail = await getStockDetail(db, "1007", AS_OF);
+    expect(detail?.annualFinancials).toEqual([
+      {
+        fiscalYear: 2025,
+        fiscalPeriodEnd: "2025-03-31",
+        consolidated: "単体",
+        revenue: 5_000_000_000,
+      },
+    ]);
+  });
+
+  it("最新期が単体の配当だけの行でも、連結の系列を捨てない", async () => {
+    await seedStock("1008");
+    seedJss("1008", "2024-03-31", "本決算", "連結", 30_000_000_000);
+    seedJss("1008", "2025-03-31", "本決算", "連結", 31_000_000_000);
+    // 2026 年 3 月期の連結の行はまだ公開できず、同じ有報の単体の配当だけがある。
+    seedJss("1008", "2026-03-31", "本決算", "連結", 32_000_000_000, "factual-cite");
+    seedDividendOnly("1008", "2026-03-31");
+
+    const detail = await getStockDetail(db, "1008", AS_OF);
+    expect(detail?.annualFinancials.map((f) => [f.fiscalPeriodEnd, f.consolidated, f.revenue])).toEqual([
+      ["2024-03-31", "連結", 30_000_000_000],
+      ["2025-03-31", "連結", 31_000_000_000],
+    ]);
   });
 });

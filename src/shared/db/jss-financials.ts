@@ -9,11 +9,13 @@
  * generate が `CREATE TABLE jss_financials` の migration を吐き、
  * 本番の既存表と衝突する。writer も持たない (stockStock 側が所有)。
  *
- * 列は読む 6 列だけ (使用 5 列 + license 列。YAGNI で全列は写さない)。
+ * 列は使う 7 列だけ (YAGNI で全列は写さない)。
  * 公開面の数値クエリは `license_tag='commercial-ok'` (EDINET) を SQL 条件に
  * 必ず含める。TDnet 短信由来 (factual-cite) の行は公開面に出さない。
  * 来歴列を select しないだけでは公開制限にならないので、WHERE で落とす。
+ * 条件は `annualStatementCondition` に 1 つだけ書く。
  */
+import { and, eq, isNotNull, or, type SQL } from "drizzle-orm";
 import {
   sqliteTable,
   text,
@@ -31,6 +33,8 @@ export const jssFinancials = sqliteTable(
     disclosureType: text("disclosure_type").notNull(),
     /** 連結/単体/不明。PK の一部なので NOT NULL (不明は番兵値) */
     consolidated: text("consolidated").notNull(),
+    /** 会計基準。決算の書類から作った行に入る。配当だけの行では空 */
+    accountingStandard: text("accounting_standard"),
     /** 実績売上高。予想は forecast_* 列 (読まない) */
     netSales: real("net_sales"),
     /** commercial-ok (EDINET) / factual-cite (TDnet 短信) / personal-only */
@@ -49,9 +53,25 @@ export const jssFinancials = sqliteTable(
 );
 
 /** 公開面に出せる license_tag。EDINET 由来のみ */
-export const PUBLISHABLE_LICENSE_TAG = "commercial-ok";
+const PUBLISHABLE_LICENSE_TAG = "commercial-ok";
 
-/** gate へ渡す本決算行 (SQL で disclosure_type='本決算' 済みのもの) */
+/**
+ * 年度の売上として読む行の条件: 公開できる本決算の行のうち、決算の値を持つもの。
+ * 001 の銘柄ページと日次の優良株選定で共用する。
+ *
+ * 後年の有報の「5年分の1株配当」から作った行 (pipeline の `jobs/edinet_dps_history.py`) は、
+ * その期の決算の値を 1 つも持たない。年度の行に数えると、売上の表に「—」だけの年が並ぶ。
+ * 最新期の連結の行が無く、単体の配当だけの行があるときは、連結の系列まで捨ててしまう。
+ */
+export function annualStatementCondition(): SQL | undefined {
+  return and(
+    eq(jssFinancials.disclosureType, "本決算"),
+    eq(jssFinancials.licenseTag, PUBLISHABLE_LICENSE_TAG),
+    or(isNotNull(jssFinancials.accountingStandard), isNotNull(jssFinancials.netSales))
+  );
+}
+
+/** gate へ渡す本決算行 (SQL で `annualStatementCondition` を通したもの) */
 export interface JssAnnualRow {
   fiscalPeriodEnd: string;
   consolidated: string;
@@ -115,7 +135,7 @@ function fiscalYearOf(fiscalPeriodEnd: string): number {
  * Notion 正本をそのまま反映) で同一 PK 行へ反映済みなので、'本決算' 行を
  * そのまま読むことが訂正最新版を読むことになる。ここで新旧を選ばない。
  *
- * @param rows - 1 銘柄ぶんの本決算行 (license_tag='commercial-ok' 済み)
+ * @param rows - 1 銘柄ぶんの本決算行 (`annualStatementCondition` を通したもの)
  * @param asOf - 基準日 'YYYY-MM-DD'。これより後の期末は未来期として落とす
  */
 export function pickAnnualSeries(

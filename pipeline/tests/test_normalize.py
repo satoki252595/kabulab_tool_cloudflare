@@ -271,6 +271,27 @@ def test_損益計算書が独自の項目名でも経常利益を指標の表�
     assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).ordinary_income == 50.0
 
 
+@pytest.mark.parametrize("element", [
+    "BasicEarningsPerShareSummaryOfBusinessResults",
+    "BasicEarningsLossPerShareKeyFinancialData",
+    "BasicInterimFullYearEarningsOrInterimLossPerShare",
+])
+def test_会社独自の項目名の1株利益を読む(element) -> None:
+    now = {"context_ref": "CurrentYearDuration", "consolidated": "連結"}
+    before = {"context_ref": "Prior1YearDuration", "consolidated": "連結"}
+    own = f"jpcrp030000-asr_E00001-000:{element}"
+    rows = [
+        {"element": "NetIncome", "value": "7"} | now,
+        {"element": "CurrentPeriodEndDateDEI", "value": "2026-03-31"},
+        {"element": own, "value": "40.5"} | before,
+        {"element": own, "value": "-50.5"} | now,
+    ]
+    assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).eps == -50.5
+    # 公式の項目名があれば、そちらを使う。
+    rows.append({"element": "BasicEarningsLossPerShareSummaryOfBusinessResults", "value": "9"} | now)
+    assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).eps == 9.0
+
+
 class TestRevenueUnderOtherNames:
     """損益計算書のいちばん上を「売上高」と呼ばない会社 (鉄道・証券・建設・REIT など)。"""
 
@@ -528,6 +549,109 @@ class TestSummaryOfBusinessResultsElements:
         assert rec is not None
         assert rec.net_sales == 1000.0
         assert rec.eps is None
+
+
+class TestOneAccountingStandardPerRow:
+    """同じ期の業績が2つの会計基準で並ぶ書類から、書類の基準の値だけを読む。値はすべて架空。"""
+
+    IFRS_VALUES = {
+        "RevenueIFRSSummaryOfBusinessResults": "1000",
+        "OperatingProfitLossIFRS": "120",
+        "ProfitLossAttributableToOwnersOfParentIFRS": "80",
+        "BasicEarningsLossPerShareIFRSSummaryOfBusinessResults": "8.0",
+        "EquityToAssetRatioIFRSSummaryOfBusinessResults": "60.0",
+        "RateOfReturnOnEquityIFRSSummaryOfBusinessResults": "0.13",
+        "RatioOfOwnersEquityToGrossAssetsIFRSSummaryOfBusinessResults": "0.30",
+        "CashFlowsFromUsedInInvestingActivitiesIFRSSummaryOfBusinessResults": "-55",
+    }
+    JAPAN_VALUES = {
+        "NetSalesSummaryOfBusinessResults": "990",
+        "OrdinaryIncomeLossSummaryOfBusinessResults": "70",
+        "ProfitLossAttributableToOwnersOfParentSummaryOfBusinessResults": "-6",
+        "BasicEarningsLossPerShareSummaryOfBusinessResults": "-0.6",
+        "NetAssetsPerShareSummaryOfBusinessResults": "50.0",
+        "RateOfReturnOnEquitySummaryOfBusinessResults": "-0.01",
+        "EquityToAssetRatioSummaryOfBusinessResults": "0.25",
+        "NetCashProvidedByUsedInInvestingActivitiesSummaryOfBusinessResults": "-50",
+    }
+
+    @staticmethod
+    def _read(standard, *sets, consolidated="連結", context="CurrentYearDuration", dtype="本決算", units=None):
+        rows = [{"element": "jpdei_cor:CurrentPeriodEndDateDEI", "context_ref": "FilingDateInstant", "value": "2026-09-30"}]
+        if standard:
+            rows.append({"element": "jpdei_cor:AccountingStandardsDEI", "context_ref": "FilingDateInstant", "value": standard})
+        for element, value in {k: v for values in sets for k, v in values.items()}.items():
+            unit = (units or {}).get(element)
+            rows.append({
+                "element": element, "context_ref": context, "consolidated": consolidated, "value": value,
+                **({"unit": unit} if unit else {}),
+            })
+        record = tidy_to_financial_record(tidy_frame(rows), "1000", prov(), disclosure_type=dtype)
+        assert record is not None
+        return record
+
+    def test_国際基準へ移った年の有報は国際基準の値だけを読む(self):
+        record = self._read("IFRS", self.JAPAN_VALUES, self.IFRS_VALUES)
+        assert (record.net_sales, record.operating_income, record.net_income) == (1000, 120, 80)
+        assert (record.eps, record.bps, record.cf_investing) == (8.0, 60.0, -55)
+        assert (record.roe_pct, record.equity_ratio_pct) == (pytest.approx(13), pytest.approx(30))
+        assert record.ordinary_income is None  # 国際基準に経常利益は無い
+
+    @pytest.mark.parametrize("missing", [{}, {"RateOfReturnOnEquityIFRSSummaryOfBusinessResults": "－"}])
+    def test_国際基準の値が無い項目を日本基準の値で埋めない(self, missing):
+        ifrs = {k: v for k, v in self.IFRS_VALUES.items() if not k.startswith("RateOfReturn")} | missing
+        record = self._read("IFRS", self.JAPAN_VALUES, ifrs)
+        assert record.eps == 8.0
+        assert record.roe_pct is None
+
+    @pytest.mark.parametrize("standard", ["Japan GAAP", None])
+    def test_日本基準の書類と基準の分からない書類(self, standard):
+        record = self._read(standard, self.JAPAN_VALUES, self.IFRS_VALUES)
+        # 基準の分かる書類はその基準でそろえる。分からない書類は、これまでの優先順のまま。
+        assert (record.net_sales, record.eps, record.ordinary_income) == (
+            (990, -0.6, 70) if standard else (1000, -0.6, 70))
+
+    def test_もう一方の基準が並ばない書類は_基準名の無い項目も読む(self):
+        # 外貨で決算を作る会社は、円に直した売上高だけを基準名の無い項目で届け出る。
+        record = self._read(
+            "IFRS", {**self.IFRS_VALUES, "RevenueKeyFinancialData": "150000"},
+            units={"RevenueIFRSSummaryOfBusinessResults": "USD"},
+        )
+        assert (record.net_sales, record.eps) == (150000, 8.0)
+
+    def test_連結財務諸表を作らない国際基準の会社(self):
+        values = {
+            "RevenueIFRS": "500", "OperatingProfitLossIFRS": "60", "ProfitLossIFRS": "40",
+            "BasicEarningsLossPerShareIFRS": "4.0",
+            "TotalEquityPerShareIFRSSummaryOfBusinessResults": "30.0",
+            "EquityToAssetRatioIFRSKeyFinancialData": "0.7",
+            "RateOfReturnOnEquityIFRSSummaryOfBusinessResults2": "0.14",
+        }
+        japan = {"NetSales": "498", "OperatingIncome": "55", "OrdinaryIncome": "54", "ProfitLoss": "35",
+                 "EquityToAssetRatioSummaryOfBusinessResults": "0.8"}
+        record = self._read(
+            "IFRS", japan, values, consolidated="単体", context="InterimDuration_NonConsolidatedMember", dtype="2Q",
+            units={"TotalEquityPerShareIFRSSummaryOfBusinessResults": "JPYPerShares",
+                   "EquityToAssetRatioIFRSKeyFinancialData": "pure",
+                   "RateOfReturnOnEquityIFRSSummaryOfBusinessResults2": "pure"},
+        )
+        assert (record.consolidated, record.disclosure_type) == ("単体", "中間")
+        assert (record.net_sales, record.operating_income, record.net_income, record.eps) == (500, 60, 40, 4.0)
+        assert (record.bps, record.ordinary_income) == (30.0, None)
+        assert (record.roe_pct, record.equity_ratio_pct) == (pytest.approx(14), pytest.approx(70))
+
+    def test_連結では非支配株主を含む利益を親会社の利益にしない(self):
+        ifrs = {k: v for k, v in self.IFRS_VALUES.items() if not k.startswith("ProfitLoss")}
+        assert self._read("IFRS", ifrs, {"ProfitLossIFRS": "90"}).net_income is None
+
+    def test_四半期の国際基準のCFを計算書の本表から読む(self):
+        record = self._read("IFRS", {
+            "jpigp_cor:RevenueIFRS": "300",
+            "jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS": "20",
+            "jpigp_cor:NetCashProvidedByUsedInInvestingActivitiesIFRS": "-15",
+            "jpigp_cor:NetCashProvidedByUsedInFinancingActivitiesIFRS": "-3",
+        }, context="CurrentYTDDuration", dtype="1Q")
+        assert (record.cf_operating, record.cf_investing, record.cf_financing) == (20, -15, -3)
 
 
 class TestDerivations:

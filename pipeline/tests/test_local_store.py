@@ -16,6 +16,7 @@ import pytest
 
 from conftest import provenance
 
+from jp_stock_pipeline.financial_precedence import replaces_sql
 from jp_stock_pipeline.licensing import LicenseTag
 from jp_stock_pipeline.local_store import mappers
 from jp_stock_pipeline.local_store import schema as local_schema
@@ -87,34 +88,19 @@ class TestStockMasterUpsert:
         assert "7203" not in sql
 
 
-class TestBuildUpsertGuardColumn:
-    """_build_upsert の guard_column オプション（#14 の共通実装）。"""
+class TestBuildUpsertReplaceWhen:
+    """_build_upsert の replace_when オプション。"""
 
-    def test_no_guard_column_produces_plain_upsert(self):
+    def test_default_is_unconditional_full_replacement(self):
+        """指定しなければ完全置換（①②④⑤ の仕様を一律に変えない）。"""
         sql, _ = mappers._build_upsert("t", {"pk": 1, "v": 2}, ["pk"])
         assert "WHERE" not in sql
+        assert "v = EXCLUDED.v" in sql
+        assert "COALESCE" not in sql
 
-    def test_guard_column_adds_where_clause(self):
-        sql, _ = mappers._build_upsert(
-            "financials", {"pk": 1, "disclosed_at": None}, ["pk"],
-            guard_column="disclosed_at",
-        )
-        assert "WHERE EXCLUDED.disclosed_at >= financials.disclosed_at" in sql
-        assert "OR financials.disclosed_at IS NULL" in sql
-
-    def test_guard_column_not_in_params_raises(self):
-        """タイポ等で存在しない列を指定したら黙って無視せずエラーにする。"""
-        with pytest.raises(ValueError, match="disclosed_at"):
-            mappers._build_upsert(
-                "financials", {"pk": 1}, ["pk"], guard_column="disclosed_at"
-            )
-
-    def test_guard_column_excluded_from_params_raises(self):
-        with pytest.raises(ValueError, match="disclosed_at"):
-            mappers._build_upsert(
-                "financials", {"pk": 1, "disclosed_at": None}, ["pk"],
-                exclude_cols=("disclosed_at",), guard_column="disclosed_at",
-            )
+    def test_condition_becomes_the_where_clause(self):
+        sql, _ = mappers._build_upsert("t", {"pk": 1, "v": 2}, ["pk"], replace_when="t.v < 3")
+        assert sql.endswith(" WHERE t.v < 3")
 
 
 class TestPriceUpsert:
@@ -158,38 +144,9 @@ class TestFinancialUpsert:
             disclosed_at=datetime(2026, 6, 10, tzinfo=JST), provenance=_prov(),
         )
         sql, params = mappers.financial_upsert(rec)
-        assert "WHERE EXCLUDED.disclosed_at >= financials.disclosed_at" in sql
-        assert "OR financials.disclosed_at IS NULL" in sql
+        assert sql.endswith(f" WHERE {replaces_sql('financials')}")
         assert params["disclosed_at"] == datetime(2026, 6, 10, tzinfo=JST)
 
-
-class TestBuildUpsertLicense:
-    """完全置換と厳格licenseの生成を確認。"""
-
-    def test_default_is_full_replacement(self):
-        """指定しなければ従来どおり完全置換（①②④⑤ の仕様を一律に変えない）。"""
-        sql, _ = mappers._build_upsert("t", {"pk": 1, "v": 2}, ["pk"])
-        assert "v = EXCLUDED.v" in sql
-        assert "COALESCE" not in sql
-
-    def test_license_column_keeps_the_stricter_tag(self):
-        sql, _ = mappers._build_upsert(
-            "t", {"pk": 1, "lt": "commercial-ok"}, ["pk"], license_column="lt"
-        )
-        assert "lt = EXCLUDED.lt" not in sql
-        assert "lt = CASE WHEN CASE EXCLUDED.lt" in sql
-
-    @pytest.mark.parametrize(
-        "kw",
-        [
-            {"license_column": "nope"},
-            {"license_column": "pk"},
-        ],
-    )
-    def test_column_that_is_not_a_non_pk_param_is_rejected(self, kw):
-        """license列のタイポを黙って無視しない。"""
-        with pytest.raises(ValueError, match="nope|pk"):
-            mappers._build_upsert("t", {"pk": 1, "a": None}, ["pk"], **kw)
 
 class TestOtherTablesReplacement:
     """③以外も既存の完全置換を維持する。"""
@@ -243,13 +200,11 @@ class TestFinancialUpsertAssignments:
         assert "COALESCE" not in sql
         assert "CASE WHEN EXCLUDED.consolidated" not in sql
 
-    def test_not_null_provenance_is_overwritten_and_license_is_not(self):
+    def test_provenance_and_license_follow_the_incoming_document(self):
         sql, _ = self._sql()
-        for c in ("source", "fetched_at", "quality"):
+        for c in ("source", "fetched_at", "quality", "license_tag"):
             assert f"{c} = EXCLUDED.{c}," in sql
         assert "consolidated = " not in sql.split(" DO UPDATE SET ", 1)[1]  # PK 列は更新しない
-        assert "license_tag = EXCLUDED.license_tag" not in sql
-        assert "license_tag = CASE WHEN CASE EXCLUDED.license_tag" in sql
 
 
 # --- ③ の完全置換を実際に実行する -----------------------------------------
@@ -335,32 +290,6 @@ class TestFinancialUpsertReplacement:
         db.write(_fin(net_sales=1000.0, eps=120.5))
         row = db.row()
         assert (row["net_sales"], row["eps"]) == (1000.0, 120.5)
-
-    def test_a_tdnet_correction_makes_the_row_stricter(self):
-        db = _FinancialsDb()
-        db.write(_fin(net_sales=1000.0))
-        db.write(
-            _fin(
-                net_sales=1100.0, source=Source.TDNET,
-                license_tag=LicenseTag.FACTUAL_CITE, disclosed_at=_CORRECTION_AT,
-            )
-        )
-        assert db.row()["license_tag"] == LicenseTag.FACTUAL_CITE.value
-
-    def test_an_edinet_write_does_not_launder_a_factual_cite_row(self):
-        """混在した行を commercial-ok に戻すと、公開面へ全量が出てしまう。"""
-        db = _FinancialsDb()
-        db.write(
-            _fin(
-                net_sales=1000.0, eps=50.0,
-                source=Source.TDNET, license_tag=LicenseTag.FACTUAL_CITE,
-            )
-        )
-        db.write(_fin(net_sales=1100.0, disclosed_at=_CORRECTION_AT))
-        row = db.row()
-        assert (row["net_sales"], row["eps"]) == (1100.0, None)
-        assert row["license_tag"] == LicenseTag.FACTUAL_CITE.value
-        assert row["source"] == Source.EDINET.value  # 来歴は最後に書いた側
 
     def test_a_different_consolidation_is_a_separate_row(self):
         """連結区分は PK の一部。単体の値が連結の行を置き換えも、混ざりもしない。
