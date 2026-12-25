@@ -2,12 +2,15 @@
  * 会社の適時開示から株主優待を直近化する CLI。検証の規則は `disclosure-update.ts`、
  * 読み手への仕様は `docs/disclosure-update-task.md`。
  *
- *   pnpm yutai:disclosure tasks --dir <非公開の作業場所> [--codes 1111,2222]
+ *   pnpm yutai:disclosure tasks --dir <非公開の作業場所> [--codes 1111,2222 [--since 2026-08-01]]
  *   pnpm yutai:disclosure check --dir <同じ場所> [--codes ...]     # 通信しない
  *   pnpm yutai:disclosure apply --dir <同じ場所> [--codes ...] [--execute]
  *
  * - `tasks`  まだ読んでいない開示と、確認し直す日が来た開示を 1 社 1 行で書き出す (D1 は読むだけ)。
  *            本文が未保存の開示がある会社は、読み落としを防ぐため書き出さず一覧にする。
+ *            `--since` は、起点 (`DISCLOSURE_BASELINE_DATE`) より前に発表され、後から始まる変更を
+ *            読むためのもの。掲載一覧には「株式分割の後に変わる」という予告だけが載り、始まった後の
+ *            内容が無いことがある。
  * - `check`  結果 `results/<コード>.json` を検証する。
  * - `apply`  書き込みの計画を出す。`--execute` で、原本と更新前を Notion に保管してから 1 社ずつ
  *            原子的に反映する。反映後は `pnpm sync:monthly:core` で利回り・権利月・分野を作り直す。
@@ -27,6 +30,7 @@ import { jpxPdfUrl } from "../../ir-catalog/src/services/official-pdf.js";
 import * as schema from "../src/db/schema.js";
 import { stocks, yutaiBenefits, yutaiDisclosureReviews, yutaiGenres } from "../src/db/schema.js";
 import { disclosureBaseline, japanDate } from "../src/disclosure-review.js";
+import { isRecordDate } from "../src/record-date.js";
 import { buildStockPreflightStatement, type StockPreimage } from "./atomic-apply.js";
 import { chunks, loadBenefits, publishBenefitChanges, sha256, type BenefitRecord } from "./benefit-publishing.js";
 import { DISCLOSURE_CONTRACT_VERSION, DisclosureResult, DisclosureTask, disclosureTaskId, planDisclosureUpdate, type DisclosurePlan } from "./disclosure-update.js";
@@ -36,11 +40,30 @@ import type { YutaiFullImportDb } from "./yutai-full-import.js";
 /** 優待以外で、適用の時期や条件に関わる開示。 */
 const RELATED_TITLES = ["公開買付", "上場廃止", "株式併合", "株式分割", "株式の分割", "株式交換", "株式移転", "合併", "決算期"];
 
-/** まだ読んでいない優待の開示を、会社ごとの作業にする。 */
+/** `--since` の日本時間 0 時。全社の古い開示を読み直さないよう、会社を指定したときだけ使える。 */
+export function parseSince(since: string | undefined, codes: readonly string[] | undefined): Date {
+  if (since === undefined) return disclosureBaseline();
+  if (codes === undefined) throw new Error("--since は --codes と一緒に使ってください");
+  if (!isRecordDate(since)) throw new Error("--since は YYYY-MM-DD の実在する日付にしてください");
+  return new Date(`${since}T00:00:00+09:00`);
+}
+
+/** 書き出したときと同じ範囲で読み直すための起点。1 回の `tasks` が書く作業はどれも同じ。 */
+export function tasksSince(tasks: readonly DisclosureTask[]): Date {
+  const since = [...new Set(tasks.map((t) => t.since))];
+  if (since.length !== 1) throw new Error("起点の違う作業が混ざっています。tasks からやり直してください");
+  return new Date(since[0]);
+}
+
+/**
+ * まだ読んでいない優待の開示 (`since` 以後) と、確認し直す日が来た開示 (公表日を問わない) を、
+ * 会社ごとの作業にする。
+ */
 export async function loadDisclosureTasks(
   db: YutaiFullImportDb,
   asOf: string,
   codes?: readonly string[],
+  since: Date = disclosureBaseline(),
 ): Promise<{ tasks: DisclosureTask[]; missingText: { stockCode: string; tdnetId: string; title: string }[] }> {
   const found = await db.select({
     stockId: stocks.id, stockCode: stocks.code, stockName: stocks.name, tdnetId: disclosures.tdnetId, companyCode: disclosures.companyCode,
@@ -49,8 +72,8 @@ export async function loadDisclosureTasks(
     .innerJoin(stocks, eq(stocks.id, disclosures.stockId))
     .leftJoin(disclosureTexts, eq(disclosureTexts.disclosureId, disclosures.id))
     .leftJoin(yutaiDisclosureReviews, eq(yutaiDisclosureReviews.tdnetId, disclosures.tdnetId))
-    .where(and(activeEquityCondition(), gte(disclosures.pubdate, disclosureBaseline()), like(disclosures.title, "%優待%"),
-      or(isNull(yutaiDisclosureReviews.tdnetId), lte(yutaiDisclosureReviews.recheckOn, asOf))));
+    .where(and(activeEquityCondition(), like(disclosures.title, "%優待%"),
+      or(and(gte(disclosures.pubdate, since), isNull(yutaiDisclosureReviews.tdnetId)), lte(yutaiDisclosureReviews.recheckOn, asOf))));
   const byStock = new Map<number, typeof found>();
   for (const row of found) {
     if (codes !== undefined && !codes.includes(row.stockCode)) continue;
@@ -61,7 +84,7 @@ export async function loadDisclosureTasks(
   const related = [];
   for (const ids of chunks(stockIds)) {
     related.push(...await db.select({ stockId: disclosures.stockId, title: disclosures.title, pubdate: disclosures.pubdate }).from(disclosures)
-      .where(and(inArray(disclosures.stockId, ids), gte(disclosures.pubdate, disclosureBaseline()), notLike(disclosures.title, "%優待%"),
+      .where(and(inArray(disclosures.stockId, ids), gte(disclosures.pubdate, since), notLike(disclosures.title, "%優待%"),
         or(...RELATED_TITLES.map((word) => like(disclosures.title, `%${word}%`))))));
   }
   const tasks: DisclosureTask[] = [], missingText: { stockCode: string; tdnetId: string; title: string }[] = [];
@@ -83,7 +106,7 @@ export async function loadDisclosureTasks(
       rows: benefits.filter((b) => b.stockId === stockId).map((b) => ({ id: b.id, genre: b.genre, minShares: b.minShares, recordMonth: b.recordMonth,
         recordDate: b.recordDate, description: b.description, shortSummary: b.shortSummary, estimatedValue: b.estimatedValue })),
     };
-    tasks.push(DisclosureTask.parse({ taskId: disclosureTaskId(body), contractVersion: DISCLOSURE_CONTRACT_VERSION, asOf, stockId, stockName: own[0].stockName, ...body,
+    tasks.push(DisclosureTask.parse({ taskId: disclosureTaskId(body), contractVersion: DISCLOSURE_CONTRACT_VERSION, asOf, since: since.toISOString(), stockId, stockName: own[0].stockName, ...body,
       related: related.filter((r) => r.stockId === stockId).sort((a, b) => a.pubdate.getTime() - b.pubdate.getTime())
         .map((r) => ({ publishedAt: r.pubdate.toISOString(), title: r.title })) }));
   }
@@ -189,7 +212,7 @@ async function execute(dir: string, planned: ReturnType<typeof planAll>, asOf: s
     kind: "disclosure-update-v1", archiveKey: "yutai-disclosure", source: "TDnet 適時開示の本文を読んだ優待の更新",
     contractVersion: DISCLOSURE_CONTRACT_VERSION, dir, asOf, stockIds, input: { asOf, tasks: planned.plans.map((p) => p.task), plans, before },
     assertUnchanged: async () => {
-      const current = await loadDisclosureTasks(db, asOf, codes);
+      const current = await loadDisclosureTasks(db, asOf, codes, tasksSince(planned.plans.map((p) => p.task)));
       const ids = new Map(current.tasks.map((t) => [t.stockCode, t.taskId]));
       const changed = planned.plans.filter((p) => ids.get(p.task.stockCode) !== p.task.taskId).map((p) => p.task.stockCode);
       if (changed.length > 0) throw new Error(`読んだ後に開示か今の行が変わりました。tasks からやり直してください: ${changed.join(", ")}`);
@@ -205,17 +228,18 @@ async function execute(dir: string, planned: ReturnType<typeof planAll>, asOf: s
 
 async function main(argv: readonly string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args: [...argv], allowPositionals: true, strict: true,
-    options: { dir: { type: "string" }, codes: { type: "string" }, execute: { type: "boolean", default: false } } });
+    options: { dir: { type: "string" }, codes: { type: "string" }, since: { type: "string" }, execute: { type: "boolean", default: false } } });
   const [command] = positionals;
-  if (positionals.length !== 1 || !["tasks", "check", "apply"].includes(command) || values.dir === undefined || (values.execute && command !== "apply")) {
-    throw new Error("使い方: yutai:disclosure <tasks|check|apply> --dir <非公開の作業場所> [--codes 1111,2222] [--execute (apply だけ)]");
+  if (positionals.length !== 1 || !["tasks", "check", "apply"].includes(command) || values.dir === undefined
+    || (values.execute && command !== "apply") || (values.since !== undefined && command !== "tasks")) {
+    throw new Error("使い方: yutai:disclosure <tasks|check|apply> --dir <非公開の作業場所> [--codes 1111,2222] [--since 2026-08-01 (tasks だけ)] [--execute (apply だけ)]");
   }
   const dir = resolve(values.dir), codes = values.codes === undefined ? undefined : values.codes.split(",");
   assertNotCommittable(join(dir, "tasks.jsonl"));
   const today = japanDate(new Date());
   if (command === "tasks") {
     if (existsSync(join(dir, "tasks.jsonl"))) throw new Error("この場所には作業があります。別の場所を指定してください");
-    const { tasks, missingText } = await loadDisclosureTasks(createD1HttpDb(schema), today, codes);
+    const { tasks, missingText } = await loadDisclosureTasks(createD1HttpDb(schema), today, codes, parseSince(values.since, codes));
     mkdirSync(join(dir, "read"), { recursive: true, mode: 0o700 });
     mkdirSync(join(dir, "results"), { recursive: true, mode: 0o700 });
     for (const task of tasks) writeFileSync(join(dir, "read", `${task.stockCode}.md`), renderTaskForReading(task), { mode: 0o600 });

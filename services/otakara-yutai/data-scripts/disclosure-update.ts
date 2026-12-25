@@ -26,7 +26,7 @@ import { summaryItemIssues } from "./summary-items.js";
 import { YUTAI_GENRES } from "./yutai-full-import.js";
 
 /** 読み方の仕様と検証の版。結果ファイルの版が違えばはじく。 */
-export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.2";
+export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.3";
 
 /** 1 行の中で離れた箇所を並べるときの区切り。 */
 export const FRAGMENT_SEPARATOR = "｜";
@@ -39,6 +39,8 @@ export const DisclosureTask = z.strictObject({
   taskId: z.string().regex(/^[0-9a-f]{16}$/),
   contractVersion: z.literal(DISCLOSURE_CONTRACT_VERSION),
   asOf: CalendarDate,
+  /** まだ読んでいない開示を探した起点。反映の直前に、同じ範囲で読み直すために持つ。 */
+  since: z.iso.datetime(),
   stockId: z.number().int().positive(),
   stockCode: z.string(),
   stockName: z.string(),
