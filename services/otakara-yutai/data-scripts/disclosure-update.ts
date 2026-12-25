@@ -19,14 +19,15 @@ import { z } from "zod";
 import { isRecordDate } from "../src/record-date.js";
 import type { DisclosureOutcome } from "../src/disclosure-review.js";
 import type { DisclosureBenefitFacts } from "../src/public-facts.js";
+import { disclosureGenre } from "./benefit-genre.js";
 import { headedDescription } from "./estimated-value-guard.js";
+import { YUTAI_GENRES, type GenreSlug } from "./genres.js";
 import { buildDisclosureBenefitFacts, evaluateCompanyValue } from "./public-facts.js";
 import { checkSummary, formatViolations, isSummaryNumbersGrounded, isSummaryPercentGrounded, isVerbatimCopy, missingSummaryConditions, normalizeSummary } from "./summary-contract.js";
 import { summaryItemIssues } from "./summary-items.js";
-import { YUTAI_GENRES } from "./yutai-full-import.js";
 
 /** 読み方の仕様と検証の版。結果ファイルの版が違えばはじく。 */
-export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.3";
+export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.4";
 
 /** 1 行の中で離れた箇所を並べるときの区切り。 */
 export const FRAGMENT_SEPARATOR = "｜";
@@ -84,7 +85,7 @@ export const DisclosureResult = z.strictObject({
   remove: z.array(z.strictObject({ id: z.number().int(), tdnetId: z.string(), quote: Text })),
   add: z.array(z.strictObject({
     tdnetId: z.string(),
-    genre: z.enum(YUTAI_GENRES.map((g) => g.slug) as [string, ...string[]]),
+    genre: z.enum(YUTAI_GENRES.map((g) => g.slug) as [GenreSlug, ...GenreSlug[]]),
     heading: z.string().trim().min(1).max(60),
     minShares: z.number().int().positive(),
     /** 最初に適用される基準日。once はその日だけの優待。 */
@@ -102,7 +103,7 @@ export type DisclosureResult = z.infer<typeof DisclosureResult>;
 /** 追加する 1 行。 */
 export type PlannedInsert = {
   tdnetId: string;
-  genre: string;
+  genre: GenreSlug;
   minShares: number;
   recordMonth: number;
   recordDate: string | null;
@@ -330,7 +331,9 @@ export function planDisclosureUpdate(
     const estimatedValue = evaluateCompanyValue(draft.description, context).value;
     const items = summaryItemIssues(draft.description, draft.summary, task.stockName, estimatedValue);
     if (items.length > 0) errors.push(`${at}: 要約の品名か量が見出し・lines と合いません: ${items.join(", ")}`);
-    inserts.push({ tdnetId: draft.tdnetId, genre: draft.genre, minShares: draft.minShares, recordMonth: draft.recordMonth,
+    const genre = disclosureGenre({ code: task.stockCode, description: draft.description, summary: draft.summary }, draft.genre);
+    if (genre !== draft.genre) notes.push(`${at}: 分野は見出しの品名から ${draft.genre} ではなく ${genre} にしています`);
+    inserts.push({ tdnetId: draft.tdnetId, genre, minShares: draft.minShares, recordMonth: draft.recordMonth,
       recordDate: draft.recordDate, description: draft.description, shortSummary: draft.summary,
       estimatedValue,
       publicFacts: buildDisclosureBenefitFacts({ code: task.stockCode, description: draft.description, context,

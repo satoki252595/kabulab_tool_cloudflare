@@ -28,12 +28,13 @@ import { createD1HttpDb, toD1BatchStatements, type D1BatchStatement } from "../.
 import { disclosures, disclosureTexts } from "../../ir-catalog/src/db/schema.js";
 import { jpxPdfUrl } from "../../ir-catalog/src/services/official-pdf.js";
 import * as schema from "../src/db/schema.js";
-import { stocks, yutaiBenefits, yutaiDisclosureReviews, yutaiGenres } from "../src/db/schema.js";
+import { stocks, yutaiBenefits, yutaiDisclosureReviews } from "../src/db/schema.js";
 import { disclosureBaseline, japanDate } from "../src/disclosure-review.js";
 import { isRecordDate } from "../src/record-date.js";
 import { buildStockPreflightStatement, type StockPreimage } from "./atomic-apply.js";
 import { chunks, loadBenefits, publishBenefitChanges, sha256, type BenefitRecord } from "./benefit-publishing.js";
 import { DISCLOSURE_CONTRACT_VERSION, DisclosureResult, DisclosureTask, disclosureTaskId, planDisclosureUpdate, type DisclosurePlan } from "./disclosure-update.js";
+import { genreIdOf, loadGenreIds } from "./genres.js";
 import { assertNotCommittable } from "./private-path.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
 
@@ -137,9 +138,7 @@ export function buildDisclosureBatch(
       .where(and(eq(yutaiBenefits.stockId, plan.stockId), eq(yutaiBenefits.id, f.id))));
   }
   for (const row of plan.inserts) {
-    const genreId = genreIds.get(row.genre);
-    if (genreId === undefined) throw new Error(`分野 ${row.genre} が D1 にありません`);
-    builders.push(db.insert(yutaiBenefits).values({ stockId: plan.stockId, genreId, description: row.description, shortSummary: row.shortSummary,
+    builders.push(db.insert(yutaiBenefits).values({ stockId: plan.stockId, genreId: genreIdOf(genreIds, row.genre), description: row.description, shortSummary: row.shortSummary,
       publicFacts: row.publicFacts, minShares: row.minShares, recordMonth: row.recordMonth, recordDate: row.recordDate,
       estimatedValue: row.estimatedValue, estimateValueSource: row.estimatedValue === null ? null : "company" }));
   }
@@ -218,7 +217,7 @@ async function execute(dir: string, planned: ReturnType<typeof planAll>, asOf: s
       if (changed.length > 0) throw new Error(`読んだ後に開示か今の行が変わりました。tasks からやり直してください: ${changed.join(", ")}`);
     },
     buildBatches: async (preimages) => {
-      const genreIds = new Map((await db.select({ id: yutaiGenres.id, slug: yutaiGenres.slug }).from(yutaiGenres)).map((g) => [g.slug, g.id]));
+      const genreIds = await loadGenreIds(db);
       return plans.map((plan) => ({ stockId: plan.stockId, statements: buildDisclosureBatch(db, plan, preimages.get(plan.stockId)!, genreIds) }));
     },
     assertPost: (after) => assertDisclosurePost(plans, before, after),

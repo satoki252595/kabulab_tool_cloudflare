@@ -26,10 +26,11 @@ import {
   type DisclosureResult, type DisclosureTask,
 } from "../../data-scripts/disclosure-update.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
+import { YUTAI_GENRES } from "../../data-scripts/genres.js";
 import { fetchYieldInputs } from "../../data-scripts/recompute-yields.js";
 import { loadBenefits } from "../../data-scripts/benefit-publishing.js";
 import { assertDisclosurePost, buildDisclosureBatch, loadDisclosureTasks, parseSince, planAll, renderTaskForReading, tasksSince } from "../../data-scripts/update-from-disclosures.js";
-import { YUTAI_GENRES, type YutaiFullImportDb } from "../../data-scripts/yutai-full-import.js";
+import type { YutaiFullImportDb } from "../../data-scripts/yutai-full-import.js";
 import { yutaiDisclosureReviews } from "../db/schema.js";
 import { disclosureBaseline, disclosureReviewLabel, formatJapaneseDate, japanDate } from "../disclosure-review.js";
 import { parseListingBenefitFacts, parsePublicBenefitFacts } from "../public-facts.js";
@@ -172,6 +173,15 @@ describe("結果の検証", () => {
     expect(outcome.plan.notes).toEqual([expect.stringContaining("置き換える行の 100株 を引き継いでいます")]);
     expect(errorsOf(silent, makeResult(silent, { remove, add: [makeAdd({ ...over, minShares: 200 })] }))).toContain("200株 が開示の本文にありません");
     expect(errorsOf(silent, makeResult(silent, { remove: [], keep: [11], add: [makeAdd(over)] }))).toContain("100株 が開示の本文にありません");
+  });
+  it("見出しの品名で決まる分野は規則に揃えて知らせ、決まらなければ読み手の答えを使う", () => {
+    const planOf = (over: Partial<Add>) => {
+      const outcome = planDisclosureUpdate(task, makeResult(task, { add: [makeAdd(over)] }), AS_OF);
+      if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+      return [outcome.plan.inserts[0].genre, outcome.plan.notes];
+    };
+    expect(planOf({ genre: "gift-card" })).toEqual(["quo-card", [expect.stringContaining("分野は見出しの品名から gift-card ではなく quo-card に")]]);
+    expect(planOf({ genre: "gift-card", heading: "株主優待" })).toEqual(["gift-card", []]);
   });
   it("次の基準日より後に始まる変更は入れず、過ぎた1回限りも入れない", () => {
     expect(errorsOf(task, makeResult(task, { add: [makeAdd({ schedule: [{ from: "2028-03-31", once: false }] })] }))).toContain("まだ始まっていません");
