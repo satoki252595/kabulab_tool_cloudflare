@@ -338,8 +338,12 @@ class TestRevenueUnderOtherNames:
         ("cf_operating", "CashFlowsFromOperatingActivitiesIFRS", "5", 5.0),
         ("cf_investing", "CashFlowsFromInvestingActivitiesIFRS", "-5", -5.0),
         ("cf_financing", "CashFlowsFromFinancingActivitiesIFRS", "5", 5.0),
+        ("roe_pct", "NetIncomeToShareholdersEquityRatioUS", "0.25", 25.0),
+        ("cf_operating", "CashFlowsFromOperatingActivitiesUS", "5", 5.0),
+        ("cf_investing", "CashFlowsFromInvestingActivitiesUS", "-5", -5.0),
+        ("cf_financing", "CashFlowsFromFinancingActivitiesUS", "5", 5.0),
     ])
-    def test_米国基準の有報とIFRSの短信の項目を読む(self, field, element, value, expected):
+    def test_米国基準とIFRSの有報や短信の項目を読む(self, field, element, value, expected):
         assert getattr(self._record({"element": element, "value": value} | self.ANNUAL), field) == expected
 
     def test_REITの1口当たりの値を読む(self):
