@@ -179,7 +179,7 @@ export function companyValue(task: SummaryTask): {
   return evaluateCompanyValue(task.description, context);
 }
 
-export const DETERMINISTIC_SUMMARY_RULE = "simple-face-value-one-of-holding-record-tier-shipping-admission-point-exchange-headed-item-v27";
+export const DETERMINISTIC_SUMMARY_RULE = "simple-face-value-one-of-holding-record-tier-shipping-admission-point-exchange-headed-item-v28";
 
 /**
  * 決定的な要約。全文を固定した定型句を先に見て、当たらなければ見出しの品名と本文の量を並べる。
@@ -193,6 +193,15 @@ export function compileSimpleSummary(task: SummaryTask): SummaryResult | null {
   // 額は説明文からではなく、掲載文と受取条件の共有判定だけで決める。
   return headed === null ? null : SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
     shortSummary: headed.text, estimatedValue: companyValue(task).value });
+}
+
+/**
+ * 定型の説明を作ったときの想定と、共有判定の今の結果が合っているか。
+ * 額は共有判定だけが決めるので、額が決まったら従う (説明の側で「空欄のはず」と決め打ちしない)。
+ * 決まらないままなら、その理由が想定どおりのときだけ定型句を使う。
+ */
+function undecidedOnlyAs(amount: { value: number | null; reason: string }, reason: string): boolean {
+  return amount.value !== null || amount.reason === reason;
 }
 
 /** 対応する種類＋額面・全文1点選択・全文対応の期間/名簿条件を定型化する。未対応条件を削らない。 */
@@ -212,16 +221,17 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   if (kawasaki !== null) {
     const amount = companyValue(task);
     if (task.stockCode !== "3045" || task.rowCount !== 2 || task.recipients.length !== 2 ||
-        amount.value !== null || amount.reason !== "multi_month_amounts" || checkSummary(kawasaki.shortSummary).length > 0 ||
+        !undecidedOnlyAs(amount, "multi_month_amounts") || checkSummary(kawasaki.shortSummary).length > 0 ||
         !isSummaryNumbersGrounded(task.description, kawasaki.shortSummary, { minShares: task.recipients.map(row => row.minShares),
           recordMonths: task.recipients.map(row => row.recordMonth), recordDates: task.recipients.map(row => row.recordDate) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: kawasaki.shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: kawasaki.shortSummary, estimatedValue: amount.value });
   }
   const registryTier = compileRegistryTierLiteral(task.description);
   if (registryTier !== null) {
     const amount = companyValue(task);
     if (task.stockCode !== registryTier.stockCode || task.rowCount !== registryTier.recordMonths.length ||
-      task.recipients.length !== task.rowCount || amount.value !== registryTier.listedYen || amount.reason !== registryTier.valueReason ||
+      task.recipients.length !== task.rowCount || (registryTier.listedYen === null ? !undecidedOnlyAs(amount, registryTier.valueReason)
+        : amount.value !== registryTier.listedYen || amount.reason !== registryTier.valueReason) ||
       checkSummary(registryTier.shortSummary).length > 0 || !isSummaryNumbersGrounded(task.description, registryTier.shortSummary, {
         minShares: task.recipients.map(r => r.minShares), recordMonths: task.recipients.map(r => r.recordMonth),
         recordDates: task.recipients.map(r => r.recordDate),
@@ -233,47 +243,47 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   if (note !== null) {
     const amount = companyValue(task);
     if (task.stockCode !== "5243" || task.rowCount !== 1 || task.recipients.length !== 1 ||
-        amount.value !== null || amount.reason !== "no_per_grant_face" || checkSummary(note.shortSummary).length > 0 ||
+        !undecidedOnlyAs(amount, "no_per_grant_face") || checkSummary(note.shortSummary).length > 0 ||
         !isSummaryNumbersGrounded(task.description, note.shortSummary, { minShares: task.recipients.map(r => r.minShares),
           recordMonths: task.recipients.map(r => r.recordMonth), recordDates: task.recipients.map(r => r.recordDate) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: note.shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: note.shortSummary, estimatedValue: amount.value });
   }
   const holdingGift = compileHoldingGiftChoiceLiteral(task.description);
   if (holdingGift !== null) {
     const amount = companyValue(task);
     if (task.stockCode !== "7856" || task.rowCount !== 1 || task.recipients.length !== 1 ||
-      amount.value !== null || amount.reason !== "ambiguous_condition_tiers" || checkSummary(holdingGift).length > 0 ||
+      !undecidedOnlyAs(amount, "ambiguous_condition_tiers") || checkSummary(holdingGift).length > 0 ||
       !isSummaryNumbersGrounded(task.description, holdingGift, { minShares: task.recipients.map(r => r.minShares),
         recordMonths: task.recipients.map(r => r.recordMonth), recordDates: task.recipients.map(r => r.recordDate) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: holdingGift, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: holdingGift, estimatedValue: amount.value });
   }
   const equalAllocation = compileEqualAllocationHoldingLiteral(task.description);
   if (equalAllocation !== null) {
     const amount = companyValue(task);
     if (task.stockCode !== "2776" || task.rowCount !== 1 || task.recipients.length !== 1 ||
-      amount.value !== null || amount.reason !== "ambiguous_condition_tiers" || checkSummary(equalAllocation).length > 0 ||
+      !undecidedOnlyAs(amount, "ambiguous_condition_tiers") || checkSummary(equalAllocation).length > 0 ||
       !isSummaryNumbersGrounded(task.description, equalAllocation, { minShares: task.recipients.map(r => r.minShares),
         recordMonths: task.recipients.map(r => r.recordMonth), recordDates: task.recipients.map(r => r.recordDate) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: equalAllocation, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: equalAllocation, estimatedValue: amount.value });
   }
   const mealTicket = compileMealTicketSplitLiteral(task.description);
   if (mealTicket !== null) {
     const amount = companyValue(task);
     if (task.stockCode !== "138A" || task.rowCount !== 2 || task.recipients.length !== 2 ||
-      amount.value !== null || amount.reason !== "multi_month_amounts" || checkSummary(mealTicket.shortSummary).length > 0 ||
+      !undecidedOnlyAs(amount, "multi_month_amounts") || checkSummary(mealTicket.shortSummary).length > 0 ||
       !isSummaryNumbersGrounded(task.description, mealTicket.shortSummary, { minShares: task.recipients.map(r => r.minShares),
         recordMonths: task.recipients.map(r => r.recordMonth), recordDates: task.recipients.map(r => r.recordDate) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: mealTicket.shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: mealTicket.shortSummary, estimatedValue: amount.value });
   }
   const bankDeposit = compileBankDepositChoiceLiteral(task.description);
   if (bankDeposit !== null) {
     const amount = companyValue(task);
-    if (task.rowCount !== 1 || task.stockCode !== "8551" || amount.value !== null || amount.reason !== "choice" ||
+    if (task.rowCount !== 1 || task.stockCode !== "8551" || !undecidedOnlyAs(amount, "choice") ||
       checkSummary(bankDeposit.shortSummary).length > 0 || !isSummaryNumbersGrounded(task.description, bankDeposit.shortSummary, {
         minShares: task.recipients.map(r => r.minShares), recordMonths: task.recipients.map(r => r.recordMonth),
         recordDates: task.recipients.map(r => r.recordDate),
       })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: bankDeposit.shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: bankDeposit.shortSummary, estimatedValue: amount.value });
   }
   const musashino = compileMusashinoOfficialLiteral(task.description);
   if (musashino !== null) {
@@ -287,19 +297,19 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   const skiTickets = compileSkiTicketBundleLiteral(task.description);
   if (skiTickets !== null) {
     const amount = companyValue(task);
-    if (task.rowCount !== 1 || task.stockCode !== "6040" || amount.value !== null || amount.reason !== "no_source_yen_amount" ||
+    if (task.rowCount !== 1 || task.stockCode !== "6040" || !undecidedOnlyAs(amount, "no_source_yen_amount") ||
       checkSummary(skiTickets).length > 0 || !isSummaryNumbersGrounded(task.description, skiTickets, {
         minShares: task.recipients.map(r => r.minShares), recordMonths: task.recipients.map(r => r.recordMonth),
         recordDates: task.recipients.map(r => r.recordDate),
       })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: skiTickets, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: skiTickets, estimatedValue: amount.value });
   }
   const hotelHolding = compileHotelHoldingLiteral(task.description);
   if (hotelHolding !== null) {
-    if (task.rowCount !== 1 || companyValue(task).value !== null || checkSummary(hotelHolding.shortSummary).length > 0 ||
+    if (task.rowCount !== 1 || checkSummary(hotelHolding.shortSummary).length > 0 ||
       !isSummaryNumbersGrounded(task.description, hotelHolding.shortSummary, { minShares: task.recipients.map(r => r.minShares),
         recordMonths: task.recipients.map(r => r.recordMonth), recordDates: task.recipients.map(r => r.recordDate) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: hotelHolding.shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: hotelHolding.shortSummary, estimatedValue: companyValue(task).value });
   }
   const bankHistory = compileBankHoldingHistoryLiteral(task.description);
   if (bankHistory !== null) {
@@ -320,24 +330,24 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   const departmentHolding = compileDepartmentHoldingLiteral(task.description);
   if (departmentHolding !== null) {
     const amount = companyValue(task);
-    if (amount.value !== null || amount.reason !== "multi_month_amounts" || checkSummary(departmentHolding).length > 0 ||
+    if (!undecidedOnlyAs(amount, "multi_month_amounts") || checkSummary(departmentHolding).length > 0 ||
       task.recipients.some(r => r.recordDate !== null) ||
       !isSummaryNumbersGrounded(task.description, departmentHolding, { minShares: task.recipients.map(r => r.minShares), recordMonths: task.recipients.map(r => r.recordMonth) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: departmentHolding, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: departmentHolding, estimatedValue: amount.value });
   }
   const holdingPointCarry = compileHoldingPointCarryLiteral(task.description);
   if (holdingPointCarry !== null) {
     const amount = companyValue(task);
-    if (amount.value !== null || amount.reason !== "choice" || checkSummary(holdingPointCarry).length > 0 ||
+    if (!undecidedOnlyAs(amount, "choice") || checkSummary(holdingPointCarry).length > 0 ||
       !isSummaryNumbersGrounded(task.description, holdingPointCarry, { minShares: task.recipients.map(r => r.minShares), recordMonths: task.recipients.map(r => r.recordMonth) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: holdingPointCarry, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: holdingPointCarry, estimatedValue: amount.value });
   }
   const clubCarry = compilePremiumClubCarryLiteral(task.description);
   if (clubCarry !== null) {
     const amount = companyValue(task);
-    if (amount.value !== null || amount.reason !== "approx" || checkSummary(clubCarry).length > 0 ||
+    if (!undecidedOnlyAs(amount, "approx") || checkSummary(clubCarry).length > 0 ||
       !isSummaryNumbersGrounded(task.description, clubCarry, { minShares: task.recipients.map(r => r.minShares), recordMonths: task.recipients.map(r => r.recordMonth) })) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: clubCarry, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: clubCarry, estimatedValue: amount.value });
   }
   const pointExchange = compilePointExchangeLiteral(task.description);
   if (pointExchange !== null) {
@@ -349,17 +359,17 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   const admission = compileVenueAdmissionLiteral(task.description);
   if (admission !== null) {
     const amount = companyValue(task);
-    if (amount.value !== null || amount.reason !== "no_source_yen_amount") return null;
+    if (!undecidedOnlyAs(amount, "no_source_yen_amount")) return null;
     return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
-      shortSummary: admission, estimatedValue: null });
+      shortSummary: admission, estimatedValue: amount.value });
   }
-  // 全行が「番号、品名 額」と確かめられた選択制だけ。掲載順のまま並べ、選択肢の額は評価額にしない。
+  // 全行が「番号、品名 額」と確かめられた選択制だけ。掲載順のまま並べる。額が決まるか (どれを選んでも同じ額か) は共有判定に任せる。
   if (parseBenefitChoiceStructure(task.description).status === "literal_parsed") {
     const options = splitHeadedDescription(task.description).body.normalize("NFKC").trim().split("\n").slice(1)
       .map(line => line.replace(/^[1-8]、[ \t]*/, "").replace(/[ \t]+/g, " "));
     const shortSummary = `${options.join("、")}から1点選択`;
     return checkSummary(shortSummary).length > 0 ? null : SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
-      shortSummary, estimatedValue: null });
+      shortSummary, estimatedValue: companyValue(task).value });
   }
   const holding = parseBenefitHoldingStructure(task.description);
   if (holding !== null) return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
@@ -368,11 +378,11 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   const tier = parseBenefitRecordTierStructure(task.description);
   if (tier !== null) {
     const amount = companyValue(task);
-    if (amount.value !== null || amount.reason !== "ambiguous_condition_tiers") return null;
+    if (!undecidedOnlyAs(amount, "ambiguous_condition_tiers")) return null;
     const [below, above] = tier.ast.tiers;
     const shortSummary = `保有${below.holdingPeriod}はQUOカード${below.listedYen.toLocaleString("en-US")}円${below.notation}、${above.holdingPeriod}は${above.listedYen.toLocaleString("en-US")}円${above.notation}（継続・株主名簿${tier.ast.registryDefinition.minimumEntries}回以上）`;
     if (checkSummary(shortSummary).length > 0) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: amount.value });
   }
   const source = splitHeadedDescription(task.description);
   if (source.malformed) return null;
@@ -383,21 +393,21 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
     const points = /^([1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)ポイント\n/u.exec(body);
     if (points === null || sha(body.slice(points[0].length)) !== "302bbc296773a9bbe7f04971fe162d1272be78401e0c2d9ea27444589454eb06") return null;
     const count = Number(points[1].replaceAll(",", "")), amount = companyValue(task);
-    if (!Number.isSafeInteger(count) || amount.value !== null || amount.reason !== "approx") return null;
+    if (!Number.isSafeInteger(count) || !undecidedOnlyAs(amount, "approx")) return null;
     const shortSummary = `${count}ポイント(WEB商品選択・寄付・WILLsCoin交換、翌年12月末同番号継続記録2回以上で繰越1回のみ)`;
     if (checkSummary(shortSummary).length > 0) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: amount.value });
   }
   // 保有・名簿・選択・贈呈時期の残全文を固定し、掲載額を受取額へ認定しない。
   if (source.heading?.normalize("NFKC").trim() === "株主優待商品(長期保有者向け)") {
     const catalog = /^【1年以上保有株主】\n([1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)円相当\n([\s\S]+)$/u.exec(body);
     if (catalog === null || sha(catalog[2]) !== "7e419099cc02ad5e0b5630ad03ea918d0efb0b621b731167e34a792e59d743e4") return null;
     const count = Number(catalog[1].replaceAll(",", "")), amount = companyValue(task);
-    if (!Number.isSafeInteger(count) || amount.value !== null || amount.reason !== "choice" ||
+    if (!Number.isSafeInteger(count) || !undecidedOnlyAs(amount, "choice") ||
       task.recipients.some(recipient => recipient.recordMonth !== 12 || recipient.recordDate !== null)) return null;
     const shortSummary = `1年以上保有・毎年12月末同一株主番号継続記録、${count.toLocaleString("en-US")}円相当商品/寄付をカタログ/WEBで1点選択(2月下旬贈呈)`;
     if (checkSummary(shortSummary).length > 0) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: amount.value });
   }
   // 掲載額と明示された両送付月を保持する。余分な注記・数量・保有条件は全文一致で拒否する。
   const shipment = /^([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)円(分|相当)\n【送付時期】\n(1[0-2]|[1-9])月~(1[0-2]|[1-9])月$/u.exec(body);
@@ -412,10 +422,10 @@ function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   if (source.heading?.normalize("NFKC").trim() === "あべのアポロシネマ映画鑑賞無料ご招待" && cinema !== null &&
     sha(cinema[2]) === "0bd4590313a989d9bb80ea81e8969e8849a8658eeded3d53d7d8f34c25d67db6") {
     const count = Number(cinema[1]), amount = companyValue(task);
-    if (!Number.isSafeInteger(count) || amount.value !== null || amount.reason !== "no_source_yen_amount") return null;
+    if (!Number.isSafeInteger(count) || !undecidedOnlyAs(amount, "no_source_yen_amount")) return null;
     const shortSummary = `あべのアポロシネマ毎月${count}回無料(ネット又は招待カード利用の券売機・窓口で座席指定)`;
     if (checkSummary(shortSummary).length > 0) return null;
-    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: null });
+    return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: amount.value });
   }
   let match = grammar.exec(body);
   // 種類だけの表見出し＋本文の額面も同じ全文文法で読む。金額は本文で認定する。

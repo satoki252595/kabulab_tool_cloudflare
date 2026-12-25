@@ -7,7 +7,7 @@ import { ROOT } from "../../../../src/shared/db/tests/source-scan.js";
 import { parseBenefitChoiceStructure } from "../../data-scripts/choice-structure.js";
 import { buildPublicBenefitFacts } from "../../data-scripts/public-facts.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
-import { compileSimpleSummary } from "../../data-scripts/summary-local.js";
+import { companyValue, compileSimpleSummary } from "../../data-scripts/summary-local.js";
 import { selectSummaryTasks, type BenefitRow } from "../../data-scripts/summary-tasks.js";
 import { planSummaryImport } from "../../data-scripts/summary-import.js";
 import { parsePublicBenefitFacts } from "../public-facts.js";
@@ -59,6 +59,20 @@ describe("全文に束縛した1点選択の構造", () => {
       { ...facts, conditionStructure: { ...structure, ast: { ...structure.ast, options: [{ ...structure.ast.options[0], notation: "ポイント" }, structure.ast.options[1]] } } },
       { ...facts, conditionStructure: { status: "unparsed", rule: "one-of-list-v1", sourceSha256: structure.sourceSha256, ast: structure.ast, reason: "unsupported_grammar" } },
     ]) expect(() => parsePublicBenefitFacts(invalid)).toThrow();
+  });
+
+  it("説明の自動作成は、共有判定の額をそのまま添える (同額の選択肢なら額あり、違えば空欄)", () => {
+    const compile = (text: string) => {
+      const task = selectSummaryTasks([{ id: 1, stockId: 1, stockCode: "9990", stockName: "", description: text, shortSummary: null,
+        estimatedValue: null, estimateValueSource: null, minShares: 100, recordMonth: 3, recordDate: null, updatedAt: 0 }])[0];
+      return { result: compileSimpleSummary(task), rule: companyValue(task) };
+    };
+    const same = compile(headedDescription("カタログギフトまたは食事券", body.replace("2,000円分", "1,000円分")));
+    expect(same.result).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 1,000円分から1点選択", estimatedValue: 1000 });
+    expect(same.rule).toEqual({ value: 1000, reason: "qualified_company_per_grant" });
+    const differs = compile(description);
+    expect(differs.result).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 2,000円分から1点選択", estimatedValue: null });
+    expect(differs.rule).toEqual({ value: null, reason: "choice" });
   });
 
   it("番号欠け/重複/範囲/注記/非円額/余分な行/未知見出しを全文不一致として保留する", () => {

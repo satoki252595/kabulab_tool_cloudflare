@@ -460,8 +460,21 @@ describe("planSummaryImport", () => {
     expect(p.rejections.map((r) => r.reason)).toEqual(["value_ungrounded"]);
   });
 
-  it("既存の推定金額が消える / 変わる行数を dry-run の報告に出す", () => {
+  it("書き手が額を空欄にしても、共有判定が1つに決めた額は消さない", () => {
     const p = plan(result({ estimatedValue: null }));
+    expect(p.rejections).toEqual([]);
+    expect(p.updates.map((u) => [u.ids, u.estimatedValue, u.estimateValueSource])).toEqual([[[11, 12], 3000, "company"]]);
+    expect(p.valueChanges).toEqual({ toNull: 0, fromNull: 0, changed: 0 });
+    // 額が入っていなかった行には、判定の額が入る。
+    const blank = plan(result({ estimatedValue: null }), ROWS.map((r) => r.stockCode === "9990" ? { ...r, estimatedValue: null } : r));
+    expect(blank.valueChanges).toEqual({ toNull: 0, fromNull: 2, changed: 0 });
+  });
+
+  it("既存の推定金額が消える / 変わる行数を dry-run の報告に出す", () => {
+    // 判定が額を認めない掲載文 (割引率だけ) に、昔の額が残っている 2 行。
+    const legacy = [41, 42].map((id) => row({ id, stockCode: "9992", description: DESC_DISCOUNT, shortSummary: null, estimatedValue: 2000 }));
+    const p = planSummaryImport({ tasks: selectSummaryTasks(legacy), currentRows: legacy,
+      resultsText: result({ taskId: K_DISCOUNT, shortSummary: "食事代 20%割引券 2枚", estimatedValue: null }) });
     expect(p.valueChanges).toEqual({ toNull: 2, fromNull: 0, changed: 0 });
     expect(formatPlanReport(p).join("\n")).toContain("消える 2 行");
     const same = plan(result({}));
