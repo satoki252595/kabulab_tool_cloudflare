@@ -59,12 +59,14 @@ function linesAroundAmount(text: string): string[] {
 
 /**
  * 書かれた額を受け取れる権利月。月を限る記載が無ければ、その優待の権利月すべて。
- * 「2,000円相当(3月末のみ)」「※12月20日のみ配布」「5,000pt(年1回 9月末)」「※2月末・8月末に贈呈」。
+ * 「2,000円相当(3月末のみ)」「※12月20日のみ配布」「5,000pt(年1回 9月末)」「※2月末・8月末に贈呈」「3月末：1,000円相当」。
  */
 export function grantedMonths(description: string, recordMonths: readonly number[]): number[] {
   const text = normalizeNumeric(splitHeadedDescription(description).body), found = new Set<number>();
   for (const line of linesAroundAmount(text)) {
     for (const m of line.matchAll(/(?<![0-9、・])([0-9]{1,2})\s*月\s*(?:末日?|[0-9]{1,2}\s*日)?\s*のみ|年\s*1\s*回[\s、,(（]*([0-9]{1,2})\s*月/g)) found.add(Number(m[1] === undefined ? m[2] : m[1]));
+    const labelled = /^[\s・■]*([0-9]{1,2})\s*月末日?\s*[:：][^\n]*[0-9]\s*(?:円|ポイント|pt)/i.exec(line);
+    if (labelled !== null) found.add(Number(labelled[1]));
     const listed = /^\s*※\s*((?:[0-9]{1,2}\s*月末[・、]?)+)に(?:贈呈|進呈|配布)/.exec(line);
     if (listed !== null) for (const m of listed[1].matchAll(/([0-9]{1,2})\s*月/g)) found.add(Number(m[1]));
   }
