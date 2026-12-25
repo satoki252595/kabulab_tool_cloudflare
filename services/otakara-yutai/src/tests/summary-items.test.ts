@@ -75,6 +75,39 @@ describe("量の抜け", () => {
   });
 });
 
+describe("決まった額との食い違い", () => {
+  const sets = headedDescription("架空カード", "2セット（2,400円相当）\n1セット：架空カード300円相当×4枚（1,200円相当）");
+  it("別の株数の量を書いた説明を、数字が掲載文にあっても見つける", () => {
+    // 100株 (1セット) の文が、2セットもらえる株数の行に残っていた形。
+    expect(summaryItemIssues(sets, "架空カード 300円相当×4枚(1,200円相当)", "", 2400)).toEqual(["amount_mismatch"]);
+    for (const summary of ["架空カード 2セット(2,400円相当)", "架空カード 300円相当×4枚を2セット", "架空カード 1,200円相当を2セット"]) {
+      expect(summaryItemIssues(sets, summary, "", 2400)).toEqual([]);
+    }
+  });
+  it("額が決まらない行・額の無い説明・年間の合計だけの説明は、食い違いと決めつけない", () => {
+    expect(summaryItemIssues(sets, "架空カード 300円相当×4枚(1,200円相当)")).toEqual([]);
+    expect(summaryItemIssues(sets, "架空カード 2セット", "", 2400)).toEqual([]);
+    expect(summaryItemIssues(sets, "架空カード 2セット、年間4,800円相当", "", 2400)).toEqual([]);
+  });
+  it("別々の品の額の和と、万・千の書き方を読む", () => {
+    const pack = headedDescription("架空カードと架空券", "架空カード 1万円相当と架空券 500円券 4枚、架空本 1,000円相当");
+    expect(summaryItemIssues(pack, "架空カード 1万円相当と架空券 500円券4枚", "", 12_000)).toEqual([]);
+    expect(summaryItemIssues(pack, "架空カード 1万円相当、架空券 2千円分、架空本 1,000円相当", "", 13_000)).toEqual([]);
+    expect(summaryItemIssues(pack, "架空カード 1万円相当と架空券 500円券4枚", "", 13_000)).toEqual(["amount_mismatch"]);
+  });
+  it("食い違う説明を作り直しに選び、取込でもはじく。機械で作る文は決まった額と合う", () => {
+    const stale = { ...row(sets, "架空カード 300円相当×4枚(1,200円相当)"), estimatedValue: 2400 };
+    const [task] = selectSummaryTasks([stale]);
+    expect(task).toMatchObject({ reason: "rework", violations: [] });
+    // 会社の開示額として確定していない行では選ばない。
+    expect(selectSummaryTasks([{ ...stale, estimateValueSource: null }])).toEqual([]);
+    const answer = (shortSummary: string) => planSummaryImport({ tasks: [task], currentRows: [stale],
+      resultsText: JSON.stringify({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary, estimatedValue: null }) });
+    expect(answer("架空カード 1セット(1,200円相当)").rejections).toMatchObject([{ reason: "summary_item", detail: "amount_mismatch" }]);
+    expect(answer("架空カード 2セット(2,400円相当。1セットは300円相当×4枚)").updates).toHaveLength(1);
+  });
+});
+
 describe("選定と取込", () => {
   it("品名の無い・取り違えた説明を作り直しに選び、正しい説明は選ばない", () => {
     expect(selectSummaryTasks([row(quo, "3,000円相当")])).toMatchObject([{ reason: "rework", violations: [] }]);

@@ -6,18 +6,21 @@
  * 取り違えが 60 文以上あった。見出し (`【種別："QUOカード"】`) を持たない古い掲載文から作った
  * 要約が、見出しが付いた後も残っていたため。数字の照合だけでは見つからないので、ここで品名を見る。
  *
- * 見るのは 3 つ:
+ * 見るのは 4 つ:
  *   - `item_missing`: 品名が無い。数字・単位・条件を除くと何も残らないか、見出しの品名と
  *     1 語も重ならない。見出しに品名が並ぶときは、その株数でもらえるのが一部だけのことが
  *     あるので、並んだうちの 1 つか、本文に書かれた品名があればよい。
  *   - `item_ungrounded`: 掲載文に無い種類の品 (QUOカード・カタログ・乗車券など) を書いている。
  *   - `amount_missing`: 掲載文から機械的に「品名 + 量」を作れるのに、その量が抜けている。
+ *   - `amount_mismatch`: 決まった額 (画面で説明の隣に出る額) を、説明の数字で説明できない。
+ *     1,500株は「2セット(2,400円相当)」なのに、100株の「300円相当×4枚(1,200円相当)」と
+ *     同じ文になっていた例があった (数字はどちらも掲載文にあるので、照合だけでは通る)。
  */
 import { splitHeadedDescription } from "./estimated-value-guard.js";
 import { compileHeadedSummary, headingItem } from "./headed-summary.js";
 import { isSummaryNumbersGrounded } from "./summary-contract.js";
 
-export type SummaryItemIssue = "item_missing" | "item_ungrounded" | "amount_missing";
+export type SummaryItemIssue = "item_missing" | "item_ungrounded" | "amount_missing" | "amount_mismatch";
 
 const normalize = (text: string): string => text.normalize("NFKC").toLowerCase().replace(/[ヶカヵ]月/g, "か月").replace(/\s+/g, "");
 
@@ -98,8 +101,29 @@ function amounts(text: string): Set<string> {
  */
 const isFixedText = (description: string): boolean => !isSummaryNumbersGrounded(description, "優待", { minShares: [], recordMonths: [] });
 
-/** 説明文の品名と量を掲載文に照らし、直すべき点を返す。問題が無ければ空配列。 */
-export function summaryItemIssues(description: string, summary: string, stockName = ""): SummaryItemIssue[] {
+/**
+ * 決まった額を、説明文の数字で説明できるか。書いてある額そのもの・枚数との積・別々に書いた 2 つの額の和・
+ * 全部の額の和のどれかになればよい。年間の合計だけの文と、額の無い文 (`優待券 50枚`) は調べられないので true。
+ */
+function explainsValue(summary: string, value: number): boolean {
+  const text = normalize(summary).replace(/([0-9]),(?=[0-9]{3})/g, "$1").replace(/\(年間[^()]*\)/g, "").replace(/年間[0-9]+(?:万|千)?(?:円|ポイント)/g, "");
+  const money = [...text.matchAll(/([0-9]+(?:\.[0-9]+)?)(万|千)?(?:円|ポイント|マイル|pt)/g)]
+    .map((m) => Number(m[1]) * (m[2] === "万" ? 10000 : m[2] === "千" ? 1000 : 1));
+  if (money.length === 0) return true;
+  const counts = [1, ...[...text.matchAll(/([0-9]+)(?:枚|個|本|冊|セット|箱|袋|缶|食|回|点|口|つ|名|人|か月)/g)].map((m) => Number(m[1]))];
+  // 「300円相当×4枚を2セット」のように、枚数と組数の両方を掛ける書き方まで見る。
+  if (money.some((amount) => counts.some((a) => counts.some((b) => amount * a * b === value)))) return true;
+  // 「300円相当×4枚(1,200円相当)」の 1,200円は言い直しなので、別の品の額として足さない。
+  const restated = (a: number, b: number) => a !== b && counts.some((count) => a * count === b || b * count === a);
+  const pair = money.some((a, i) => money.slice(i + 1).some((b) => !restated(a, b) && counts.some((m) => counts.some((n) => a * m + b * n === value))));
+  return pair || money.reduce((sum, amount) => sum + amount, 0) === value;
+}
+
+/**
+ * 説明文の品名と量を掲載文に照らし、直すべき点を返す。問題が無ければ空配列。
+ * `companyValue` は会社の開示から 1 つに決まった額 (決まらない行は null)。
+ */
+export function summaryItemIssues(description: string, summary: string, stockName = "", companyValue: number | null = null): SummaryItemIssue[] {
   if (isFixedText(description)) return [];
   const issues: SummaryItemIssue[] = [];
   const source = splitHeadedDescription(description);
@@ -113,5 +137,6 @@ export function summaryItemIssues(description: string, summary: string, stockNam
     const have = amounts(summary);
     if ([...amounts(compiled.quantity)].some((amount) => !have.has(amount))) issues.push("amount_missing");
   }
+  if (companyValue !== null && !explainsValue(summary, companyValue)) issues.push("amount_mismatch");
   return issues;
 }

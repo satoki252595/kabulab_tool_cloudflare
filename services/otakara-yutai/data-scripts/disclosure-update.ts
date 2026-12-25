@@ -325,11 +325,12 @@ export function planDisclosureUpdate(
     if (!isSummaryNumbersGrounded(draft.description, draft.summary, { ...context, recordDates: group.map((d) => d.recordDate) })) errors.push(`${at}: 要約の数字か単位が lines にありません`);
     if (!isSummaryPercentGrounded(draft.description, draft.summary)) errors.push(`${at}: 要約の % が lines にありません`);
     if (isVerbatimCopy(draft.summary, draft.description)) errors.push(`${at}: 要約が lines の丸写しです`);
-    const items = summaryItemIssues(draft.description, draft.summary, task.stockName);
+    const estimatedValue = evaluateCompanyValue(draft.description, context).value;
+    const items = summaryItemIssues(draft.description, draft.summary, task.stockName, estimatedValue);
     if (items.length > 0) errors.push(`${at}: 要約の品名か量が見出し・lines と合いません: ${items.join(", ")}`);
     inserts.push({ tdnetId: draft.tdnetId, genre: draft.genre, minShares: draft.minShares, recordMonth: draft.recordMonth,
       recordDate: draft.recordDate, description: draft.description, shortSummary: draft.summary,
-      estimatedValue: evaluateCompanyValue(draft.description, context).value,
+      estimatedValue,
       publicFacts: buildDisclosureBenefitFacts({ code: task.stockCode, description: draft.description, context,
         disclosure: { tdnetId: source.tdnetId, publishedAt: source.publishedAt, documentUrl: source.documentUrl, textSha256: source.textSha256 } }) });
   }
