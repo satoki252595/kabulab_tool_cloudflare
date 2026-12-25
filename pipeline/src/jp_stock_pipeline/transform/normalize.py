@@ -134,6 +134,10 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "BasicEarningsLossPerShareIFRS",
         "BasicEarningsLossPerShareUSGAAPSummaryOfBusinessResults",
         "NetIncomePerUnitREIT",  # 1口当たり当期純利益
+        # 会社独自の項目名で届け出た 1株当たり当期（中間）純利益。
+        "BasicEarningsPerShareSummaryOfBusinessResults",
+        "BasicEarningsLossPerShareKeyFinancialData",
+        "BasicInterimFullYearEarningsOrInterimLossPerShare",
     ),
     "bps": (
         "NetAssetsPerShare",

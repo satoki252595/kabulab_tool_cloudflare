@@ -60,8 +60,7 @@ from .governance import TABLE_LICENSE, TableKind
 # dataset レベルのタグは固定文字列にせず、混ざる可能性のあるタグから
 # `licensing.inherit`（= 最も厳しい側）で導く。文字列で書くと、将来 personal-only
 # の経路が1つ足された瞬間に緩いタグが残って公開面のフィルタを素通りする。
-# なお行単位のタグは `cloud_store/financials.py` が upsert のたびに厳しい側へ
-# マージするので、行とデータセットで別々の規則を持つことにはならない。
+# なお行単位のタグは、その行の値を持ってきた書類のもの（`cloud_store/financials.py`）。
 FINANCIALS_LICENSE_TAG = inherit(
     [LicenseTag.COMMERCIAL_OK, LicenseTag.FACTUAL_CITE]
 ).value

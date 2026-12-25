@@ -63,7 +63,7 @@ def _financial(doc_id: str, at: datetime, *, period_end: str = HALF_YEAR[1], **v
     row = {
         "code": "1001", "fiscal_period_end": period_end, "disclosure_type": "中間",
         "consolidated": "連結", "disclosed_at": int(at.timestamp()), "doc_id": doc_id,
-        "source": "EDINET", "license_tag": "factual-cite", "fetched_at": 0, "quality": "正常",
+        "source": "EDINET", "license_tag": "commercial-ok", "fetched_at": 0, "quality": "正常",
     } | (values or {"net_sales": 1.0})
     names = ", ".join(row)
     return f"INSERT INTO jss_financials ({names}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
@@ -240,6 +240,8 @@ EARLIER, LATER = SUBMITTED - timedelta(minutes=1), SUBMITTED + timedelta(minutes
     # 同じ期の新しい開示があれば、この書類の値は使われないので処理し直さない。
     ([_financial("T1", LATER)], False),
     ([_financial("T1", EARLIER)], True),  # 訂正前の値のまま
+    # 短信の値が入っている行。あとに出た短信でも、有報・半期報告書の値に替える。
+    ([_financial("T1", LATER, source="TDnet", net_sales=1.0)], True),
     ([_financial("T1", LATER, period_end="2027-03-31")], True),
     # 翌年の有報が作る、過去の期の配当だけの行。その期の決算ではない。
     ([_financial("T1", LATER, dps_actual=10.0)], True),
