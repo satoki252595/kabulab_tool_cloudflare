@@ -34,12 +34,25 @@ const PAREN_LINE = new RegExp(`^${PAREN}$`, "u");
 const PERIOD = "(?:[1-9][0-9]*\\s*(?:年|か月)|半年)";
 /** `【1年以上保有株主】`・`【保有期間3年未満】` のような保有期間の見出し。 */
 const HOLDING_LINE = new RegExp(`^【(?:保有期間)?(${PERIOD}(?:以上|未満)(?:${PERIOD}未満)?)\\s*(?:継続)?(?:保有)?(?:株主)?】$`, "u");
+/** `【初年度付与】`・`【2年目以降進呈】` のように、持ち始めてから何年目かで分ける見出し。 */
+const YEAR_LINE = /^【(初年度|[2-9]年目以降)\s*(?:付与|進呈|贈呈)?】$/u;
 /** ここから先は説明 (贈呈時期・利用条件など)。 */
 const NOTE_LINE = /^(?:[■※◇◆《]|【(?:送付|贈呈|発送|進呈|受取|利用|有効)[^】]*】)/u;
 /** 選択・抽選・申込・保有期間のほかに、受け取れる人や内容を変える言い方。説明文に書けないので作らない。 */
 const OTHER_CONDITION = /口座|希望|先着|お住まい|在住|別条件|条件あり|別途[^\n]{0,12}[0-9]/u;
 /** 1 枚の中身だけを書いた注記の行。`※1、1枚当たり500円相当。` `※25%割引` */
 const PIECE_NOTE = new RegExp(`^[※◇■・]\\s*(?:[1-9]、\\s*)?(1枚(?:当たり|につき)?\\s*${NUM}円(?:相当|券|分割引|割引券?|サービス券)|${NUM}%割引券?)。?$`, "u");
+
+/**
+ * 品を選ぶ・交換することが注記にだけ書かれているときの、短い言い添え。上から順に最初に当たる 1 つだけ。
+ * どれにも当たらない「または」「選択」(使える店・選ぶ範囲など) は、何を選ぶのか決められないので作らない。
+ */
+const CHOICE_NOTES: readonly (readonly [note: RegExp, item: RegExp, text: string])[] = [
+  [/寄付(?:先|を|の|も|など)?[^\n。]{0,24}(?:選択|選べ|選び)|(?:選択|選べ|選び)[^\n。]{0,24}寄付/u, /^(?!.*ポイント)/u, "寄付も選択可"],
+  [/(?:商品|グルメ|特産品|優待品|食品ギフト|カタログ)[^\n]{0,160}(?:交換|選択|選べ|選び)/u, /ポイント/u, "商品などを選んで交換"],
+  [/好きな(?:商品|ギフト|優待品)を選/u, /ギフト|gift/iu, "好きな商品を選べる"],
+  [/カタログ(?:ギフト)?(?:の中)?(?:より|から)[^\n。]{0,12}(?:選択|選べ|選び)|◇?商品を(?:1点)?選択/u, /カタログ/u, "商品を選択"],
+];
 
 /** 品名に中身を添える。`株主優待券` → `株主優待券(1枚500円相当)`、`優待券(8月末)` → `優待券(8月末・20%割引)`。 */
 const annotate = (item: string, note: string): string => (item.endsWith(")") ? `${item.slice(0, -1)}・${note})` : `${item}(${note})`);
@@ -81,15 +94,22 @@ export type HeadedSummary = {
 export function compileHeadedSummary(description: string): HeadedSummary | null {
   const headed = composeHeadedSummary(description);
   if (headed === null) return null;
-  const { text } = headed;
+  let { text } = headed;
+  if (missingSummaryConditions(description, text).includes("choice_condition_missing")) {
+    // 選ぶことだけが抜けているときは言い添える。ほかの条件も抜けていれば、下の検査で落ちる。
+    const notes = splitHeadedDescription(description).body.normalize("NFKC").split("\n■継続保有期間について")[0];
+    const note = CHOICE_NOTES.find(([pattern, item]) => pattern.test(notes) && item.test(headed.item));
+    if (note === undefined) return null;
+    text = text.endsWith(")") ? `${text}、${note[2]}` : `${text}(${note[2]})`;
+  }
   // 株数は書かないので、受取条件は空でよい (株数が混じれば照合で落ちる)。
   const noRecipient = { minShares: [], recordMonths: [] };
   return checkSummary(text).length > 0 || isVerbatimCopy(text, description) ||
     !isSummaryPercentGrounded(description, text) || !isSummaryNumbersGrounded(description, text, noRecipient) ||
-    missingSummaryConditions(description, text).length > 0 ? null : headed;
+    missingSummaryConditions(description, text).length > 0 ? null : { text, quantity: headed.quantity };
 }
 
-function composeHeadedSummary(description: string): HeadedSummary | null {
+function composeHeadedSummary(description: string): (HeadedSummary & { item: string }) | null {
   const source = splitHeadedDescription(description);
   if (source.malformed || source.heading === null) return null;
   const item = headingItem(source.heading);
@@ -107,10 +127,10 @@ function composeHeadedSummary(description: string): HeadedSummary | null {
     .replace(/(?<=[0-9]) (?=ポイント|万?円|枚)/g, "").replace(/\s+\(/g, "(");
   const groups: { label: string | null; amounts: string[] }[] = [];
   for (const line of end < 0 ? lines : lines.slice(0, end)) {
-    const holding = HOLDING_LINE.exec(line);
-    if (holding !== null) {
+    const holding = HOLDING_LINE.exec(line), year = YEAR_LINE.exec(line);
+    if (holding !== null || year !== null) {
       if (groups.some((group) => group.label === null || group.amounts.length === 0)) return null;
-      groups.push({ label: holding[1].replace(/\s+/g, ""), amounts: [] });
+      groups.push({ label: holding !== null ? `${holding[1].replace(/\s+/g, "")}保有` : year![1].replace("以降", "以降(継続保有)"), amounts: [] });
       continue;
     }
     if (groups.length === 0) groups.push({ label: null, amounts: [] });
@@ -126,10 +146,10 @@ function composeHeadedSummary(description: string): HeadedSummary | null {
   // 段が重なる・段で量が変わらないのは、段の読み違いか別の条件があるしるし。
   const labels = groups.map((group) => group.label), values = groups.map((group) => group.amounts.join("、"));
   if (new Set(labels).size !== labels.length || new Set(values).size !== values.length) return null;
-  const text = groups.map((group, index) => `${group.label === null ? "" : `${group.label}保有は`}${values[index]}`).join("、");
+  const text = groups.map((group, index) => `${group.label === null ? "" : `${group.label}は`}${values[index]}`).join("、");
   if ([...text.matchAll(/[0-9][0-9,]*/g)].some((m) => !Number.isSafeInteger(Number(m[0].replaceAll(",", ""))))) return null;
   const pieces = [...new Set(end < 0 || /円|%/.test(text) || !text.includes("枚") ? []
     : lines.slice(end).flatMap((line) => PIECE_NOTE.exec(line)?.[1].replace(/\s+/g, "") ?? []))];
-  if (pieces.length !== 1) return { text: `${item} ${text}`, quantity: text };
-  return { text: `${annotate(item, pieces[0])} ${text}`, quantity: `${pieces[0].replace(/^1枚(?:当たり|につき)?/, "")} ${text}` };
+  if (pieces.length !== 1) return { item, text: `${item} ${text}`, quantity: text };
+  return { item, text: `${annotate(item, pieces[0])} ${text}`, quantity: `${pieces[0].replace(/^1枚(?:当たり|につき)?/, "")} ${text}` };
 }
