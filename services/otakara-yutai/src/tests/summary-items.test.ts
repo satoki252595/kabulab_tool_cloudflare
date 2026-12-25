@@ -1,0 +1,84 @@
+/** 説明文に「何がもらえるか」が掲載文どおり書かれているか。掲載文はすべて文法試験用の架空のもの。 */
+import { describe, expect, it } from "vitest";
+import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
+import { compileHeadedSummary } from "../../data-scripts/headed-summary.js";
+import { SUMMARY_CONTRACT_VERSION } from "../../data-scripts/summary-contract.js";
+import { planSummaryImport } from "../../data-scripts/summary-import.js";
+import { summaryItemIssues } from "../../data-scripts/summary-items.js";
+import { selectSummaryTasks, type BenefitRow } from "../../data-scripts/summary-tasks.js";
+
+const quo = headedDescription("QUOカード", "3,000円相当\n■贈呈時期\n毎年6月下旬");
+const row = (description: string, shortSummary: string | null): BenefitRow => ({ id: 1, stockId: 1, stockCode: "1299", stockName: "架空フーズ",
+  description, shortSummary, estimatedValue: 3000, estimateValueSource: "company", minShares: 100, recordMonth: 3, recordDate: null, updatedAt: 1 });
+
+describe("品名の抜け", () => {
+  it("額・枚数・条件だけの説明と、見出しと重ならない品名を見つける", () => {
+    for (const summary of ["3,000円相当", "100株以上で3,000円相当", "【1年以上保有】3,000円相当の優待", "優待を1点選択 3,000円相当", "3,000円相当の商品"]) {
+      expect(summaryItemIssues(quo, summary)).toEqual(["item_missing"]);
+    }
+    for (const summary of ["QUOカード 3,000円相当", "3,000円相当のオリジナルQUOカード", "ＱＵＯカード3,000円相当"]) expect(summaryItemIssues(quo, summary)).toEqual([]);
+  });
+  it("見出しの括弧の外が一般的な語だけなら、括弧の中の品名で見る", () => {
+    const sugar = headedDescription("自社製品（砂糖等）", "■贈呈時期\n毎年6月");
+    expect(summaryItemIssues(sugar, "自社製品の詰合せ")).toEqual(["item_missing"]);
+    expect(summaryItemIssues(sugar, "砂糖などの自社製品")).toEqual([]);
+    // 見出しだけでは何の品か分からないときは、説明の語を疑わない。
+    expect(summaryItemIssues(headedDescription("自社商品", "■贈呈時期\n毎年6月"), "お菓子の詰合せ")).toEqual([]);
+    expect(summaryItemIssues(headedDescription("株主優待品（選択制）", "1,000ポイント"), "株主優待品(選択制) 1,000ポイント")).toEqual([]);
+  });
+  it("見出しの無い掲載文は、品名の語が残っているかだけを見る", () => {
+    expect(summaryItemIssues("QUOカード 1,000円相当", "1,000円相当")).toEqual(["item_missing"]);
+    expect(summaryItemIssues("自社のお米 5kg", "お米 5kg")).toEqual([]);
+    expect(summaryItemIssues("優待券 2枚", "優待券 2枚")).toEqual([]);
+  });
+});
+
+describe("品名の取り違え", () => {
+  it("掲載文に裏づけの無い種類を見つける", () => {
+    expect(summaryItemIssues(quo, "カタログギフト 3,000円相当")).toEqual(["item_missing", "item_ungrounded"]);
+    expect(summaryItemIssues(headedDescription("飲食券", "2枚\n※グループのレストランで利用可"), "食事券 2枚、宿泊割引も可")).toEqual(["item_missing", "item_ungrounded"]);
+    // 言い方が違うだけの品は取り違えに数えない。社名に含まれる語も同じ。
+    expect(summaryItemIssues(headedDescription("飲食券", "2枚\n※グループのレストランで利用可"), "飲食券(食事に利用可) 2枚")).toEqual([]);
+    const pass = headedDescription("回数券", "2枚");
+    expect(summaryItemIssues(pass, "路線バスの回数券 2枚")).toEqual(["item_ungrounded"]);
+    expect(summaryItemIssues(pass, "路線バスの回数券 2枚", "架空バス")).toEqual([]);
+  });
+});
+
+describe("量の抜け", () => {
+  it("機械的に読める量が説明に無ければ見つけ、年間の合計は求めない", () => {
+    const tiers = headedDescription("QUOカード", "【1年未満保有】\n500円相当（年間 1,000円相当）\n【1年以上保有】\n1,000円相当（年間 2,000円相当）");
+    expect(summaryItemIssues(tiers, "保有期間に応じたQUOカード")).toEqual(["amount_missing"]);
+    expect(summaryItemIssues(tiers, "QUOカード 1年未満500円相当、1年以上1,000円相当")).toEqual([]);
+    expect(summaryItemIssues(tiers, compileHeadedSummary(tiers)!.text)).toEqual([]);
+    const coupon = headedDescription("株主優待券", "3枚\n※1枚当たり500円相当");
+    expect(summaryItemIssues(coupon, "株主優待券 3枚")).toEqual(["amount_missing"]);
+    expect(summaryItemIssues(coupon, "500円の株主優待券 3枚")).toEqual([]);
+  });
+  it("量を機械的に読めない掲載文では、量の抜けを決めつけない", () => {
+    expect(summaryItemIssues(headedDescription("QUOカード", "約1,000円相当"), "QUOカード")).toEqual([]);
+  });
+});
+
+describe("選定と取込", () => {
+  it("品名の無い・取り違えた説明を作り直しに選び、正しい説明は選ばない", () => {
+    expect(selectSummaryTasks([row(quo, "3,000円相当")])).toMatchObject([{ reason: "rework", violations: [] }]);
+    expect(selectSummaryTasks([row(quo, "カタログギフト 3,000円相当")])).toMatchObject([{ reason: "rework" }]);
+    expect(selectSummaryTasks([row(quo, "QUOカード 3,000円相当")])).toEqual([]);
+  });
+  it("品名か量が合わない結果は、数字が合っていてもはじく", () => {
+    const rows = [row(quo, null)], tasks = selectSummaryTasks(rows);
+    const plan = (shortSummary: string) => planSummaryImport({ tasks, currentRows: rows,
+      resultsText: JSON.stringify({ taskId: tasks[0].taskId, contractVersion: SUMMARY_CONTRACT_VERSION, shortSummary, estimatedValue: 3000 }) });
+    expect(plan("カタログギフト 3,000円相当")).toMatchObject({ updates: [], rejections: [{ reason: "summary_item", detail: "item_missing,item_ungrounded" }] });
+    expect(plan("QUOカード")).toMatchObject({ updates: [], rejections: [{ reason: "summary_item", detail: "amount_missing" }] });
+    expect(plan("QUOカード 3,000円相当")).toMatchObject({ updates: [{ shortSummary: "QUOカード 3,000円相当", estimatedValue: 3000 }], rejections: [] });
+  });
+  it("厳密判定が決めた券の額を、割引の粗いガードで落とさない", () => {
+    const description = headedDescription("500円割引券", "1枚\n※1日1枚利用可能"), rows = [{ ...row(description, null), estimatedValue: 500 }], tasks = selectSummaryTasks(rows);
+    const plan = (estimatedValue: number | null) => planSummaryImport({ tasks, currentRows: rows,
+      resultsText: JSON.stringify({ taskId: tasks[0].taskId, contractVersion: SUMMARY_CONTRACT_VERSION, shortSummary: "500円割引券 1枚", estimatedValue }) });
+    expect(plan(500)).toMatchObject({ updates: [{ estimatedValue: 500, estimateValueSource: "company" }], rejections: [], valueChanges: { toNull: 0 } });
+    expect(plan(1000)).toMatchObject({ updates: [], rejections: [{ reason: "value_guard" }] });
+  });
+});

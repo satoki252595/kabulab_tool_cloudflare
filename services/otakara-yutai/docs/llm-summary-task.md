@@ -5,7 +5,7 @@
 タスクファイルがあれば作業できるように書いてあります。
 
 - 要約生成・書出し・取込は正常母集団（active かつ equity）の優待行を対象とする。母集団外の既存優待は全行退避に保持し、再生成・更新しない。
-- 契約の版: **`2026-10-26.13`**（`services/otakara-yutai/data-scripts/summary-contract.ts` の `SUMMARY_CONTRACT_VERSION`）
+- 契約の版: **`2026-12-26.14`**（`services/otakara-yutai/data-scripts/summary-contract.ts` の `SUMMARY_CONTRACT_VERSION`）
 
 武蔵野銀行8336の初回2026年9月30日は、通常3月とは別の実日付付き単発3段階です。固定公式全文3型・単一株数・9月・実日付`2026-09-30`だけを機械要約し、保有期間の定めなし・名簿条件、贈答/選択と共通預金/国内配送/分割条件を保持します。毎年9月へ変換せず、預金金利を換金せず全package額はNULL。現存3月訂正の受入後、専用の`--add-musashino-initial-event`で実日付付き3行を追加します。
 - 書き出し: `pnpm yutai:summary:export`（`--violations-only` で契約違反の既存要約だけ）
@@ -199,7 +199,8 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 | `prose` | **`です。` `ます。` `ください` `いたします`** のどれかを含む（説明文調） |
 | `internal` | 内部 marker **`【種別：`** を含む（タスク掲載文先頭の表見出し行の記号列を書き写さない。見出しの読みやすい条件文言自体は書いてよい） |
 | `verbatim` | 40 字以上あり、その全体が掲載文にそのまま含まれている（掲載文の書き写し） |
-| `summary_conditions` | 選択・保有・抽選・応募の重要条件が欠落 | 同じ条件を要約に残す |
+| `summary_conditions` | 選択・保有・抽選・応募の重要条件が欠落 |
+| `summary_item` | **何がもらえるかが書かれていない・掲載文と違う**。下の「品名の規則」を参照 |
 | `summary_ungrounded` | 要約の単位付き数値（円額・枚数・袋数・パック数・セット数・冊数・ケース数・リットル数・室数・杯数・台数・箱数・ゲーム数・ホール数・商品数・品数・缶数・足数・親等・種類数・株数・年数・日数・か月の期間・暦の月・回数・点数・人数・部数等）が掲載文・実受取条件と一致しない。桁の表記揺れと観測済みの重量単位kg/Kgだけを同義照合し、掛算・年間換算や別条件の株数を補わない。人数「20名」で率「20%」は根拠づけられない |
 
 全角の英数字は取り込み時に半角へ揃えるので、どちらで書いても構いません。
@@ -208,6 +209,18 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 継続保有の定義内の株数は、現在の受取tierの株数と分けます。既知の定義文全体と一致する「継続条件:」句に限り、期間・両月末・同一株主番号・株数以上・連続記録回数を原文へ束縛します。不完全な句、別の時点・名義・数値、追加例外は拒否します。現在の株数が定義閾値未満、株数/月contextが空、現在月が定義月以外でもHOLDし、句外の株数は従来どおり現在recipientと照合します。公開factsの適用資格を認定するものではありません。旧`.4`入力は保全し、fresh taskと別途意味レビューした結果を使います。
 掲載文に「同一株主番号」または「同一の株主番号」が実在する場合に限り、この同義2表記の「一株」を数量として扱いません。比較時だけの処理で、保存する文面・保有条件は変えず、実際の一株・株数や原文にない同語は引き続き拒否します。
 製品語の外の金額・率・数量・株数・保有条件は引き続き同じ根拠を必要とします。原Unicode省略記号「…」は数字・小数点・桁区切りの直後でない数値前の区切りだけとして照合し、ASCII小数や数値間の省略から断片を採用しません。
+
+### 品名の規則（`summary_item`）
+
+利用者に見えるのはこの要約だけなので、品名が無いと何の優待か分かりません（2026-12-26 に全 5,902 文を調べ、`3,000円相当` のように品名の無い文が 711、QUOカードを「カタログギフト」と書くような取り違えが 60 以上見つかりました）。次の 3 つを機械で確かめ、当てはまる既存要約は `rework` として選び直します。
+
+| 詳細 | はじかれる文 | 直し方 |
+|---|---|---|
+| `item_missing` | 数字・単位・条件のほかに品名が残らない。または見出し（`【種別："..."】` の中身）の品名と 1 語も重ならない | 見出しの品名を先頭に書く（`QUOカード 3,000円相当`） |
+| `item_ungrounded` | QUOカード・図書カード・商品券・カタログ・食事・乗車・宿泊・バス・映画・寄付などの種類を、掲載文に無いのに書いている | 掲載文の言葉に直す。会社の事業から品物を想像しない |
+| `amount_missing` | 額・枚数・1 枚の中身（`※1枚当たり500円相当`）が掲載文から機械的に読めるのに、要約に無い | すべての段の量を書く。年間の合計は無くてもよい |
+
+見出しに品名があり、本文が額・枚数・保有期間だけの掲載文は、通常の機械処理が `QUOカード 1年未満保有は500円相当、1年以上保有は1,000円相当` のような文を作ります（`headed-summary.ts`）。読めない行・段の重なり・口座や先着などの条件が残る掲載文は作らず、理由付きで保留します。
 
 ### 書き方の指針
 
@@ -218,7 +231,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
   2. 贈呈時期・有効期限の詳細は省く。受取条件や選択制など内容の意味を変える条件は残す。
   3. 数字は半角にする。
   4. 複数の選択肢は種類をまとめ、選択制を示す。代表を全体の価値として書かず、`(3点から選択)` のように添える。
-- 種類がはっきりしない掲載文は、主要な語を残して簡潔にする。架空の商品名を足さない。
+- 種類がはっきりしない掲載文は、見出しの語をそのまま使って簡潔にする。架空の商品名を足さない。
 - 割引率の `%` の数字は掲載文の数字をそのまま写す（掲載文の「10%」を「20%」と書かない。掲載文の人数「20名」は率の根拠にならない）。
 - 「足」は掲載文の同じ数値・同じ単位だけで裏づける。「足目」「足袋」から数量を切り出さず、別数量・枚数・漢数字や原文にない足数で補わない。
 - 「品」「缶」は掲載文の同じ数値・同じ単位だけで裏づける。「品目」「品種」を「品」の数へ、「缶目」「缶詰」を「缶」の数へ読み替えず、尾など未対応単位や数量の推定・換算は採用しない。
@@ -284,7 +297,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力（1 行、読みやすく改行しています）:
 
 ```json
-{"taskId":"0123456789abcdef","contractVersion":"2026-10-26.13","reason":"missing","violations":[],
+{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.14","reason":"missing","violations":[],
  "stockCode":"9990","stockName":"架空ホールディングス",
  "description":"【1年未満】架空ギフトカタログ 2,000円相当\n【1年以上】架空ギフトカタログ 5,000円相当\n■贈呈時期\n毎年7月下旬に発送予定\n※保有株式数の確認は3月末時点","rowCount":2,"recipients":[{"minShares":100,"recordMonth":3,"recordDate":null},{"minShares":100,"recordMonth":9,"recordDate":null}]}
 ```
@@ -292,7 +305,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 出力:
 
 ```json
-{"taskId":"0123456789abcdef","contractVersion":"2026-10-26.13","shortSummary":"保有期間に応じたカタログギフト","estimatedValue":null}
+{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.14","shortSummary":"保有期間に応じたカタログギフト","estimatedValue":null}
 ```
 
 ### 例 2: 割引券（金額は null）
@@ -300,7 +313,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力の `description`: `架空レストラン全店で使えるお食事代20%割引券を2枚\n※1回の会計につき1枚まで`
 
 ```json
-{"taskId":"fedcba9876543210","contractVersion":"2026-10-26.13","shortSummary":"食事代 20%割引券 2枚","estimatedValue":null}
+{"taskId":"fedcba9876543210","contractVersion":"2026-12-26.14","shortSummary":"食事代 20%割引券 2枚","estimatedValue":null}
 ```
 
 ### 例 3: 複数の選択肢から 1 つ
@@ -308,7 +321,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力の `description`: `次のいずれか1点\n①架空農園のお米 5kg\n②架空製菓の焼き菓子セット\n③寄付（架空財団へ1,000円）`
 
 ```json
-{"taskId":"00ff00ff00ff00ff","contractVersion":"2026-10-26.13","shortSummary":"お米 5kg (3点から選択)","estimatedValue":null}
+{"taskId":"00ff00ff00ff00ff","contractVersion":"2026-12-26.14","shortSummary":"お米 5kg (3点から選択)","estimatedValue":null}
 ```
 
 （お米 5kg は掲載文に金額が無いので `null`。相場を見積もって入れると取り込みではじかれる。）
@@ -318,16 +331,16 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力の `violations`: `["annotation","prose"]`、`description`: `架空トラベルの宿泊優待券 10,000円券×2枚\n■有効期限\n翌年6月末まで`
 
 ```json
-{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-10-26.13","shortSummary":"宿泊優待券 10,000円×2枚","estimatedValue":20000}
+{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.14","shortSummary":"宿泊優待券 10,000円×2枚","estimatedValue":20000}
 ```
 
 ### はじかれる出力の例
 
 ```json
-{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-10-26.13","shortSummary":"宿泊券をご利用いただけます。","estimatedValue":20000}
-{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-10-26.13","shortSummary":"宿泊優待券 ※有効期限あり","estimatedValue":20000}
-{"taskId":"fedcba9876543210","contractVersion":"2026-10-26.13","shortSummary":"食事代 20%割引券 2枚","estimatedValue":2000}
-{"taskId":"0123456789abcdef","contractVersion":"2026-10-26.13","shortSummary":"カタログギフト 5,000円相当","estimatedValue":5000,"description":"…"}
+{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.14","shortSummary":"宿泊券をご利用いただけます。","estimatedValue":20000}
+{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.14","shortSummary":"宿泊優待券 ※有効期限あり","estimatedValue":20000}
+{"taskId":"fedcba9876543210","contractVersion":"2026-12-26.14","shortSummary":"食事代 20%割引券 2枚","estimatedValue":2000}
+{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.14","shortSummary":"カタログギフト 5,000円相当","estimatedValue":5000,"description":"…"}
 ```
 
 1 行目は `prose`、2 行目は `annotation`、3 行目は割引を金額にしたので金額ガード、4 行目は余計なキーでスキーマ違反です。
@@ -354,5 +367,6 @@ Issue / PR / チャット等の公開・共有される場所に貼らないで�
 | `verbatim` | 掲載文の 40 字以上の書き写し | 自分の言葉で短くする |
 | `summary_conditions` | 選択・保有・抽選・応募の重要条件が欠落 | 同じ条件を要約に残す |
 | `summary_ungrounded` | 要約の単位付き数値が掲載文・実受取条件と一致しない | 掲載文・同じ受取条件の数値と単位で書き直す |
+| `summary_item` | 品名が無い・掲載文と違う、または読めるはずの量が無い（詳細は `item_missing` / `item_ungrounded` / `amount_missing`） | 5 章の「品名の規則」に沿って、見出しの品名と量を書く |
 | `value_guard` | 6 章の金額ガードに該当 | 金額を見直すか `null` にする |
 | `value_ungrounded` | 掲載文に金額表現が無いのに金額を入れた | `null` にする |

@@ -12,6 +12,7 @@
  *   - 要約契約 `checkSummary` (contract) / 掲載文の長い逐語コピー (verbatim)
  *   - 推定金額の決定論ガード `sanitizeEstimatedValue` (value_guard)
  *   - 推定金額が掲載文の金額表現に根拠を持つか (value_ungrounded)
+ *   - 何がもらえるか (品名と量) が掲載文どおりか `summaryItemIssues` (summary_item)
  *
  * 取り込んだ金額は公開面で `estimate_value_source = "company"` (企業が示した額) として
  * 出る (`services/otakara-yutai/src/db/schema.ts` の定義)。`sanitizeEstimatedValue` は
@@ -52,6 +53,8 @@ import {
   normalizeSummary,
   missingSummaryConditions,
 } from "./summary-contract.js";
+import { evaluateCompanyValue } from "./public-facts.js";
+import { summaryItemIssues } from "./summary-items.js";
 import { TASK_ID_PATTERN, recipientContexts, type BenefitRow, type SummaryTask } from "./summary-tasks.js";
 
 /**
@@ -81,6 +84,7 @@ export type RejectReason =
   | "verbatim"
   | "summary_ungrounded"
   | "summary_conditions"
+  | "summary_item"
   | "value_guard"
   | "value_ungrounded";
 
@@ -302,7 +306,10 @@ export function planSummaryImport(input: {
       reject("summary_ungrounded", "要約の単位付き数値が掲載文・実受取条件に無い");
       continue;
     }
-    if (sanitizeEstimatedValue(row.description, result.estimatedValue) !== result.estimatedValue) {
+    // 共有の厳密判定が 1 つに決めた額 (`yutai:values` が書く額) は、粗いガードで落とさない。
+    // 落とすと「500円割引券 1枚」のような行の説明を直すたびに、正しい額が消える。
+    const evaluated = evaluateCompanyValue(row.description, { minShares: row.minShares, recordMonths: row.recordMonths }).value;
+    if (result.estimatedValue !== evaluated && sanitizeEstimatedValue(row.description, result.estimatedValue) !== result.estimatedValue) {
       reject("value_guard", `estimatedValue=${result.estimatedValue} が割引の金額化か、本文の金額と桁が合わない`);
       continue;
     }
@@ -326,6 +333,11 @@ export function planSummaryImport(input: {
     const missingConditions = missingSummaryConditions(row.description, summary);
     if (missingConditions.length > 0) {
       reject("summary_conditions", missingConditions.join(","));
+      continue;
+    }
+    const itemIssues = summaryItemIssues(row.description, summary, task.stockName);
+    if (itemIssues.length > 0) {
+      reject("summary_item", itemIssues.join(","));
       continue;
     }
     const plannedSource = result.estimatedValue !== null ? "company" : null;

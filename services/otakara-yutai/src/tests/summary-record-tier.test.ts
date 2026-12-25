@@ -48,18 +48,21 @@ describe("全文で対応した保有2tierと名簿記録条件の定型要約",
   });
 
   it("株数・本人資格・同一名義・併用・別tier・未知注記を部分抽出で成功化しない", () => {
-    for (const suffix of ["\n同一名義に限る", "\n同一株主番号で連続3回", "\n併用可", "\n300株以上",
-      "\n【3年以上保有株主】\n10,000円相当", "\n申込が必要", "\n※その他の条件あり"]) {
-      expect(compile(description + suffix)).toBeNull();
-    }
-    for (const changed of [description.replace("【1年以上", "【2年以上"), description.replace("1年以上継続", "2年以上継続"),
-      description.replace("未満", "以下"), description.replace("3回以上", "3回以下"), description.replace("記載または記録", "連続記録"),
-      description.replace("毎年3月", "毎年13月"), description.replace("下旬発送予定", "下旬又は4月予定"),
-      description.replace("QUOカード", "未知の商品"), description.replace("2,000円", "2,00円"),
+    for (const changed of [description + "\n【3年以上保有株主】\n10,000円相当", description + "\n申込が必要", description + "\n※その他の条件あり",
+      description.replace("【1年以上", "【2年以上"), description.replace("1年以上継続", "2年以上継続"),
+      description.replace("未満", "以下"), description.replace("下旬発送予定", "下旬又は4月予定"), description.replace("2,000円", "2,00円"),
       description.replace("2,000円", "約2,000円"), description.replace("2,000円", "2,000ポイント"),
-      description.replace("3回", "0回"), description.replace("2,000円", "0円"), description.replaceAll("1年", "01年"),
+      description.replace("2,000円", "0円"), description.replaceAll("1年", "01年"),
       description.replaceAll("1年", "9007199254740992年")]) {
       expect(compile(changed)).toBeNull();
+    }
+    // 名簿の回数の全文資格を外れたら、回数を書かず、品名と両方の段の額だけを残す。額は 1 つに決めない。
+    for (const [changed, item] of [...["\n同一名義に限る", "\n同一株主番号で連続3回", "\n併用可", "\n300株以上"].map(suffix => [description + suffix, "QUOカード"]),
+      [description.replace("3回以上", "3回以下"), "QUOカード"], [description.replace("記載または記録", "連続記録"), "QUOカード"],
+      [description.replace("毎年3月", "毎年13月"), "QUOカード"], [description.replace("3回", "0回"), "QUOカード"],
+      [description.replace("QUOカード", "未知の商品"), "未知の商品"]]) {
+      expect(changed).not.toBe(description);
+      expect(compile(changed)).toMatchObject({ shortSummary: `オリジナル${item} 1年未満保有は2,000円相当、1年以上保有は5,000円相当`, estimatedValue: null });
     }
   });
 
