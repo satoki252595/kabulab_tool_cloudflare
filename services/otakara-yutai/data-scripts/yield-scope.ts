@@ -21,10 +21,13 @@ const DATES = String.raw`(${DATE}(?:\s*[・、]\s*${DATE})*)`;
 const LIMITED = new RegExp(String.raw`※\s*${DATES}\s*(?:限定|限り|のみの特別優待)`);
 /** 「※対象となる基準日（2026年3月末、2026年9月末、2027年3月末）」。並んだ基準日で終わる優待。 */
 const SERIES = new RegExp(String.raw`対象となる基準日\s*[(（]\s*${DATES}\s*[)）]`);
-/** 見出しの「※2026年9月末実施」。「より実施」(始まりの日付) とは違い、次の回があるとは限らない。 */
-const HELD = new RegExp(String.raw`※\s*${DATES}\s*実施\s*$`);
-/** 「※2027年以降は、…継続的な株主優待制度の実施を検討」。次の回は決まっていない。 */
-const UNDECIDED = /年以降は[^。\n]*検討/;
+/**
+ * 見出しの終わりに書かれた、行われた回の日付。「※2026年9月末実施」「※2026年3月末」「(※2025年3月実績)」。
+ * 「より実施」(始まりの日付) とは違い、次の回があるとは限らない。
+ */
+const HELD = new RegExp(String.raw`※\s*(?:${DATES}\s*(?:実施)?|(?<month>[0-9]{4}\s*年\s*[0-9]{1,2}\s*月)実績)\s*[)）]?\s*$`);
+/** 次の回が決まっていない。「※2027年以降は、…実施を検討」「次回以降の…は内容や時期が未定」「今後の実施は未定」。 */
+const UNDECIDED = /年以降は[^。\n]*検討|次回以降[^。\n]*未定|今後の実施は未定/;
 
 /** 一回限りの基準日が並ぶ部分。`last` は、同じ月が2回並ぶときに後の日付を採るか。 */
 function limitedDates(description: string): { listed: string; last: boolean } | null {
@@ -33,8 +36,12 @@ function limitedDates(description: string): { listed: string; last: boolean } | 
   if (limited !== null) return { listed: limited[1], last: false };
   const series = SERIES.exec(text);
   if (series !== null) return { listed: series[1], last: true };
-  const held = UNDECIDED.test(text) ? HELD.exec(title) : null;
-  return held === null ? null : { listed: held[1], last: false };
+  // 抽選は回ごとに行う日と賞品が決まるので、書かれた回だけの優待として扱う。
+  const held = UNDECIDED.test(text) || title.includes("抽選") ? HELD.exec(title) : null;
+  if (held === null) return null;
+  // 「2025年3月実績」には日が無い。月末の基準日として読む。
+  const month = held.groups?.month;
+  return { listed: month === undefined ? held[1] : `${month}末`, last: false };
 }
 
 /**
