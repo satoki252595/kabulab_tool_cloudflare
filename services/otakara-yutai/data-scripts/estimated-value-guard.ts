@@ -390,6 +390,11 @@ function extractFaceValues(descRaw: string): number[] {
   return extractFaceSpans(desc).filter((s) => isFaceSpan(desc, s)).map((s) => s.value);
 }
 
+/** 文の中の額面表示 (○円相当・○円分・○円券) の値。年間・合計・範囲・購入条件つきは除く。 */
+export function faceAmounts(text: string): number[] {
+  return extractFaceValues(text);
+}
+
 /** 金額の直後が額面の表示 (相当・分・券) か。 */
 function isFaceSpan(desc: string, span: YenSpan): boolean {
   const rest = desc.slice(span.end, span.end + 6);
@@ -540,7 +545,8 @@ function extractExactRates(descRaw: string): number[] {
 function isUnitPricedWhole(descRaw: string, value: number): boolean {
   const units = new Set([...extractCouponUnits(descRaw), ...extractTicketUnits(descRaw)]);
   if (!units.has(value)) return false;
-  return extractPerGrantQuantities(descRaw).some((q) => q >= 2);
+  // 数量の抽出は 100 までなので、「200枚 ※1枚100円券」の3桁の枚数は別に見る。
+  return extractPerGrantQuantities(descRaw).some((q) => q >= 2) || /(?<![0-9.．,])(?!100枚)[1-9](?:[0-9]{2,}|[0-9]{0,2},[0-9]{3})\s*枚(?!\s*(?:当たり|あたり|当り|につき|まで))/.test(normalizeNumeric(descRaw));
 }
 
 /**
@@ -594,7 +600,7 @@ function hasMultiConditionTiers(descRaw: string): boolean {
  * 実施しない年の実績、数年先に始まる枠、申込み・契約をした人だけの枠を額にすると、
  * 誰も受け取れない額が利回りに入る。
  */
-function unavailableHold(desc: string): { code: string; detail: string } | null {
+export function unavailableHold(desc: string): { code: string; detail: string } | null {
   if (/実施(?:いた|致)?しません|実施しない|実施を見送|今後の実施は未定/.test(desc)) {
     return { code: "not_offered", detail: "実施しない・実施未定と書かれている" };
   }
@@ -944,29 +950,6 @@ export function grantAmountCandidates(description: string): number[] {
   }
   for (const quantity of extractPerGrantQuantities(text)) for (const unit of extractHeadedTicketUnits(title)) out.add(unit * quantity);
   return [...out];
-}
-
-/**
- * 利回り・スコア計算用の backend 合成 (1 箇所。述語の二重化はしない)。
- * company の非 null 値を共有厳密判定にかけ、通過分だけ返す。
- * 裸の company スタンプ (legacy の未認定値) は落とす。不認定・不明は
- * null (no-data) にし、0 にはしない。公開面は使わない
- * (公開は `trusted-value.ts` の最小境界だけ。guard を bundle に入れない)。
- */
-export function trustedCompanyYieldValue(
-  row: {
-    description: string;
-    estimatedValue: number | null;
-    estimateValueSource: string | null;
-  },
-  group: { minShares: readonly number[]; recordMonths: readonly number[] },
-): number | null {
-  if (row.estimateValueSource !== "company" || row.estimatedValue === null) return null;
-  const verdict = qualifyCompanyPerGrantValue(row.description, row.estimatedValue, {
-    minShares: group.minShares,
-    recordMonths: group.recordMonths,
-  });
-  return verdict.qualified ? row.estimatedValue : null;
 }
 
 /**

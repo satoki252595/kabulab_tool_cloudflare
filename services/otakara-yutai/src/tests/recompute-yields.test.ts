@@ -277,7 +277,7 @@ describe("planYieldRecompute", () => {
                 rowId: 7,
                 minShares: 100,
                 recordMonth: 3, recordDate: null,
-                description: "カタログより選択 5,000円相当",
+                description: "架空券 5,000円相当または架空米を選択",
                 shortSummary: null,
                 estimatedValue: 5000,
                 estimateValueSource: "company",

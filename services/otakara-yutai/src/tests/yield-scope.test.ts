@@ -4,8 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { calcYutaiYield } from "../../../../src/cron/monthly.js";
+import { minimumHoldingMonths } from "../../data-scripts/amount-reading.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
-import { grantedMonths, isMultiYearGrant, limitedRecordDate, minimumHoldingMonths, yieldBenefit, type YieldBenefit } from "../../data-scripts/yield-scope.js";
+import { grantedMonths, isMultiYearGrant, limitedRecordDate, yieldBenefit, type YieldBenefit } from "../../data-scripts/yield-scope.js";
 
 describe("limitedRecordDate (一回限りと書かれた基準日)", () => {
   it.each([
@@ -49,6 +50,7 @@ describe("grantedMonths (額を受け取れる権利月)", () => {
     ["3月末のみ", "2,000円相当(3月末のみ)", [3, 9], [3]],
     ["日付のみ配布", "2,000円相当\n※12月20日のみ配布", [6, 12], [12]],
     ["年1回", "1,000円分 (年1回 9月末)", [3, 9], [9]],
+    ["ポイントの年1回", "5,000pt（年1回 9月末）\n1pt＝1円", [3, 9], [9]],
     ["贈呈する月の列挙", "1,500円相当\n※2月末・8月末に贈呈", [2, 5, 8, 11], [2, 8]],
     ["保有期間が1年", "3,000円相当\n注記\n注記\n保有期間は3月31日から翌年3月31日までの間とします", [3, 9], [3]],
     ["離れた注記の別の特典", "1,000円相当\n\n注記\n※抽選は9月末のみ", [3, 9], [3, 9]],

@@ -256,10 +256,12 @@ export function parsePublicBenefitFacts(value: unknown, code?: string): PublicBe
       const ast = record(structure.ast, ["take", "options"]);
       if (ast.take !== 1 || !Array.isArray(ast.options) || ast.options.length < 2 || ast.options.length > 8 ||
           facts.choice !== true || facts.holding !== false || facts.lottery !== false || facts.application !== false ||
-          facts.combination !== "unverified" || facts.valueStatus !== "unresolved" || facts.qualifiedAmount !== null) throw new Error("選択条件の適用範囲が不正です");
+          facts.combination !== "unverified") throw new Error("選択条件の適用範囲が不正です");
       for (const [index, value] of ast.options.entries()) {
         const option = record(value, ["ordinal", "listedYen", "notation"]);
+        // 選ぶ優待に額を付けるのは、どれを選んでも同じ額のときだけ。
         if (option.ordinal !== index + 1 || typeof option.listedYen !== "number" || !Number.isSafeInteger(option.listedYen) || option.listedYen <= 0 ||
+            (facts.qualifiedAmount !== null && facts.qualifiedAmount !== option.listedYen) ||
             !["相当", "分"].includes(option.notation as string)) throw new Error("掲載選択肢の値が不正です");
       }
     } else throw new Error("条件構造の状態が不正です");

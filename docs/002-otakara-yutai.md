@@ -29,7 +29,8 @@ services/otakara-yutai/
 │   ├── export-summary-tasks.ts         # 月次 ③要約タスク書き出し (要約は外部のクラウド LLM)
 │   ├── import-summary-results.ts       # ④LLM の結果を検証し short_summary/estimated_value を D1 反映 (既定 dry-run)
 │   ├── summary-tasks.ts / summary-import.ts  # ③④の純ロジック (タスク選定 / 結果検証)
-│   ├── estimated-value-guard.ts / private-path.ts / benefit-rows.ts  # 金額ガード / 置き場所ガード / D1 読み取り
+│   ├── grant-amount.ts / estimated-value-guard.ts / amount-reading.ts  # 金額: 表の整形 / 厳密判定 / 1回分の額の読み方
+│   ├── private-path.ts / benefit-rows.ts  # 置き場所ガード / D1 読み取り
 │   ├── benefit-key.ts / summary-contract.ts  # 上記が共有するキー生成・要約契約
 │   ├── yutai-full-import.ts            # fetch-yutai-full の取り込み本体 (純ロジック分離)
 │   ├── disclosure-update.ts            # 適時開示からの直近化: 読み手の結果の検証と計画 (純関数)
@@ -217,8 +218,8 @@ pnpm sync:monthly:core                                  # 利回り・権利月�
 - 行の由来は `public_facts` の版で分かる。適時開示を読んだ行は v8 で、出典に開示の番号・公表日時・
   原本の場所・本文の SHA を持つ。画面は v8 の行を「会社の適時開示」、それ以外を掲載サイトの情報として
   示し、銘柄詳細の「優待についての会社の発表」に、反映済みかどうかと原本への入口を並べる。
-- 金額は掲載サイトの行と同じ厳密判定 (`qualifyCompanyPerGrantValue`) だけで決める。保有期間で額が
-  分かれる優待・ポイント・割引券は `null` のまま (利回りに入れない)。
+- 金額は掲載サイトの行と同じ厳密判定 (`qualifyCompanyValue`) だけで決める。保有期間や
+  選ぶ物で額が変わる優待と、円の換算が書かれていないポイントは `null` のまま (利回りに入れない)。
 - 反映は共有の書き込み担当 (R2 の owner) を取り、開始の予約を残してから 1 社ずつ原子的に行う。
   途中で応答が分からなくなったら予約を残して止まる。**自動で送り直さない**。
 - 新しさの点検 (`ops_check` の `yutai_benefits`) は、「まだ読んでいない優待の開示」か「確認日を過ぎた
@@ -235,14 +236,19 @@ pnpm sync:monthly:core                                  # 利回り・権利月�
 空欄にして、画面には理由を出す。利回りの過大表示を避けるため、迷う形は空欄に倒す。
 
 **額の読み方** ([`grant-amount.ts`](../services/otakara-yutai/data-scripts/grant-amount.ts) →
-[`estimated-value-guard.ts`](../services/otakara-yutai/data-scripts/estimated-value-guard.ts))
+[`estimated-value-guard.ts`](../services/otakara-yutai/data-scripts/estimated-value-guard.ts) →
+[`amount-reading.ts`](../services/otakara-yutai/data-scripts/amount-reading.ts))
 
 - 単価と枚数は掛けた額にする。離れた行でも、単価が 1 種類で枚数の行が 1 つなら掛ける
   (「20枚」+「※1枚当たり500円相当」→ 10,000円)。
 - 総額と内訳が両方あるときは、計算が合う場合だけ総額 1 つとして読む (「3,000円相当(500円券×6枚)」)。
 - 単価だけの額、1 枚の額か全体の額か決まらない額、長く持つ株主だけの額、申込み・契約をした人だけの額、
   実施しない・まだ始まっていない優待の額、「100株ごとに」の額を多い株数の行に当てた額は入れない。
-- 概算 (約・≒)、選択、保有期間で分かれる額、付帯品つき、割引、抽選はこれまでどおり空欄。
+- 額だけの行 (「3,000円相当」) の後に続く品の一覧・使い方・申込みの説明は、額を変えない。「1円単位で利用可」
+  「カタログから 1 点を選択」「約 6 か月」のような語があるだけでは空欄にしない。
+- 選ぶ優待は、どれを選んでも同じ額のときだけ、その額を入れる。寄付の額は数えない。
+- ポイントは、「1ポイント=1円」のように円の換算が書かれているときだけ円で読む。
+- 概算 (約・≒)、選ぶ物や保有期間で変わる額、割引率、抽選、使うときに払う料金、届く月が分かれる額は空欄。
 
 **利回りに数える行** ([`yield-scope.ts`](../services/otakara-yutai/data-scripts/yield-scope.ts))
 
@@ -272,7 +278,7 @@ pnpm sync:monthly:core                                  # 利回りと点数を�
 
 変更・未要約の優待は、Linux/GitHub Actionsの毎日04:17 JSTの本文job終了後に最大60群ずつ通常CLIで処理する。通常は決定的compilerだけを使い、モデルは使用しない。意味判断が必要な群は明示した手動レビューの保存結果を同じ共有publisherへ渡す。旧Macの自動起動は廃止し、受入済みの固定Mac runtimeを自動更新しない。手順は[機械公開](mechanical-publishing.md)と[Mac月次手動](mac-monthly-manual.md)を参照。
 
-生成するのは `shortSummary` だけ。`estimatedValue` は既存の `qualifyCompanyPerGrantValue` で一意に認定できた企業提示の1回分額面だけを採用し、曖昧なものは理由とともにNULLを保持する。原文・受取条件と異なる単位付き数値、256字超、転載、内部ラベル、旧版結果を同じ共有契約で拒否する。通常再取込のcarryも同じ長さ・注記・文体・内部記号の契約を検査する。拒否された群は前値を保持し、未処理数を記録して非0終了する。private進捗で先頭の拒否群が後続を永久に妨げないようにする。
+生成するのは `shortSummary` だけ。`estimatedValue` は既存の `qualifyCompanyValue` で一意に認定できた企業提示の1回分額面だけを採用し、曖昧なものは理由とともにNULLを保持する。原文・受取条件と異なる単位付き数値、256字超、転載、内部ラベル、旧版結果を同じ共有契約で拒否する。通常再取込のcarryも同じ長さ・注記・文体・内部記号の契約を検査する。拒否された群は前値を保持し、未処理数を記録して非0終了する。private進捗で先頭の拒否群が後続を永久に妨げないようにする。
 
 契約`2026-12-26.15`の256字は重要条件を保持するための共有上限であり、DBの物理制約ではない。詳細は全文、一覧カードは既存の80字clipと省略記号で表示する。上限変更前の保存snapshot全7,728行では最長119字で、上限変更だけで既存要約を新たに有効扱いする行はない。この実測を未確認の旧長文の受入証明には用いず、新しい結果は現行taskから全共有検証を通す。
 

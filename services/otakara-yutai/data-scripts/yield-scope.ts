@@ -12,7 +12,8 @@
  * どちらも `yieldBenefit` で行を選び、`calcYutaiYield` で割る。
  */
 import { normalizeNumeric } from "./grant-amount.js";
-import { splitHeadedDescription, trustedCompanyYieldValue } from "./estimated-value-guard.js";
+import { minimumHoldingMonths, trustedCompanyYieldValue } from "./amount-reading.js";
+import { splitHeadedDescription } from "./estimated-value-guard.js";
 
 const DATE = String.raw`(?:([0-9]{4})\s*年\s*)?([0-9]{1,2})\s*月\s*(末日?|([0-9]{1,2})\s*日)`;
 /** 「※2026年9月末日・2027年3月末日限定」「※2026年12月末限り」「※2026年10月末のみの特別優待」。 */
@@ -52,13 +53,13 @@ export function isMultiYearGrant(description: string): boolean {
 
 /** 額の行とその前後だけを読む。長い注記にある、別の特典の月の限定を拾わない。 */
 function linesAroundAmount(text: string): string[] {
-  const lines = text.split("\n"), amount = lines.map((line) => /円\s*(?:相当|分|券)/.test(line));
+  const lines = text.split("\n"), amount = lines.map((line) => /円\s*(?:相当|分|券)|[0-9]\s*(?:ポイント|pt|マイル)/i.test(line));
   return lines.filter((_line, i) => amount[i - 1] || amount[i] || amount[i + 1]);
 }
 
 /**
  * 書かれた額を受け取れる権利月。月を限る記載が無ければ、その優待の権利月すべて。
- * 「2,000円相当(3月末のみ)」「※12月20日のみ配布」「(年1回 9月末)」「※2月末・8月末に贈呈」。
+ * 「2,000円相当(3月末のみ)」「※12月20日のみ配布」「5,000pt(年1回 9月末)」「※2月末・8月末に贈呈」。
  */
 export function grantedMonths(description: string, recordMonths: readonly number[]): number[] {
   const text = normalizeNumeric(splitHeadedDescription(description).body), found = new Set<number>();
@@ -72,37 +73,6 @@ export function grantedMonths(description: string, recordMonths: readonly number
   if (yearly !== null && yearly[1] === yearly[2]) found.add(Number(yearly[1]));
   const all = [...new Set(recordMonths)], limited = all.filter((month) => found.has(month));
   return limited.length === 0 ? all : limited;
-}
-
-/** 「【1年以上3年未満保有】」の見出し行。 */
-const HOLDING_HEAD = /^【[^】\n]*?(?:半年|[0-9]+\s*(?:年|[かカヵケヶ箇]?月))[^】\n]*】/gm;
-
-/** 見出し行が求める最短の保有月数。「3年未満」のように買ったばかりでもよい区分は 0。 */
-function requiredMonths(head: string): number {
-  const least = /(半年|([0-9]+)\s*(年|[かカヵケヶ箇]?月))[^、,・0-9]{0,6}?(?:以上|超)/.exec(head);
-  if (least === null) return 0;
-  return least[1] === "半年" ? 6 : Number(least[2]) * (least[3] === "年" ? 12 : 1);
-}
-
-/**
- * 額を受け取るのに要る最短の保有月数。条件の記載が無ければ 0。
- * 「長期保有者向け」とだけ書かれ、期間が読めないときは null。
- */
-export function minimumHoldingMonths(description: string): number | null {
-  const { heading, body } = splitHeadedDescription(description);
-  const text = normalizeNumeric(body), title = normalizeNumeric(heading ?? "");
-  const heads = [...text.matchAll(HOLDING_HEAD)];
-  // 「【3年未満保有】優待品はありません」の区分は、その区分の人が受け取れないので数えない。
-  const open = heads.filter((m) => !/ありません|対象外/.test(text.slice(m.index + m[0].length).trimStart().split("\n", 1)[0]));
-  if (heads.length > 0 && text.slice(0, heads[0].index).trim() === "") {
-    return open.length === 0 ? null : Math.min(...open.map((m) => requiredMonths(m[0])));
-  }
-  if (/長期/.test(title) && !/長期[^)）】]{0,8}あり/.test(title)) {
-    const stated = /(?:(半年)|([0-9]+)\s*(年|[かカヵケヶ箇]月))\s*以上/.exec(text);
-    if (stated === null) return null;
-    return stated[1] !== undefined ? 6 : Number(stated[2]) * (stated[3] === "年" ? 12 : 1);
-  }
-  return 0;
 }
 
 /** 利回りの分子に数える1行。`holdingMonths` は受け取るのに要る保有月数 (読めなければ Infinity)。 */

@@ -927,7 +927,7 @@ export function renderBenefitFacts(facts: PublicBenefitFacts | null, amount: num
     : facts.version === 3
     ? `掲載期間${facts.conditionStructure.ast.holdingPeriod}と${facts.conditionStructure.ast.benefit.kind === "coupon" ? `掲載額${facts.conditionStructure.ast.benefit.listedYen.toLocaleString("ja-JP")}円相当` : `施設入場招待券${facts.conditionStructure.ast.benefit.quantity}枚`}の対応（本人・株数・同じ株主番号での継続条件は未確認）`
     : facts.version === 2 && facts.conditionStructure.status === "literal_parsed"
-    ? `掲載一覧の${facts.conditionStructure.ast.options.length}選択肢から${facts.conditionStructure.ast.take}点を選択（選択肢の掲載額は評価額・合計額ではありません）`
+    ? `掲載一覧の${facts.conditionStructure.ast.options.length}選択肢から${facts.conditionStructure.ast.take}点を選択（${facts.qualifiedAmount === null ? "選択肢の掲載額は評価額・合計額ではありません" : "どれを選んでも掲載額は同じです"}）`
     : "構造は未解析です（記載がないと確認したものではありません）";
   return `<details><summary>適用条件・金額の根拠・出典</summary>
     <p>${termTip("掲載条件の対応", "掲載文から確実に対応づけた期間と特典、名簿の記載回数や選択点数を表示します。本人への適用・会社の公式確認・掲載額の合算を認めるものではありません。株主名簿は会社が株主の氏名や保有株数等を登録する名簿で、名義は登録された名前、連続記録は記録が途切れないことです。対応済み以外の複数の保有期間・株数段階・併用の構造は未解析です。")}: ${h(structure)}</p>

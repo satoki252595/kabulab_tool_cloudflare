@@ -18,7 +18,7 @@
  * 出る (`services/otakara-yutai/src/db/schema.ts` の定義)。`sanitizeEstimatedValue` は
  * 危険値の除去でしかなく、それ + 金額表現の存在だけでは tier-pick・選択肢摘み・
  * 利用価格一致などの LLM 誤読が company として載ってしまう (root bug)。そこで
- * 金額を入れるなら共有厳密判定 `qualifyCompanyPerGrantValue` の通過を別に求める
+ * 金額を入れるなら共有厳密判定 `qualifyCompanyValue` の通過を別に求める
  * (ルール1。full-import carry と同じ 1 関数)。`sanitizeEstimatedValue` 自体を
  * 変えないのは、移設で挙動不変としたガードの判定基準をこの変更で動かさないため。
  *
@@ -36,12 +36,9 @@
  */
 import type { D1BatchStatement } from "../../../src/shared/db/d1-http-client.js";
 import { z } from "../../../src/shared/zod-mini.js";
+import { qualifyCompanyValue } from "./amount-reading.js";
 import { benefitKey } from "./benefit-key.js";
-import {
-  extractYenAmounts,
-  qualifyCompanyPerGrantValue,
-  sanitizeEstimatedValue,
-} from "./estimated-value-guard.js";
+import { extractYenAmounts, sanitizeEstimatedValue } from "./estimated-value-guard.js";
 import {
   CONTRACT_VERSION_PATTERN,
   SUMMARY_CONTRACT_VERSION,
@@ -319,9 +316,9 @@ export function planSummaryImport(input: {
     }
     // company 採用は共有厳密判定の positive 認定が必須。sanitize を通っても
     // HOLD なら reject し、現行行を温存する (推定 escape なし)。
-    // 判定は carry (`planCarry`) と同じ `qualifyCompanyPerGrantValue`。
+    // 判定は carry (`planCarry`) と同じ `qualifyCompanyValue`。
     if (result.estimatedValue !== null) {
-      const q = qualifyCompanyPerGrantValue(row.description, result.estimatedValue, {
+      const q = qualifyCompanyValue(row.description, result.estimatedValue, {
         minShares: row.minShares,
         recordMonths: row.recordMonths,
       });
