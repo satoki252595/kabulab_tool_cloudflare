@@ -49,6 +49,13 @@
 - 書類一覧の `results[]` に `secCode`(証券コード5桁) と `edinetCode` が含まれる
   ため、**別途 EDINET コードリストを引かず** `secCode→core_stocks.code`
   (先頭4桁) で銘柄突合する。
+- 一覧の `secCode` が無い有報 (新規上場の直後・上場廃止の後) は、提出者の EDINET コードで
+  銘柄を引く。先に ① 銘柄マスタの逆引きを使い、無ければ取り込み済みの有報の提出者コードで
+  引く。1つの銘柄に決まらない会社は取り込まない (`loadAnnualFilerTickers`)。
+- 訂正有報の会計期末は、一覧の `periodEnd` が常に `null` のため書類名の対象期間から決める。
+  書類名が「訂正有価証券報告書」だけの書類は、CSV(type=5) の書類情報 (DEI) に書かれた会計期末を
+  使う。提出者と訂正対象の書類番号が一覧と一致することを条件とし、合わなければ取り込まない
+  (`services/edinet/document-period.ts`)。CSV の無い書類 (PDFだけの訂正) は対象外。
 - `filerName` / `submitDateTime` は取下げ等で `null` になり得る (実 API 確認済)。
 
 ## 受注開示の実地調査 (削除済みの一時スクリプト data-scripts/investigate*.ts と tmp/)

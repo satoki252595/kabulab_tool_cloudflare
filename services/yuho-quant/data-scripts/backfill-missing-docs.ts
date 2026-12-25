@@ -50,7 +50,7 @@ import type { EdinetDoc } from "../src/services/edinet/types.js";
 import { captureListSnapshot } from "../src/services/edinet/list-snapshot.js";
 import { recordReportedChanges } from "../src/services/edinet/reported-changes.js";
 import { isAnnualSecuritiesReport, isUnassignedEdinetSecCode } from "../src/services/edinet/types.js";
-import { loadEdinetTickerMap } from "../src/services/edinet/identity.js";
+import { loadAnnualFilerTickers } from "../src/services/edinet/identity.js";
 import { backupDocTextToNotion } from "../src/services/text-backup.js";
 import type { Database } from "../src/db/client.js";
 import { applyCompletionFilter, selectMissingDocs } from "../src/services/edinet/missing.js";
@@ -181,7 +181,7 @@ for (const date of dayTargets ? [...dayTargets.keys()] : eachDay(fromArg!, toArg
     effectiveExisting,
     codeToId,
     force,
-    await loadEdinetTickerMap(db, listed
+    await loadAnnualFilerTickers(db, listed
       .filter((doc) => isAnnualSecuritiesReport(doc) && isUnassignedEdinetSecCode(doc.secCode) && doc.edinetCode !== null)
       .map((doc) => doc.edinetCode!))
   );

@@ -382,6 +382,49 @@ describe("missing-docs raw-before-DB 契約", () => {
     }
   });
 
+  it("書類名に期間の無い訂正有報は、書類自身の会計期末で取り込み、CSV は1回だけ取る", async () => {
+    const restore = silenceConsole();
+    const { sqlite, db } = setupDb();
+    try {
+      setupParserBridges();
+      const text = vi.mocked(parseEdinetCsvZip)(Buffer.from(""));
+      const dei: Record<string, string> = {
+        CurrentPeriodEndDateDEI: "2025-03-31",
+        CurrentFiscalYearEndDateDEI: "2025-03-31",
+        TypeOfCurrentPeriodDEI: "FY",
+        AmendmentFlagDEI: "true",
+        EDINETCodeDEI: "E00001",
+        IdentificationOfDocumentSubjectToAmendmentDEI: "S100MISS1",
+      };
+      vi.mocked(parseEdinetCsvZip).mockReturnValue([
+        ...text,
+        ...Object.entries(dei).map(([name, value]) => ({ ...text[0], elementId: `jpdei_cor:${name}`, value })),
+      ]);
+      const { deps, download, record, tally } = setupDeps(sqlite);
+      const doc: EdinetDoc = {
+        ...annualDoc("S100MISA1"),
+        docTypeCode: "130",
+        formCode: "030001",
+        periodStart: null,
+        periodEnd: null,
+        docDescription: "訂正有価証券報告書",
+        parentDocID: "S100MISS1",
+      };
+      await processMissingDoc(db, deps, { doc, stockId: 11, force: false });
+      expect(tally).toEqual({ ingested: 1 });
+      expect(download.mock.calls).toEqual([["S100MISA1", 5], ["S100MISA1", 1]]);
+      expect(record.mock.calls.map(([args]) => [args.type, args.metadata.periodEnd])).toEqual([
+        [5, "2025-03-31"],
+        [1, "2025-03-31"],
+      ]);
+      expect(sqlite.prepare("SELECT period_end, doc_type_code FROM yuho_documents WHERE doc_id = 'S100MISA1'").get())
+        .toEqual({ period_end: "2025-03-31", doc_type_code: "130" });
+    } finally {
+      sqlite.close();
+      restore();
+    }
+  });
+
   it.each([5, 1])("type%s保管unknownは旧DB維持で停止し、次docを開始しない", async (failedType) => {
     const restore = silenceConsole();
     const { sqlite, db } = setupDb();

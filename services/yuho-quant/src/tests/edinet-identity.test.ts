@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ROOT } from "../../../../src/shared/db/tests/source-scan.js";
-import { loadEdinetTickerMap, resolveAnnualTicker } from "../services/edinet/identity.js";
+import { loadAnnualFilerTickers, loadEdinetTickerMap, resolveAnnualTicker } from "../services/edinet/identity.js";
 import { selectMissingDocs } from "../services/edinet/missing.js";
 import { edinetDocSchema, isAnnualSecuritiesReport } from "../services/edinet/types.js";
 import { isUnassignedEdinetSecCode, secCodeToTicker } from "../services/edinet/types.js";
@@ -76,5 +76,49 @@ describe("実646A有報の未割当00000", () => {
     expect(resolveAnnualTicker({...annual, withdrawalStatus: "1"}, map)).toBeNull();
     expect(resolveAnnualTicker({...annual, docInfoEditStatus: "1"}, map)).toBeNull();
     expect(resolveAnnualTicker({...annual, disclosureStatus: "1"}, map)).toBeNull();
+  });
+});
+
+describe("① の逆引きに無い提出者", () => {
+  // 上場廃止で ① から外れ、一覧の証券コードも空になった会社。銘柄は取り込み済みの有報から引く (合成)。
+  function dbWithPastReports(mirror: [string, string][], past: [string, string][]) {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(`CREATE TABLE jss_notion_pages (code TEXT NOT NULL, db TEXT NOT NULL, page_id TEXT NOT NULL, PRIMARY KEY(db, code));
+      CREATE TABLE core_stocks (id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE);
+      CREATE TABLE yuho_documents (id INTEGER PRIMARY KEY, stock_id INTEGER NOT NULL, edinet_code TEXT NOT NULL)`);
+    for (const [edinetCode, ticker] of mirror) {
+      sqlite.prepare("INSERT INTO jss_notion_pages VALUES (?, 'stock_master_by_edinet', ?)").run(edinetCode, ticker);
+    }
+    for (const [edinetCode, ticker] of past) {
+      sqlite.prepare("INSERT OR IGNORE INTO core_stocks (code) VALUES (?)").run(ticker);
+      sqlite.prepare("INSERT INTO yuho_documents (stock_id, edinet_code) SELECT id, ? FROM core_stocks WHERE code = ?")
+        .run(edinetCode, ticker);
+    }
+    const queries: string[] = [];
+    const db = drizzle(async (query, params, method) => {
+      queries.push(query);
+      const rows = sqlite.prepare(query).all(...params as (string | number | null)[]).map((row) => Object.values(row));
+      return { rows: method === "get" ? rows[0] : rows };
+    });
+    return { db, queries };
+  }
+
+  it("過去の有報が1つの銘柄にだけ付いていれば、その銘柄にする", async () => {
+    const { db } = dbWithPastReports([], [["E00001", "1001"], ["E00001", "1001"], ["E00002", "1002"]]);
+    expect(await loadAnnualFilerTickers(db, ["E00001", "E00001", "E00009"])).toEqual(new Map([["E00001", "1001"]]));
+  });
+
+  it("過去の有報が2つの銘柄に付いている提出者は決めない", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { db } = dbWithPastReports([], [["E00001", "1001"], ["E00001", "1002"]]);
+    expect(await loadAnnualFilerTickers(db, ["E00001"])).toEqual(new Map());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("E00001"));
+    warn.mockRestore();
+  });
+
+  it("① にある提出者は ① を使い、過去の有報を調べない", async () => {
+    const { db, queries } = dbWithPastReports([["E00001", "1001"]], [["E00001", "1002"]]);
+    expect(await loadAnnualFilerTickers(db, ["E00001"])).toEqual(new Map([["E00001", "1001"]]));
+    expect(queries.some((query) => query.includes("yuho_documents"))).toBe(false);
   });
 });

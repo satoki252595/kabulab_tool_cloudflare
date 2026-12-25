@@ -61,7 +61,8 @@ import {
   extractTextSections,
   type TextParseStatus,
 } from "./edinet/text-sections.js";
-import { resolveReportPeriodEnd, parseSubmitDateTime, type EdinetDoc } from "./edinet/types.js";
+import { parseSubmitDateTime, type EdinetDoc } from "./edinet/types.js";
+import { resolvePeriodEnd } from "./edinet/document-period.js";
 import { reportedDocumentMetadata, reportedStandaloneHold, assertReportedDocumentUsable, ReportedDocumentHoldError, reportedDocumentAtomicGuard } from "./edinet/reported-changes.js";
 
 // 受注開示判定の語はパーサと単一定義を共有 (RX_ORDER_KEYWORD)。CSV(type=5)
@@ -94,7 +95,7 @@ interface IngestDetails {
   overseasFactCount: number;
   /** 定性セクションの抽出結果 (CSV のみ・追加ダウンロードなし)。 */
   textSectionCount: number;
-  /** 確定した会計期末 (訂正有報は docDescription から導出)。不明時 null */
+  /** 確定した会計期末 (訂正有報は書類名か書類自身の記載から)。不明時 null */
   periodEnd: string | null;
 }
 export type IngestResult = IngestDetails & ({
@@ -282,10 +283,17 @@ export async function ingestDocument(
       periodEnd: null,
     };
   }
-  // 訂正有報(130)は一覧の periodEnd が null。docDescription 記載の対象期間
-  // (EDINET 自身の記載) から会計期末を確定する。確定不能なら明示スキップ。
-  const periodEnd = resolveReportPeriodEnd(doc);
-  if (!periodEnd) {
+  // raw-before-DB 契約: archiveToNotion=false は未対応。書類の取得も DB 書込も
+  // する前に明示 STOP する。既存 cache の早期 skip・meta 不備は上で return 済み。
+  if (!archiveToNotion) {
+    throw new Error(
+      `[ingest] archiveToNotion=false は未対応のため DB 書込の前に STOP します (raw-before-DB 契約): docID=${doc.docID}`
+    );
+  }
+  // 訂正有報(130)は一覧の periodEnd が null。書類名に書かれた対象期間、無ければ
+  // 書類自身の記載から会計期末を確定する。確定不能なら明示スキップ。
+  const period = await resolvePeriodEnd(doc, { downloadDocument, recordEdinetZip });
+  if (period === null) {
     console.warn(
       `[ingest] skip(period-unknown) docID=${doc.docID} ${doc.filerName} desc="${doc.docDescription ?? ""}"`
     );
@@ -301,14 +309,7 @@ export async function ingestDocument(
     };
   }
 
-  // raw-before-DB 契約: archiveToNotion=false は未対応。DB 書込の前に明示
-  // STOP する (書込も fetch もしない)。既存 cache の早期 skip・meta 不備・
-  // period 不明は上で return 済みのためここには来ない。
-  if (!archiveToNotion && needDbWork) {
-    throw new Error(
-      `[ingest] archiveToNotion=false は未対応のため DB 書込の前に STOP します (raw-before-DB 契約): docID=${doc.docID}`
-    );
-  }
+  const { periodEnd } = period;
   const sourceMetadata = edinetArchiveMetadata(doc, periodEnd);
 
   // 1) 軽量な CSV で受注・海外売上 開示の有無を確定。どちらも無ければ重い XBRL を
@@ -324,8 +325,8 @@ export async function ingestDocument(
   let overseasOmission: ReturnType<typeof parseOverseasData>["omission"];
   let overseasOmissionJson: string | null = null;
 
-  const csvZip = await downloadDocument(doc.docID, 5);
-  const csvFetchedAt = new Date().toISOString();
+  const csvZip = period.csv === null ? await downloadDocument(doc.docID, 5) : period.csv.zip;
+  const csvFetchedAt = period.csv === null ? new Date().toISOString() : period.csv.fetchedAt;
   let hasOrderKeyword = false;
   let hasOverseasKeyword = false;
   let csvError = false;
