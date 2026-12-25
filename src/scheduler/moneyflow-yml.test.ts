@@ -35,3 +35,15 @@ it("両producerは旧rateで直列取得し、別joinが同run両summaryの正�
   expect(readFileSync(new URL("../../.github/workflows/stock-sync.yml", import.meta.url), "utf8")
     .split("  moneyflow:\n")[1]).toContain("    permissions:\n      actions: read");
 });
+
+it("株価取込から連鎖した業種別集計へ、親の予定日時を渡さない", () => {
+  // GitHub は、呼ばれた側が宣言していない名前も、親の workflow_dispatch の入力で埋める
+  // (2026-12-25 の実行ログで確認)。予定日時が付くとCLIが「independent専用」で止める。
+  const env = yml.split("\nenv:\n")[1].split("\njobs:\n")[0];
+  expect(env).toContain("SCHEDULED_DATE: ${{ inputs.only != 'sector-turnover' && inputs.scheduled_date || '' }}");
+  expect(env).toContain("SCHEDULED_AT: ${{ inputs.only != 'sector-turnover' && inputs.scheduled_at || '' }}");
+  expect(yml.match(/inputs\.scheduled_(?:date|at)/g)).toHaveLength(2);
+  const chained = readFileSync(new URL("../../.github/workflows/stock-sync.yml", import.meta.url), "utf8").split("  moneyflow:\n")[1];
+  expect(chained).toContain("      only: sector-turnover\n");
+  expect(readFileSync(new URL("../../scripts/moneyflow/ingest.ts", import.meta.url), "utf8")).toContain('!process.argv.includes("--only=independent")');
+});
