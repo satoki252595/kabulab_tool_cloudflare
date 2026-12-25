@@ -48,9 +48,10 @@ import { and, eq, isNotNull, notInArray, sql } from "drizzle-orm";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { toD1BatchStatements } from "../../../src/shared/db/d1-http-client.js";
 import { activeEquityCondition } from "../../../src/shared/db/active-equity.js";
-import { stockFinancials, stocks, yutaiBenefits, yutaiGenres } from "../src/db/schema.js";
+import { stockFinancials, stocks, yutaiBenefits } from "../src/db/schema.js";
 import { qualifyCompanyValue } from "./amount-reading.js";
 import { type AtomicBatchSender, snapshotStockPreimages } from "./atomic-apply.js";
+import { benefitGenre } from "./benefit-genre.js";
 import { benefitKey } from "./benefit-key.js";
 import { checkSummary, isSummaryNumbersGrounded, missingSummaryConditions } from "./summary-contract.js";
 import { buildPublicBenefitFacts } from "./public-facts.js";
@@ -58,6 +59,7 @@ import { parsePublicBenefitFacts } from "../src/public-facts.js";
 import { assertBenefitSchedule, assertRecordMonth } from "../src/record-date.js";
 import { limitedRecordDate, writtenRecordDate } from "./yield-scope.js";
 import { headedDescription, splitHeadedDescription } from "./estimated-value-guard.js";
+import { genreIdOf, syncGenres } from "./genres.js";
 
 /**
  * carry/group キー用の本文。headed 保存形の見出し行を落として比べるので、
@@ -130,55 +132,6 @@ export type YutaiFullImportDb = BaseSQLiteDatabase<"async", unknown, Record<stri
  * に収まる。これを割るのは取得側の異常とみなす。
  */
 export const MIN_YUTAI_COVERAGE_PERCENT = 95;
-
-// ジャンルマッピング（minkabuのカテゴリ名→slug）
-export const GENRE_SLUG_MAP: Record<string, string> = {
-  "食事券": "dining", "食品": "food", "飲料": "food", "お米": "rice",
-  "交通・旅行": "travel", "旅行": "travel", "交通": "travel",
-  "スポーツ": "leisure", "レジャー施設": "leisure", "娯楽": "leisure", "映画": "leisure",
-  "美容": "beauty", "ファッション": "beauty", "化粧品": "beauty",
-  "暮らし": "living", "日用品": "living", "住まい": "living",
-  "ギフトカード": "gift-card", "ギフト券": "gift-card",
-  "QUOカード": "quo-card", "クオカード": "quo-card",
-  "金券": "voucher", "商品券": "voucher",
-  "カタログギフト": "catalog", "特産品": "catalog",
-  "ポイント": "point",
-  "金融": "financial", "銀行": "financial", "保険": "financial", "証券": "financial",
-  "クレジット": "financial", "リース": "financial", "FX": "financial", "信託": "financial",
-  "医療": "medical", "介護": "medical", "ヘルスケア": "medical",
-  "社会貢献": "social", "寄付": "social",
-};
-
-export function guessGenreSlug(title: string | null, description: string): string {
-  const text = [title, description].filter((part) => part !== null).join(" ");
-  for (const [keyword, slug] of Object.entries(GENRE_SLUG_MAP)) {
-    if (text.includes(keyword)) return slug;
-  }
-  if (text.match(/食|グルメ|弁当|菓子/)) return "food";
-  if (text.match(/割引券|優待券|施設利用/)) return "voucher";
-  if (text.match(/自社製品|自社商品/)) return "living";
-  return "other";
-}
-
-/** ジャンル。slug で upsert する (消さない)。 */
-export const YUTAI_GENRES: { name: string; slug: string; description: string }[] = [
-  { name: "食品・飲料", slug: "food", description: "食品、飲料、食料品" },
-  { name: "食事券・外食", slug: "dining", description: "食事券、外食割引、レストラン" },
-  { name: "お米", slug: "rice", description: "お米、米関連" },
-  { name: "交通・旅行", slug: "travel", description: "交通、旅行、航空、鉄道" },
-  { name: "レジャー・娯楽", slug: "leisure", description: "スポーツ、レジャー、映画、娯楽" },
-  { name: "美容・ファッション", slug: "beauty", description: "化粧品、衣料品、ファッション" },
-  { name: "暮らし・住まい", slug: "living", description: "日用品、住居関連、自社製品" },
-  { name: "ギフトカード", slug: "gift-card", description: "ギフトカード" },
-  { name: "QUOカード", slug: "quo-card", description: "QUOカード" },
-  { name: "金券・商品券", slug: "voucher", description: "金券、商品券、割引券" },
-  { name: "カタログギフト", slug: "catalog", description: "カタログギフト、特産品" },
-  { name: "ポイント", slug: "point", description: "ポイントサービス" },
-  { name: "金融サービス", slug: "financial", description: "銀行、証券、保険、金融サービス" },
-  { name: "医療・介護", slug: "medical", description: "医療、介護、ヘルスケア" },
-  { name: "社会貢献", slug: "social", description: "社会貢献、寄付" },
-  { name: "その他", slug: "other", description: "その他の株主優待" },
-];
 
 /** 退避した解釈 (要約取り込みの産物)。key は銘柄コード + 文言 + 株数 + 権利月。 */
 type CarriedInterpretation = {
@@ -473,17 +426,17 @@ export async function importYutaiFull(
   // 母集団と is_yutai を 1 回で引く。1 コードずつ引く形 (約 1,600 往復) にしない。
   // rows_read は is_active の索引で母集団の行数ぶん (本番 2026-09-14 で 3,700)。
   const universe = await db
-    .select({ id: stocks.id, code: stocks.code, isYutai: stocks.isYutai })
+    .select({ id: stocks.id, code: stocks.code, isYutai: stocks.isYutai, industry: stocks.sector33 })
     .from(stocks)
     .where(activeEquityCondition());
   const universeByCode = new Map(universe.map((s) => [s.code, s]));
 
-  const targets: { data: StockYutaiData; stockId: number; wasYutai: boolean }[] = [];
+  const targets: { data: StockYutaiData; stockId: number; wasYutai: boolean; industry: string | null }[] = [];
   const outOfUniverse: string[] = [];
   for (const data of allData) {
     const stock = universeByCode.get(data.code);
     if (stock === undefined) outOfUniverse.push(data.code);
-    else targets.push({ data, stockId: stock.id, wasYutai: stock.isYutai });
+    else targets.push({ data, stockId: stock.id, wasYutai: stock.isYutai, industry: stock.industry });
   }
   console.info(
     `  取り込み先の銘柄: ${targets.length}件 / 母集団 (active かつ equity) に無く飛ばす: ${outOfUniverse.length}件`,
@@ -549,12 +502,7 @@ export async function importYutaiFull(
   // (`planCarry` の plannedKeys)、表ローカル月を持たない優待はここで HOLD になる。
   const planned = targets.map((t) => {
     const { rows, heldBenefits } = benefitRowsOf(t.data);
-    return {
-      ...t,
-      genreSlug: guessGenreSlug(t.data.category, t.data.benefits.map((b) => b.description).join(" ")),
-      rows,
-      heldBenefits,
-    };
+    return { ...t, rows, heldBenefits };
   });
   // 合成キー → 表見出し (同一文言が複数表にある銘柄は全見出しで走査)。
   // 同時に (銘柄, 文言) の recipient 群も作る (判定 context 用。単一行禁止)。
@@ -694,27 +642,9 @@ export async function importYutaiFull(
     return db.delete(yutaiBenefits).where(ids === undefined ? eq(yutaiBenefits.stockId, stockId) :
       and(eq(yutaiBenefits.stockId, stockId), notInArray(yutaiBenefits.id, ids)));
   };
-  // ジャンルは slug で upsert し、消さない。母集団外の優待行が genre_id で参照しており
-  // (外部キー ON DELETE no action)、id も変えない。
-  const genreIds = new Map<string, number>();
-  for (const g of YUTAI_GENRES) {
-    const [row] = await db
-      .insert(yutaiGenres)
-      .values(g)
-      .onConflictDoUpdate({
-        target: yutaiGenres.slug,
-        set: { name: g.name, description: g.description },
-      })
-      .returning({ id: yutaiGenres.id });
-    genreIds.set(g.slug, row.id);
-  }
+  const genreIds = await syncGenres(db);
 
   for (const p of planned) {
-    const genreId = genreIds.get(p.genreSlug);
-    if (genreId === undefined) {
-      throw new Error(`ジャンル ${p.genreSlug} が YUTAI_GENRES にありません`);
-    }
-
     // 同じ銘柄の旧行削除・全新行・flag を1batchへまとめる。
     // INSERTが途中で失敗しても、旧行とflagを部分破壊しない。
     const builders: Parameters<typeof toD1BatchStatements>[0] = [
@@ -733,11 +663,13 @@ export async function importYutaiFull(
       const carriedDate = carriedRecordDates.get(key);
       // 引き継いだ行の額は、いまの規則で読んだ公開条件の額に揃える。規則が読めなかった頃の空欄を残さない。
       const amount = previous === undefined || (previous.shortSummary === null && previous.estimatedValue === null) ? null : publicFacts.qualifiedAmount;
+      const shortSummary = previous === undefined ? null : previous.shortSummary;
+      const genre = benefitGenre({ code: p.data.code, description: r.description, summary: shortSummary, industry: p.industry });
       builders.push(db.insert(yutaiBenefits).values({
         stockId: p.stockId,
-        genreId,
+        genreId: genreIdOf(genreIds, genre.slug),
         description: r.description,
-        shortSummary: previous === undefined ? null : previous.shortSummary,
+        shortSummary,
         publicFacts,
         minShares: r.minShares,
         recordMonth: r.recordMonth,

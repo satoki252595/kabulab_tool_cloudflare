@@ -33,12 +33,9 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
 import {
-  GENRE_SLUG_MAP,
   MIN_YUTAI_COVERAGE_PERCENT,
-  YUTAI_GENRES,
   benefitRowsOf,
   carryKey,
-  guessGenreSlug,
   importYutaiFull,
   planCarry,
   type CarrySourceRow,
@@ -49,6 +46,7 @@ import { ROOT } from "../../../../src/shared/db/tests/source-scan.js";
 import type { D1BatchStatement } from "../../../../src/shared/db/d1-http-client.js";
 import { scoreStock } from "../../../../src/shared/scoring.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
+import { YUTAI_GENRES } from "../../data-scripts/genres.js";
 import type { AtomicBatchSender } from "../../data-scripts/atomic-apply.js";
 import { RAW34TEXT } from "./raw34-excerpts.js";
 import { buildDisclosureBenefitFacts, buildPublicBenefitFacts } from "../../data-scripts/public-facts.js";
@@ -1458,13 +1456,26 @@ describe("importYutaiFull の post-image 利回り追随", () => {
   });
 });
 
-describe("ジャンル", () => {
-  it("guessGenreSlug が返しうる slug はすべて YUTAI_GENRES にある", () => {
-    const slugs = new Set(YUTAI_GENRES.map((g) => g.slug));
-    for (const slug of Object.values(GENRE_SLUG_MAP)) expect(slugs.has(slug), slug).toBe(true);
-    // キーワード表に無い文言で通る分岐 (food / voucher / living / other)
-    for (const text of ["架空の菓子", "架空の優待券", "架空の自社製品", "架空"]) {
-      expect(slugs.has(guessGenreSlug(text, "")), text).toBe(true);
-    }
+describe("分野", () => {
+  it("会社に1つではなく行ごとに決め、引き継いだ説明文と業種も手がかりにする", async () => {
+    captureConsole();
+    const { id, code } = HELD[0];
+    sqlite.prepare("UPDATE core_stocks SET sector33 = '食料品' WHERE id = ?").run(id);
+    // 「株主優待券」だけでは何の券か決まらない。引き継ぐ説明文に使い道がある行だけ食事になる。
+    const ticket = headedDescription("株主優待券", "1,000円分×2枚");
+    sqlite.prepare("INSERT INTO yutai_benefits (stock_id, genre_id, description, short_summary, min_shares, record_month) VALUES (?, 1, ?, '飲食店で使える優待券1,000円分2枚', 300, 3)").run(id, ticket);
+    const benefit = (heading: string, description: string, minShares: number, month: number) => ({ minShares, description, notes: "", localRecordMonths: [month], heading });
+    const data: StockYutaiData = { ...fetched(code), category: "QUOカード", benefits: [
+      benefit("QUOカード", "500円分", 100, 3), benefit("自社製品", "3,000円相当", 100, 9), benefit("株主優待券", "1,000円分×2枚", 300, 3), benefit("株主優待券", "1,000円分×2枚", 500, 3)] };
+
+    await importYutaiFull(db, [...HELD.slice(1).map((s) => fetched(s.code)), data], makeAtomicSender().sender);
+
+    const rows = sqlite.prepare("SELECT g.slug, b.min_shares, b.record_month, b.short_summary FROM yutai_benefits b JOIN yutai_genres g ON g.id = b.genre_id WHERE b.stock_id = ? ORDER BY b.min_shares, b.record_month").all(id);
+    expect(rows).toEqual([
+      { slug: "quo-card", min_shares: 100, record_month: 3, short_summary: null },
+      { slug: "food", min_shares: 100, record_month: 9, short_summary: null },
+      { slug: "dining", min_shares: 300, record_month: 3, short_summary: "飲食店で使える優待券1,000円分2枚" },
+      { slug: "voucher", min_shares: 500, record_month: 3, short_summary: null },
+    ]);
   });
 });

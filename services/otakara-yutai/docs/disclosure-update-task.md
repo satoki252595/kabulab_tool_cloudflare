@@ -3,7 +3,7 @@
 > 002 お宝優待の優待の行を、会社の適時開示を読んで直すための仕様。読むのは外部の
 > エージェント (LLM)、確かめて書くのは `data-scripts/disclosure-update.ts` と
 > `data-scripts/update-from-disclosures.ts`。規則を変えたら両方の
-> `DISCLOSURE_CONTRACT_VERSION` を上げる (いま `2026-12-26.3`)。
+> `DISCLOSURE_CONTRACT_VERSION` を上げる (いま `2026-12-26.4`)。
 
 ## 渡されるもの
 
@@ -72,7 +72,7 @@
 // 架空の例 (実在の会社・開示ではない)
 {
   "taskId": "read の taskId をそのまま",
-  "contractVersion": "2026-12-26.3",
+  "contractVersion": "2026-12-26.4",
   "stockCode": "1299",
   "reviews": [
     { "tdnetId": "9999999", "outcome": "reflected",
@@ -102,7 +102,7 @@
 |---|---|
 | `keep` / `finish` / `remove` | いまの行の id を、必ずどれか 1 つに入れる |
 | `finish[].lastRecordDate` | 最後の基準日 (`YYYY-MM-DD`)。その開示の `recheckOn` は、この日の翌日以降 |
-| `genre` | `food` 食品・飲料 / `dining` 食事券 / `rice` お米 / `travel` 交通・旅行 / `leisure` レジャー / `beauty` 美容・衣料 / `living` 日用品・自社製品 / `gift-card` ギフトカード・デジタルギフト / `quo-card` QUOカード・QUOカードPay / `voucher` 金券・商品券・割引券 / `catalog` カタログギフト / `point` ポイント / `financial` 金融 / `medical` 医療・介護 / `social` 寄付 / `other` その他 |
+| `genre` | もらえる物の分野。下の「分野の選びかた」から 1 つ |
 | `heading` | 優待の種類の名前。本文にある言葉で 60 字まで |
 | `minShares` | その段の下の株数。本文に「N株」とある数 |
 | `schedule[].from` | この内容が最初に使われる基準日。月末は実際の日 (2027 年 2 月末なら `2027-02-28`) |
@@ -111,6 +111,27 @@
 | `fromQuote` | いつの基準日から始まるか分かる箇所 |
 | `sharesValidFrom` | 分割・併合の後の株数なら効力発生日、そうでなければ `null` |
 | `reason` | 何がどう変わるかを 1 文で |
+
+### 分野の選びかた
+
+投資を始めたばかりの人が「この分野の一覧にあるはず」と思うものを選ぶ。
+
+| 記号 | 入れるもの |
+|---|---|
+| `food` / `rice` | 食品・飲み物・お菓子・お酒 / お米・おこめ券 |
+| `dining` | 食事券、飲食店で使う割引券、ジェフグルメカード |
+| `travel` / `leisure` | 乗車券・航空券・宿泊・旅行 / 映画・観戦・施設の入場・スポーツ・見学会 |
+| `beauty` / `living` | 化粧品・衣料品 / 日用品・カレンダー・食べ物以外の自社製品 |
+| `quo-card` / `gift-card` | QUOカード・QUOカードPay / デジタルギフト・電子マネー・図書カード |
+| `point` / `catalog` | ポイント・マイル / カタログや優待品から選ぶもの、特産品 |
+| `voucher` | 買い物やサービスの割引券・商品券・優待価格での販売。服の店の割引券もここ |
+| `financial` / `medical` | 金利・手数料・暗号資産 / 健診・介護 |
+| `social` / `other` | 受け取り方が寄付だけのもの / 宝くじ・会員資格など、どれにも入らないもの |
+
+- 選べる優待は、先に書かれている品の分野にする。
+- 「株主優待券」のように中身が分からない名前は、何に使う券かで選ぶ (飲食店なら `dining`)。
+- 「QUOカード」「お食事券」のように `heading` の品名だけで決まるときは、検証が規則
+  (`benefit-genre.ts`) の分野に揃え、違っていれば「要確認」に出す。
 
 ### 引用のしかた
 

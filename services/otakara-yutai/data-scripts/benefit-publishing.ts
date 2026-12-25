@@ -3,7 +3,7 @@
  *
  *   1. 更新前の全列と計画を Notion に保管し、読み戻して一致を確かめる
  *   2. 共有 writer を取り、保管した更新前と今の行が同じことをもう一度確かめる
- *   3. 会社ごとに 1 送信で書く (更新前と 1 列でも違えば、その会社は何も書かれない)
+ *   3. 分野の名前と説明を揃え、会社ごとに 1 送信で書く (更新前と 1 列でも違えば、その会社は何も書かれない)
  *   4. 読み戻して計画どおりか確かめ、更新後も保管してから writer を閉じる
  *
  * 応答が不明なときは writer を開けたまま止め、自動では再送しない。
@@ -19,6 +19,7 @@ import { recordPrimaryData, verifyArchivedAttachments } from "../../../src/share
 import { currentPublishingWriter, publishingReadOnly, withSharedPublishingWriter } from "../../../scripts/mechanical-publishing/shared-writer.js";
 import { yutaiBenefits, yutaiGenres } from "../src/db/schema.js";
 import { applyAtomicBatches, snapshotStockPreimages, type StockBatch, type StockPreimage } from "./atomic-apply.js";
+import { syncGenres } from "./genres.js";
 import { fetchYieldInputs } from "./recompute-yields.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
 
@@ -98,6 +99,7 @@ export async function publishBenefitChanges(db: YutaiFullImportDb, job: BenefitP
       return job.buildBatches(snapshotStockPreimages(await fetchYieldInputs(db, job.stockIds), job.stockIds));
     });
     const publication = await writer.reserve("yutai-source-import", { kind: job.kind, runId }, JSON.stringify({ runId, inputPageId, plans: job.input.plans }));
+    await syncGenres(db);
     await applyAtomicBatches(createD1HttpBatchSender(), batches);
     const after = await publishingReadOnly(() => loadBenefits(db, job.stockIds));
     saveLocal("post.json", after);
