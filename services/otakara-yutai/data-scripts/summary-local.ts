@@ -47,10 +47,12 @@ import { benefitKey } from "./benefit-key.js";
 import { loadBenefitRows, openOtakaraD1 } from "./benefit-rows.js";
 import { evaluateCompanyValue } from "./public-facts.js";
 import { splitHeadedDescription } from "./estimated-value-guard.js";
+import { compileHeadedSummary } from "./headed-summary.js";
 import { applyImportAtomically } from "./import-summary-results.js";
 import { assertNotCommittable } from "./private-path.js";
 import { SummaryResult, planSummaryImport, type ImportPlan } from "./summary-import.js";
 import { checkSummary, isSummaryNumbersGrounded, missingSummaryConditions, SUMMARY_CONTRACT_VERSION } from "./summary-contract.js";
+import { summaryItemIssues } from "./summary-items.js";
 import {
   parseTaskFile,
   selectSummaryTasks,
@@ -177,10 +179,24 @@ export function companyValue(task: SummaryTask): {
   return evaluateCompanyValue(task.description, context);
 }
 
-export const DETERMINISTIC_SUMMARY_RULE = "simple-face-value-one-of-holding-record-tier-shipping-admission-point-exchange-v26";
+export const DETERMINISTIC_SUMMARY_RULE = "simple-face-value-one-of-holding-record-tier-shipping-admission-point-exchange-headed-item-v27";
+
+/**
+ * 決定的な要約。全文を固定した定型句を先に見て、当たらなければ見出しの品名と本文の量を並べる。
+ * どちらにも当たらなければ null (保留。推測で埋めない)。
+ */
+export function compileSimpleSummary(task: SummaryTask): SummaryResult | null {
+  const literal = compileLiteralSummary(task);
+  // 何がもらえるかが抜けた定型句は取込で落ちる。見出しの品名を使うほうへ回す。
+  if (literal !== null && summaryItemIssues(task.description, literal.shortSummary, task.stockName).length === 0) return literal;
+  const headed = compileHeadedSummary(task.description);
+  // 額は説明文からではなく、掲載文と受取条件の共有判定だけで決める。
+  return headed === null ? null : SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
+    shortSummary: headed.text, estimatedValue: companyValue(task).value });
+}
 
 /** 対応する種類＋額面・全文1点選択・全文対応の期間/名簿条件を定型化する。未対応条件を削らない。 */
-export function compileSimpleSummary(task: SummaryTask): SummaryResult | null {
+function compileLiteralSummary(task: SummaryTask): SummaryResult | null {
   const arclands = compileArclandsOfficialLiteral(task.description);
   if (arclands !== null) {
     const amount = companyValue(task);
@@ -337,9 +353,14 @@ export function compileSimpleSummary(task: SummaryTask): SummaryResult | null {
     return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
       shortSummary: admission, estimatedValue: null });
   }
-  const choice = parseBenefitChoiceStructure(task.description);
-  if (choice.status === "literal_parsed") return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
-    shortSummary: "優待を1点選択", estimatedValue: null });
+  // 全行が「番号、品名 額」と確かめられた選択制だけ。掲載順のまま並べ、選択肢の額は評価額にしない。
+  if (parseBenefitChoiceStructure(task.description).status === "literal_parsed") {
+    const options = splitHeadedDescription(task.description).body.normalize("NFKC").trim().split("\n").slice(1)
+      .map(line => line.replace(/^[1-8]、[ \t]*/, "").replace(/[ \t]+/g, " "));
+    const shortSummary = `${options.join("、")}から1点選択`;
+    return checkSummary(shortSummary).length > 0 ? null : SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
+      shortSummary, estimatedValue: null });
+  }
   const holding = parseBenefitHoldingStructure(task.description);
   if (holding !== null) return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
     shortSummary: holding.ast.benefit.kind === "coupon" ? "半年以上保有・クーポン優待" : `1年以上保有・施設入場招待券${holding.ast.benefit.quantity}枚`,
@@ -565,18 +586,21 @@ export async function runLocalSummary(options: LocalOptions, deps: LocalDependen
     if (!parsed.success) throw new Error("invalid_progress");
     cursor = parsed.data.cursor;
   }
+  // `--retask-keys` で明示した作り直しは、いまの要約が契約どおりでも選び直す。
+  const explicit = reviewed === undefined ? {}
+    : { retaskKeys: new Set(reviewed.tasks.filter(task => task.reason === "rework").map(task => task.taskId)) };
   const readSelectedRows = () => publishingReadOnly(async () => {
     const current = await deps.loadRows(reviewed?.codes);
     if (reviewed !== undefined) {
       readReviewedInput(options);
-      const currentTasks = selectSummaryTasks(current);
+      const currentTasks = selectSummaryTasks(current, explicit);
       if (!current.every(row => reviewed.codes.includes(row.stockCode)) || reviewed.tasks.some(task =>
         !currentTasks.some(candidate => isDeepStrictEqual(candidate, task)))) throw new Error("reviewed_input_stale_or_inactive");
     }
     return current;
   });
   const rows = await readSelectedRows();
-  const allTasks = selectSummaryTasks(rows);
+  const allTasks = selectSummaryTasks(rows, explicit);
   if (allTasks.length === 0)
     return {
       selected: 0,

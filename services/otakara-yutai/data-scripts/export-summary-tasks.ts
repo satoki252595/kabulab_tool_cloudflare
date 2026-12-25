@@ -9,11 +9,12 @@
  * 対象 (単位は `(銘柄コード, 掲載文)`):
  *   - missing: `short_summary` が NULL の行がある (新規・掲載文が変わった行を含む)
  *   - contract_violation: 既存の要約が `summary-contract.ts` に違反する
- *   - rework: `--retask-keys` で指定した内容キー (契約上有効だが内容が誤りの
- *     要約の作り直し。監査で見つけた別群貼り付け・tier 違いの修復用)
+ *   - rework: 条件・数字・品名か量が掲載文と合わない既存の要約と、`--retask-keys` で
+ *     指定した内容キー (契約上有効だが内容が誤りの要約の作り直し。監査で見つけた
+ *     別群貼り付け・tier 違いの修復用)
  *
  * 実行:
- *   pnpm yutai:summary:export                     # missing + contract_violation
+ *   pnpm yutai:summary:export                     # missing + contract_violation + rework
  *   pnpm yutai:summary:export --violations-only   # 契約違反の既存要約だけ
  *   オプション: --out <path> (既定 data-scripts/data/summary-tasks/tasks-<日付>[-violations].jsonl)
  *              --limit <n> (試走用)

@@ -22,10 +22,11 @@ import type { DisclosureBenefitFacts } from "../src/public-facts.js";
 import { headedDescription } from "./estimated-value-guard.js";
 import { buildDisclosureBenefitFacts, evaluateCompanyValue } from "./public-facts.js";
 import { checkSummary, formatViolations, isSummaryNumbersGrounded, isSummaryPercentGrounded, isVerbatimCopy, missingSummaryConditions, normalizeSummary } from "./summary-contract.js";
+import { summaryItemIssues } from "./summary-items.js";
 import { YUTAI_GENRES } from "./yutai-full-import.js";
 
 /** 読み方の仕様と検証の版。結果ファイルの版が違えばはじく。 */
-export const DISCLOSURE_CONTRACT_VERSION = "2026-12-25.1";
+export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.2";
 
 /** 1 行の中で離れた箇所を並べるときの区切り。 */
 export const FRAGMENT_SEPARATOR = "｜";
@@ -324,6 +325,8 @@ export function planDisclosureUpdate(
     if (!isSummaryNumbersGrounded(draft.description, draft.summary, { ...context, recordDates: group.map((d) => d.recordDate) })) errors.push(`${at}: 要約の数字か単位が lines にありません`);
     if (!isSummaryPercentGrounded(draft.description, draft.summary)) errors.push(`${at}: 要約の % が lines にありません`);
     if (isVerbatimCopy(draft.summary, draft.description)) errors.push(`${at}: 要約が lines の丸写しです`);
+    const items = summaryItemIssues(draft.description, draft.summary, task.stockName);
+    if (items.length > 0) errors.push(`${at}: 要約の品名か量が見出し・lines と合いません: ${items.join(", ")}`);
     inserts.push({ tdnetId: draft.tdnetId, genre: draft.genre, minShares: draft.minShares, recordMonth: draft.recordMonth,
       recordDate: draft.recordDate, description: draft.description, shortSummary: draft.summary,
       estimatedValue: evaluateCompanyValue(draft.description, context).value,

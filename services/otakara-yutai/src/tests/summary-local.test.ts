@@ -270,15 +270,20 @@ describe("local summary generation/import boundary", () => {
     const description = pointExchangeDescription(10000), summary = pointExchangeSaved.groups[0].expectedSummary;
     const currentRows = [row(1, { description })], tasks = selectSummaryTasks(currentRows);
     for (const changed of [description + "\n別条件あり", description + "\n1年以上保有", description + "\n抽選",
-      description + "\n申込必要", description + "\n2回", description + "\n別途1,000円分",
-      description.replace("電子ギフト", "商品券"), description.split("\n").slice(1).join("\n"),
+      description + "\n申込必要", description + "\n別途1,000円分", description.split("\n").slice(1).join("\n"),
       description.replace("10,000円", "0円"), description.replace("10,000円", "10,00円"),
-      description.replace("10,000円", "9,007,199,254,740,992円"), description.replace("1ポイント", "2ポイント"),
-      description.replace("電子マネー", "ギフト"), description.replace("ポイントと交換", "ギフトと交換"),
-      description.replace("基準日", "確定日"), description.replace("3カ月", "6カ月"),
-      description.split("\n").slice(0, -1).join("\n")]) {
+      description.replace("10,000円", "9,007,199,254,740,992円")]) {
       expect(changed).not.toBe(description);
       expect(compileSimpleSummary(selectSummaryTasks([row(1, { description: changed })])[0])).toBeNull();
+    }
+    // 定型句の全文資格を外れても、見出しと額が読めれば品名と額だけを書く。換算・交換先・期限は書かない。
+    for (const [changed, item] of [[description + "\n2回", "電子ギフト"], [description.replace("電子ギフト", "商品券"), "商品券"],
+      [description.replace("1ポイント", "2ポイント"), "電子ギフト"], [description.replace("電子マネー", "ギフト"), "電子ギフト"],
+      [description.replace("ポイントと交換", "ギフトと交換"), "電子ギフト"], [description.replace("基準日", "確定日"), "電子ギフト"],
+      [description.replace("3カ月", "6カ月"), "電子ギフト"], [description.split("\n").slice(0, -1).join("\n"), "電子ギフト"]]) {
+      expect(changed).not.toBe(description);
+      expect(compileSimpleSummary(selectSummaryTasks([row(1, { description: changed })])[0])).toMatchObject({
+        shortSummary: `${item} 10,000円相当`, estimatedValue: 10000 });
     }
     for (const changed of [summary.replace("10,000円", "20,000円"), summary.replace("1ポイント", "2ポイント"),
       summary.replace("1円相当", "2円相当"), summary.replace("1円相当", "1円"),
@@ -430,11 +435,15 @@ describe("local summary generation/import boundary", () => {
     for (const suffix of ["\n※別条件あり", "\n2個", "\n×2", "\n1年以上保有", "\n抽選", "\n申込必要", "\n別途1,000円分"]) {
       expect(compile(original + suffix)).toBeNull();
     }
-    for (const changed of [original.replace("アイス等", "別商品"), original.split("\n").slice(1).join("\n"),
+    for (const changed of [original.split("\n").slice(1).join("\n"),
       original.replace("2,000円", "約2,000円"), original.replace("2,000円", "0円"), original.replace("2,000円", "2,00円"),
-      original.replace("2,000円", "9,007,199,254,740,992円"), original.replace("5月", "0月"), original.replace("6月", "13月"),
-      original.replace("5月~6月", "5~6月"), original.replace("【送付時期】", "【申込時期】")]) {
+      original.replace("2,000円", "9,007,199,254,740,992円"), original.replace("【送付時期】", "【申込時期】")]) {
       expect(compile(changed)).toBeNull();
+    }
+    // 送付月が読めない・別の品名のときは、送付月を書かずに見出しの品名と額だけにする。
+    for (const [changed, item] of [[original.replace("アイス等", "別商品"), "別商品"], [original.replace("5月", "0月"), "アイス等"],
+      [original.replace("6月", "13月"), "アイス等"], [original.replace("5月~6月", "5~6月"), "アイス等"]]) {
+      expect(compile(changed)).toMatchObject({ shortSummary: `自社製品詰合せ(${item}) 2,000円相当`, estimatedValue: 2000 });
     }
   });
   it.skipIf(!existsSync(shippingPrivatePath))("保存実2872の3task/3行を通常PRE/原子取込/全POSTへモデル0で通す", async () => {
@@ -473,10 +482,10 @@ describe("local summary generation/import boundary", () => {
     expect(rows()[0]).toMatchObject({ shortSummary: "QUOカード 3,000円分", estimatedValue: 3000 });
     const run = readdirSync(dir).find(name => name !== "progress.json")!;
     const pre = JSON.parse(gunzipSync(readFileSync(join(dir, run, "pre-import.json.gz"))).toString());
-    expect(pre).toMatchObject({ model: null, revision: null, protocol: "", deterministicRule: "simple-face-value-one-of-holding-record-tier-shipping-admission-point-exchange-v26" });
+    expect(pre).toMatchObject({ model: null, revision: null, protocol: "", deterministicRule: "simple-face-value-one-of-holding-record-tier-shipping-admission-point-exchange-headed-item-v27" });
     expect(parseTaskFile(readFileSync(join(dir, run, "model-tasks.jsonl"), "utf8"))).toEqual([]);
   });
-  it("全文1点選択はモデル0で通常PRE/原子取込/POSTへ通し、選択肢の掲載額を評価しない", async () => {
+  it("全文1点選択はモデル0で通常PRE/原子取込/POSTへ通し、選択肢を掲載順に並べて掲載額を評価しない", async () => {
     // 文法試験専用。実掲載値として出力しない。
     const description = '【種別："カタログギフトまたは食事券"】\n◆以下より1点を選択\n1、カタログギフト 1,000円相当\n2、食事券 2,000円分';
     const { deps, events, rows } = dependencies([row(1, { description })]);
@@ -485,7 +494,7 @@ describe("local summary generation/import boundary", () => {
       modelCalls: 0, modelResidents: 0, deterministic: 1 });
     expect(events).toEqual(["archive-pre", "apply", "archive-post"]);
     expect(deps.generate).not.toHaveBeenCalled();
-    expect(rows()[0]).toMatchObject({ shortSummary: "優待を1点選択", estimatedValue: null, estimateValueSource: null });
+    expect(rows()[0]).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 2,000円分から1点選択", estimatedValue: null, estimateValueSource: null });
     expect(await runLocalSummary(options, deps)).toMatchObject({ selected: 0, modelCalls: 0 });
     expect(events).toEqual(["archive-pre", "apply", "archive-post"]);
   });

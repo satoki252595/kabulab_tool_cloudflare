@@ -128,6 +128,8 @@ describe("結果の検証", () => {
     ["要約の数字", { shortSummary: "半年以上の継続保有でQUOカード3万円分" }, "要約の数字か単位が lines にありません"],
     ["要約の条件", { shortSummary: "QUOカード3,000円分" }, "要約に条件が抜けています"],
     ["要約の文体", { shortSummary: "半年以上の継続保有でQUOカード3,000円分がもらえます。" }, "要約の書き方"],
+    ["要約の品名の抜け", { shortSummary: "半年以上の継続保有で3,000円分" }, "要約の品名か量が見出し・lines と合いません: item_missing"],
+    ["要約の品名の取り違え", { shortSummary: "半年以上の継続保有でカタログギフト3,000円分" }, "item_ungrounded"],
     ["分割後の株数", { sharesValidFrom: "2027-01-01" }, "分割・併合の後のものです"],
   ] as [string, Partial<Add>, string][])("本文に無い・決まりに反する%sは会社ごとはじく", (_label, over, message) => {
     expect(errorsOf(task, makeResult(task, { add: [makeAdd(over)] }))).toContain(message);

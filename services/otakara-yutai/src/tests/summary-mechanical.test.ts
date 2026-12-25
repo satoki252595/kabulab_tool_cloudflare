@@ -241,8 +241,8 @@ describe("Linux mechanical summary / shared writer", () => {
   });
 });
 
-function reviewedOptions(initial: BenefitRow[], summary = "QUOカード3,000円分"): LocalOptions {
-  const dir = realpathSync(state()), tasks = selectSummaryTasks(initial).slice(0, 1);
+function reviewedOptions(initial: BenefitRow[], summary = "QUOカード3,000円分", retaskKeys?: ReadonlySet<string>): LocalOptions {
+  const dir = realpathSync(state()), tasks = selectSummaryTasks(initial, { retaskKeys }).slice(0, 1);
   const tasksText = JSON.stringify(tasks[0]) + "\n", resultsText = JSON.stringify({ taskId: tasks[0].taskId,
     contractVersion: tasks[0].contractVersion, shortSummary: summary, estimatedValue: 3000 }) + "\n";
   const tasksPath = join(dir, "tasks.jsonl"), resultsPath = join(dir, "results.jsonl");
@@ -352,6 +352,25 @@ describe("explicit reviewed results / same normal publisher", () => {
     expect(memory.store.get).not.toHaveBeenCalledWith(cursorKey, expect.anything());
     expect(memory.events).not.toContain(`put:${cursorKey}`);
     expect(readFileSync(join(options.stateDir, "progress.json"), "utf8")).toBe("untouched");
+  });
+  it("明示した作り直しは、いまの要約が契約どおりでも選び直し、もう一度流しても書かない", async () => {
+    const initial = [{ ...row(1), shortSummary: "QUOカード 3,000円分", estimatedValue: 3000, estimateValueSource: "company" }];
+    const { taskId } = selectSummaryTasks([row(1)])[0];
+    expect(selectSummaryTasks(initial)).toEqual([]);
+    const options = reviewedOptions(initial, "オリジナルQUOカード 3,000円分", new Set([taskId])), memory = storeFixture(), { deps, rows } = dependencies(initial, []);
+    expect(await withSharedPublishingWriter(() => runLocalSummary(options, deps), memory.store))
+      .toMatchObject({ accepted: 1, rejected: 0, reviewed: 1, pendingBefore: 1, pendingAfter: 0, toNull: 0 });
+    const applied = rows()[0];
+    expect(applied).toMatchObject({ shortSummary: "オリジナルQUOカード 3,000円分", estimatedValue: 3000 });
+    expect(await withSharedPublishingWriter(() => runLocalSummary({ ...options, stateDir: state() }, deps), memory.store))
+      .toMatchObject({ accepted: 0, rejected: 0, equivalent: 1 });
+    expect(rows()[0]).toEqual(applied); expect(deps.apply).toHaveBeenCalledOnce();
+  });
+  it("要約が無い群として書き出した結果は、その間に要約が入っていたら使わない", async () => {
+    const options = reviewedOptions([row(1)]), memory = storeFixture();
+    const { deps } = dependencies([{ ...row(1), shortSummary: "QUOカード 3,000円分", estimatedValue: 3000, estimateValueSource: "company" }], []);
+    await expect(withSharedPublishingWriter(() => runLocalSummary(options, deps), memory.store)).rejects.toThrow("publishing_read_only_failed");
+    expect(deps.archive).not.toHaveBeenCalled(); expect(deps.apply).not.toHaveBeenCalled();
   });
   it.each(["inactive", "recipient", "fresh-count"] as const)("%sはempty成功や別対象へ読み替えない", async kind => {
     const initial = [row(1)], options = reviewedOptions(initial), memory = storeFixture(), { deps } = dependencies(initial, []);

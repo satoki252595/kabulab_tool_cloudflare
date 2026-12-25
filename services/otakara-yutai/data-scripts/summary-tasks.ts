@@ -26,6 +26,7 @@ import {
   isSummaryNumbersGrounded,
   type SummaryViolation,
 } from "./summary-contract.js";
+import { summaryItemIssues } from "./summary-items.js";
 
 /** D1 から読む 1 行 (yutai_benefits × core_stocks。タスク化 + preimage 用)。 */
 export type BenefitRow = {
@@ -78,7 +79,7 @@ export const SummaryTask = z.strictObject({
     contractVersion: z.string().check(z.minLength(1)),
     /**
      * missing = 要約が無い / contract_violation = 今の要約が契約違反 /
-     * rework = 契約上有効だが内容が誤り (別群の要約・tier 違い) の作り直し。
+     * rework = 契約上有効だが内容が誤り (別群の要約・tier 違い・品名や量の抜け) の作り直し。
      */
     reason: z.enum(["missing", "contract_violation", "rework"]),
     violations: z.array(z.enum(VIOLATION_RULES)),
@@ -148,6 +149,8 @@ export function selectSummaryTasks(
         recordMonths: [g.recipients[index].recordMonth],
         recordDates: [g.recipients[index].recordDate],
       }))) reason = "rework";
+    // 数字と条件が合っていても、何がもらえるかが抜けた・取り違えた説明は作り直す。
+    if (reason === null && [...new Set(g.summaries)].some(s => summaryItemIssues(g.description, s as string, g.stockName).length > 0)) reason = "rework";
     if (reason === null && opts.retaskKeys?.has(taskId)) reason = "rework";
     if (reason === null) continue;
     if (opts.violationsOnly && reason !== "contract_violation") continue;
