@@ -16,7 +16,8 @@
  *   - core_stock_financials が未作成の銘柄はスコア計算をスキップ (silent 0 にはしない)
  */
 
-import { isRecurringBenefit } from "../../services/otakara-yutai/src/record-date.js";
+import { ANYTIME_RECORD_MONTH, assertBenefitSchedule, isRecurringBenefit } from "../../services/otakara-yutai/src/record-date.js";
+import { japanDate } from "../../services/otakara-yutai/src/disclosure-review.js";
 import { sql, eq, and, isNotNull, isNull } from "drizzle-orm";
 import { createD1HttpBatchSender, createD1HttpDb } from "../shared/db/d1-http-client.js";
 import { activeEquityCondition } from "../shared/db/active-equity.js";
@@ -26,7 +27,7 @@ import * as swingSchema from "../../services/swing-trading/src/db/schema.js";
 import * as otakaraSchema from "../../services/otakara-yutai/src/db/schema.js";
 
 import { scoreStock, type ScoringInput } from "../shared/scoring.js";
-import { trustedCompanyYieldValue } from "../../services/otakara-yutai/data-scripts/estimated-value-guard.js";
+import { yieldBenefit, type YieldBenefit } from "../../services/otakara-yutai/data-scripts/yield-scope.js";
 import { runDateKeys } from "./daily.js";
 import { isCalendarDateString } from "../shared/vwap/proof.js";
 import { collectUniverseOfficialEvents } from "./universe-official-events.js";
@@ -127,7 +128,7 @@ export async function runMonthlyRebuild(
   // 詳細 (/stocks/:code) は data_date を「財務指標の更新日」として出す。
   // 2026-09-13 に日次の対象から外れた非普通株 9 銘柄 (reit_fund 8 /
   // investment_certificate 1) は、同日のユーザー決定で core_stocks の行ごと元データから
-  // 削除する (一度きりの手作業で、このコードの仕事ではない)。削除後、その詳細は 404 になる。
+  // 削除する (一回限りの手作業で、このコードの仕事ではない)。削除後、その詳細は 404 になる。
   //
   // 株価/財務値の日付は元core行を保持する。月次の実行日で鮮度を進めない。
   const activeStocks = await db
@@ -145,9 +146,9 @@ export async function runMonthlyRebuild(
   // NULL 行も含めて最低単元を決めると、最小段階の優待が金額換算不能な銘柄で
   // 分子が 0 になり、本来 0.3% などの妥当な利回りが出ていた 95 銘柄が一斉に
   // 算定不能になる（本番データで実測）。
-  // 由来つき (company) で金額がある行だけ読み、backend 合成
-  // (`trustedCompanyYieldValue`) の通過分だけを分子に入れる。裸の company
-  // スタンプ (legacy の未認定値) や source NULL 値は入れない。
+  // 由来つき (company) で金額がある行だけ読み、`yieldBenefit` の通過分だけを
+  // 分子に入れる。裸の company スタンプ (legacy の未認定値) や source NULL 値、
+  // 一回限り・数年に1回・もらえない権利月の行は入れない。
   const benefitRows = await db
     .select({
       stockId: otakaraSchema.yutaiBenefits.stockId,
@@ -181,7 +182,7 @@ export async function runMonthlyRebuild(
       description: otakaraSchema.yutaiBenefits.description,
     })
     .from(otakaraSchema.yutaiBenefits);
-  const displaySets = groupBenefitDisplaySets(monthGenreRows);
+  const displaySets = groupBenefitDisplaySets(monthGenreRows, japanDate(new Date(startedAt)));
   // recipient context は全優待行から。SQL 述語で絞った分子候補に適用する。
   const groupCtx = new Map<string, { minShares: number[]; recordMonths: number[] }>();
   for (const b of monthGenreRows) {
@@ -195,16 +196,15 @@ export async function runMonthlyRebuild(
       groupCtx.set(key, { minShares: [b.minShares], recordMonths: [b.recordMonth] });
     }
   }
-  const benefitMap = new Map<number, { minShares: number; estimatedValue: number }[]>();
+  const benefitMap = new Map<number, YieldBenefit[]>();
   for (const b of benefitRows) {
     if (!isRecurringBenefit(b)) continue;
-    const estimatedValue = trustedCompanyYieldValue(
+    const row = yieldBenefit(
       b,
       groupCtx.get(`${b.stockId}\0${b.description}`) ?? { minShares: [b.minShares], recordMonths: [b.recordMonth] }
     );
-    if (estimatedValue === null) continue;
+    if (row === null) continue;
     const list = benefitMap.get(b.stockId);
-    const row = { minShares: b.minShares, estimatedValue };
     if (list) list.push(row);
     else benefitMap.set(b.stockId, [row]);
   }
@@ -391,17 +391,20 @@ function toJsonSet(set: Set<number> | undefined): string | null {
  * 月次 rebuild と phantom 削除の repair-CAS が同一関数を使う
  * (削除だけだと scores の絞り込みが古い月のまま残るため、post-image の
  * 全優待行から引き直す)。入力は**全優待行** (金額換算の可否で落とさない)。
+ * 一回限りの優待は、基準日 `asOf` (日本時間の今日) 以降のものだけ載せる。過ぎたものは
+ * もう取れないので、その月の一覧に出さない。
  * 行が無い銘柄は Map に載らない (呼び出し側が null にする)。
  */
 export function groupBenefitDisplaySets(
   rows: readonly { stockId: number; recordMonth: number; recordDate: string | null; genreId: number }[],
+  asOf: string,
 ): Map<number, { yutaiMonths: string | null; yutaiGenreIds: string | null }> {
   const monthMap = new Map<number, Set<number>>();
   const genreMap = new Map<number, Set<number>>();
   for (const b of rows) {
-    const recurring = isRecurringBenefit(b);
-    if (b.recordDate !== null) continue;
-    if (recurring) {
+    assertBenefitSchedule(b);
+    if (b.recordDate !== null && b.recordDate < asOf) continue;
+    if (b.recordMonth !== ANYTIME_RECORD_MONTH) {
       let months = monthMap.get(b.stockId);
       if (!months) monthMap.set(b.stockId, (months = new Set()));
       months.add(b.recordMonth);
@@ -421,22 +424,20 @@ export function groupBenefitDisplaySets(
   return out;
 }
 
-export function calcYutaiYield(
-  price: number | null,
-  benefits: ReadonlyArray<{
-    minShares: number;
-    estimatedValue: number | null;
-  }>
-): number | null {
+/** 最少の株数を買った人が1年に受け取る優待額 ÷ 投資額 (%)。額が無い・上限を超えるときは null。 */
+export function calcYutaiYield(price: number | null, benefits: readonly YieldBenefit[]): number | null {
   if (price === null || price <= 0) return null;
   if (benefits.length === 0) return null;
 
-  // 価値が算定できる行のうち最小の保有段階（呼び出し側が NULL 行を除いている）
+  // 額の決まった行のうち最小の保有段階（呼び出し側が額の無い行を除いている）
   const minRequired = Math.min(...benefits.map((b) => b.minShares));
   const investmentAmount = price * minRequired;
-  const totalValue = benefits
-    .filter((b) => b.minShares <= minRequired)
-    .reduce((sum, b) => sum + (b.estimatedValue ?? 0), 0);
+  const tier = benefits.filter((b) => b.minShares === minRequired);
+  // 長く持つ人だけの上乗せは、買った人がすぐには受け取れない。必要な保有期間が最も短い行だけを足す。
+  const shortest = Math.min(...tier.map((b) => b.holdingMonths));
+  const totalValue = tier
+    .filter((b) => b.holdingMonths === shortest)
+    .reduce((sum, b) => sum + b.estimatedValue, 0);
 
   if (totalValue <= 0) return null;
   const pct = (totalValue / investmentAmount) * 100;

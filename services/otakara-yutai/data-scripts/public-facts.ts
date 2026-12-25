@@ -2,7 +2,7 @@ import { parseBenefitChoiceStructure } from "./choice-structure.js";
 import { parseBenefitHoldingStructure } from "./holding-structure.js";
 import { extractBenefitTierLiterals, parseBenefitRecordTierStructure } from "./record-tier-structure.js";
 import { benefitKey } from "./benefit-key.js";
-import { extractYenAmounts, qualifyCompanyPerGrantValue } from "./estimated-value-guard.js";
+import { grantAmountCandidates, qualifyCompanyPerGrantValue } from "./estimated-value-guard.js";
 import { sourceSummaryConditions } from "./summary-contract.js";
 import { parsePublicBenefitFacts, type DisclosureBenefitFacts, type DisclosureBenefitSource, type ListingBenefitFacts } from "../src/public-facts.js";
 import { compileMusashinoOfficialLiteral } from "./musashino-source.js";
@@ -11,7 +11,7 @@ import { compileArclandsOfficialLiteral, ARCLANDS_OFFICIAL_URL } from "./arcland
 
 /** モデルを起動せず既存の厳密額面判定を共用する。候補の最大値・合計を採らない。 */
 export function evaluateCompanyValue(description: string, context: { minShares: readonly number[]; recordMonths: readonly number[] }) {
-  const candidates = [...new Set(extractYenAmounts(description))];
+  const candidates = grantAmountCandidates(description);
   const verdicts = candidates.map(value => ({ value, verdict: qualifyCompanyPerGrantValue(description, value, context) }));
   const accepted = verdicts.filter(v => v.verdict.qualified);
   if (accepted.length === 1) return { value: accepted[0].value, reason: "qualified_company_per_grant" };

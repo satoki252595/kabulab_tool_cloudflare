@@ -55,6 +55,7 @@ import { checkSummary, isSummaryNumbersGrounded, missingSummaryConditions } from
 import { buildPublicBenefitFacts } from "./public-facts.js";
 import { parsePublicBenefitFacts } from "../src/public-facts.js";
 import { assertBenefitSchedule, assertRecordMonth } from "../src/record-date.js";
+import { limitedRecordDate } from "./yield-scope.js";
 import {
   headedDescription,
   qualifyCompanyPerGrantValue,
@@ -289,9 +290,16 @@ export function planCarry(
   const carriedRecordDates = new Map<string, string | null>();
   const nulledKeys = new Set<string>();
   const promotedKeys = new Set<string>();
+  const monthsOf = new Map<string, number[]>();
+  for (const row of rows) {
+    const text = benefitKey(row.code, row.description), months = monthsOf.get(text);
+    if (months === undefined) monthsOf.set(text, [row.recordMonth]); else months.push(row.recordMonth);
+  }
   for (const row of rows) {
     const key = carryKey(row.code, carryBody(row.description), row.minShares, row.recordMonth);
-    if (row.recordDate !== null && !plannedMeta.has(key)) {
+    // 掲載文そのものに書かれた日付は、文が変われば新しい文から読み直せるので、失っても止めない。
+    if (row.recordDate !== null && !plannedMeta.has(key) &&
+        row.recordDate !== limitedRecordDate(row.description, row.recordMonth, monthsOf.get(benefitKey(row.code, row.description))!)) {
       throw new Error(`単発権利日の掲載文・株数・月を同定できないため削除前に STOP (code=${row.code})`);
     }
     carriedRecordDates.set(key, row.recordDate);
@@ -723,7 +731,11 @@ export async function importYutaiFull(
       const key = carryKey(p.data.code, carryBody(r.description), r.minShares, r.recordMonth);
       const previous = carried.get(key);
       const publicFacts = publicFactsByKey.get(carryKey(p.data.code, r.description, r.minShares, r.recordMonth));
-      if (publicFacts === undefined) throw new Error("検証済み公開条件がありません");
+      const months = plannedGroups.get(p.data.code)?.get(carryBody(r.description))?.recordMonths;
+      if (publicFacts === undefined || months === undefined) throw new Error("検証済み公開条件がありません");
+      const carriedDate = carriedRecordDates.get(key);
+      // 引き継いだ行の額は、いまの規則で読んだ公開条件の額に揃える。規則が読めなかった頃の空欄を残さない。
+      const amount = previous === undefined || (previous.shortSummary === null && previous.estimatedValue === null) ? null : publicFacts.qualifiedAmount;
       builders.push(db.insert(yutaiBenefits).values({
         stockId: p.stockId,
         genreId,
@@ -732,9 +744,10 @@ export async function importYutaiFull(
         publicFacts,
         minShares: r.minShares,
         recordMonth: r.recordMonth,
-        recordDate: carriedRecordDates.has(key) ? carriedRecordDates.get(key)! : null,
-        estimatedValue: previous === undefined ? null : previous.estimatedValue,
-        estimateValueSource: previous === undefined ? null : previous.estimateValueSource,
+        // 引き継ぐ日付が無ければ、掲載文に一回限りと書かれた基準日を使う。
+        recordDate: carriedDate === undefined || carriedDate === null ? limitedRecordDate(r.description, r.recordMonth, months) : carriedDate,
+        estimatedValue: amount,
+        estimateValueSource: amount === null ? null : "company",
       }));
     }
     // flagも同一batchに含め、全行の成功でのみ imported に数える。

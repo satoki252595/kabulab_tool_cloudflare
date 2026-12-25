@@ -283,6 +283,7 @@ describe("GET /stocks/:code のライセンス境界", () => {
 
   it("単発の実基準日をtip付きで示し、月末guideとcard9月から除く", async () => {
     sqlite.prepare("UPDATE yutai_benefits SET record_date = ?, record_month = 9 WHERE stock_id = 3").run("2026-09-02");
+    sqlite.prepare("UPDATE otakara_stock_scores SET yutai_genre_ids = '[1]' WHERE stock_id = 3").run();
     try {
       const html = await detailHtml(CODE_EQUITY);
       expect(html).toContain("2026-09-02");
@@ -292,9 +293,15 @@ describe("GET /stocks/:code のライセンス境界", () => {
       expect(html).not.toContain('class="month-tag">9月');
       const res = await otakaraYutaiApp.request("/api/screening?limit=50", {}, { DB: d1 });
       expect(res.status).toBe(200);
-      const body = await res.json() as { items: { code: string; benefitMonths: number[] }[] };
-      expect(body.items.find(x => x.code === CODE_EQUITY)?.benefitMonths).toEqual([]);
+      const body = await res.json() as { items: { code: string; benefitMonths: number[]; oneTimeDates: string[] }[] };
+      expect(body.items.find(x => x.code === CODE_EQUITY)).toMatchObject({ benefitMonths: [], oneTimeDates: ["2026-09-02"] });
+      // 一覧のカードにも、日付と意味の説明を付けて出す。
+      const genrePage = await (await otakaraYutaiApp.request("/genres/quo", {}, { DB: d1 })).text();
+      expect(genrePage).toMatch(/単発[^]*?翌年以降は続かないため[^]*?<\/span> 2026-09-02<\/span>/);
+      const screeningPage = await (await otakaraYutaiApp.request("/screening", {}, { DB: d1 })).text();
+      expect(screeningPage).toContain('"oneTimeDates":["2026-09-02"]');
     } finally {
+      sqlite.prepare("UPDATE otakara_stock_scores SET yutai_genre_ids = NULL WHERE stock_id = 3").run();
       sqlite.prepare("UPDATE yutai_benefits SET record_date = NULL, record_month = 3 WHERE stock_id = 3").run();
     }
   });

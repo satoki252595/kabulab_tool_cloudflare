@@ -12,15 +12,7 @@
  * に従い許容する — 過大評価より安全側。
  */
 
-/** 全角数字・カンマを半角化 */
-function normalizeNumeric(s: string): string {
-  return s
-    // fromCharCode が正。String(数値) は十進文字列化なので「４」(0xFF14) が
-    // "52" (0x34 の十進) になる誤変換だった (2026-09-28 修正。#29 以前から
-    // 全角の金額・数量が壊れていた: 「４万円」→ 520,000 円、「２枚」→ 50 枚)。
-    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/，/g, ",");
-}
+import { canonicalGrantText, normalizeNumeric } from "./grant-amount.js";
 
 /** 未対応の複合円額・異常な桁区切りから部分額を採らず、全文を HOLD にする。 */
 function hasUnsupportedYenAmount(s: string): boolean {
@@ -153,6 +145,9 @@ export const HIGH_VALUE_THRESHOLD = 50000;
  * 否定マーカー (choice/addon/resale/approx) は全文で見る: 別 clause の
  * 免責 (※金額は目安) を見逃す方が危険なため、安全側 (HOLD) に倒す。
  *
+ * 単価・枚数・総額を書き分けた文は、先に `canonicalGrantText` で「1回の付与の額」へ整えてから読む
+ * (3,000円相当(500円券×6枚) → 3,000円相当)。整えられない書き方は、下の HOLD に落ちる。
+ *
  * QUALIFY (exact, per-benefit — 整数の完全一致のみ。2% 許容は使わない):
  * - face-literal: 値と一致する額面表示 (○円相当 / ○円分 / ○円券の隣接)。
  *   年間・合計・範囲・購入条件・換算レート・単価つきの金額は額面候補から除く
@@ -166,9 +161,14 @@ export const HIGH_VALUE_THRESHOLD = 50000;
  * - foreign: 外貨額面の未換算 / lottery: 抽選賞品 / discount: 割引の金額化
  * - choice: 選択肢の別価値 (単一代表値は不正確)
  * - addon: 付帯物の別価値 / resale: 転売・買取相場
+ * - not_offered: 実施しない・実施未定 / future_first_grant: 最初の権利がまだ先
+ * - purchase_condition: 申込み・契約をした人だけ
  * - annual: 年間合計を各月に充当
- * - multi_face_components: 額面候補が2種類以上 (部分摘み・合算はしない)
+ * - multi_face_components: 額面候補が2種類以上、または同じ額の別の品 (部分摘み・合算はしない)
  * - unit_partial: 単価だけの値 (数量つきの受益全体ではない)
+ * - unlinked_quantity: 額と枚数が並ぶだけで、1枚の額か全体の額か決まらない
+ * - longer_holding_only: 最短の保有区分には無い、長く持つ株主だけの額
+ * - per_share_step: 「100株ごとに」の額を、それより多い株数の行に当てる
  * - no_per_grant_face: 上のいずれにも当たらない (無関係の金額・数量、推定合計等)
  *
  * 文言+値だけの判定が `qualifyCompanyNominal`。株数・権利月の recipient
@@ -307,9 +307,12 @@ function extractStrictYenSpans(descRaw: string): YenSpan[] {
   return spans;
 }
 
+/** 年間の合計を示す語。「年間4,000円」「年間 4枚/2,000円」「(年18,000円」。 */
+const ANNUAL_BEFORE = /(?:年間\s*(?:[0-9][0-9,]*\s*(?:枚|個|口|冊|本|セット|点|回)\s*[/／(（]?)?|[(（]\s*年)\s*$/;
+
 /** span の直前が「年間」か (年間合計の金額・数量は per-grant の根拠にしない)。 */
 function isAnnualSpan(desc: string, index: number): boolean {
-  return /年間\s*$/.test(desc.slice(Math.max(0, index - 8), index));
+  return ANNUAL_BEFORE.test(desc.slice(Math.max(0, index - 20), index));
 }
 
 /**
@@ -327,8 +330,9 @@ function isAnnualSpan(desc: string, index: number): boolean {
  */
 function isNonFaceSpanBefore(desc: string, span: YenSpan): boolean {
   const before = desc.slice(Math.max(0, span.index - 12), span.index);
-  if (/(?:年間|合計|総額|累計)\s*$/.test(before)) return true;
-  if (/[〜～≒＝=]\s*$/.test(before)) return true;
+  if (isAnnualSpan(desc, span.index)) return true;
+  if (/(?:合計|総額|累計|毎月|最大|上限)\s*$/.test(before)) return true;
+  if (/[〜～~≒＝=]\s*$/.test(before)) return true;
   const yaku = before.match(/約\s*$/);
   if (yaku?.index !== undefined) {
     const prev = before[yaku.index - 1];
@@ -342,9 +346,8 @@ function isNonFaceSpanBefore(desc: string, span: YenSpan): boolean {
 
 function isNonFaceSpanAfter(desc: string, span: YenSpan): boolean {
   const after = desc.slice(span.end, span.end + 12);
-  return /^(?:\[[^\]]*\]|（[^）]*）|\([^)]*\))?(?:以上|以下|未満|超|から|まで|ごと|毎|引き|割引|オフ|OFF)/.test(
-    after
-  );
+  return /^(?:\[[^\]]*\]|（[^）]*）|\([^)]*\))?(?:以上|以下|未満|超|から|まで|ごと|毎|引き|割引|オフ|OFF)/.test(after) ||
+    /^\s*(?:相当|分)?\s*[〜～~]/.test(after);
 }
 
 function isNonFaceSpan(desc: string, span: YenSpan): boolean {
@@ -384,14 +387,13 @@ function hasTicketAfter(desc: string, span: YenSpan): boolean {
  */
 function extractFaceValues(descRaw: string): number[] {
   const desc = normalizeNumeric(descRaw);
-  const out: number[] = [];
-  for (const s of extractFaceSpans(descRaw)) {
-    const rest = desc.slice(s.end, s.end + 6);
-    if (/^\s*相当/.test(rest) || rest.startsWith("分") || hasTicketAfter(desc, s)) {
-      out.push(s.value);
-    }
-  }
-  return out;
+  return extractFaceSpans(desc).filter((s) => isFaceSpan(desc, s)).map((s) => s.value);
+}
+
+/** 金額の直後が額面の表示 (相当・分・券) か。 */
+function isFaceSpan(desc: string, span: YenSpan): boolean {
+  const rest = desc.slice(span.end, span.end + 6);
+  return /^\s*相当/.test(rest) || rest.startsWith("分") || hasTicketAfter(desc, span);
 }
 
 /** 券の額面 unit (○円券)。同一 clause 内の数量と掛けて coupon-unit 規則で見る。 */
@@ -453,7 +455,10 @@ function extractPerGrantQuantities(descRaw: string): number[] {
   // 小数トークン (×2.5枚) は数量にしない。整数部の切り出し (2・5) は捏造のため。
   // 既存の extractQuantities 自体は変えない (旧経路の挙動不変)。
   const dedecimal = desc.replace(/[0-9][0-9,]*[.．][0-9]+/g, "");
-  const stripped = dedecimal.replace(/年間[^\d\n。]{0,6}[0-9][0-9,]*\s*(?:枚|個|口|冊|本|セット|点|回)/g, "");
+  const stripped = dedecimal
+    .replace(/年間[^\d\n。]{0,6}[0-9][0-9,]*\s*(?:枚|個|口|冊|本|セット|点|回)/g, "")
+    // 継続保有の数え方 (連続3回以上、7回以上連続) は付与数ではない。
+    .replace(/(?:連続|継続)(?:して|で)?\s*[0-9]+\s*回|[0-9]+\s*回\s*(?:以上|未満|超|連続)/g, "");
   return extractQuantities(stripUnitCardinals(stripped));
 }
 
@@ -469,33 +474,6 @@ function extractCouponUnits(descRaw: string): number[] {
     out.push(Number(m[1].replace(/,/g, "")) * mult);
   }
   return out;
-}
-
-/** 額面×数量の明示積 (100円×25枚) の unit/qty 対。年間にかかるものは除く。 */
-function extractFaceProductPairs(descRaw: string): { unit: number; qty: number }[] {
-  const desc = normalizeNumeric(descRaw);
-  const out: { unit: number; qty: number }[] = [];
-  // unit の数値境界 (qty 側は「円×N枚」の剛直形が自己防衛する)。
-  for (const m of desc.matchAll(
-    /(?<![0-9.．])([0-9][0-9,]*)\s*(万\s*円|千\s*円|円)\s*[×x✕]\s*([0-9][0-9,]*)\s*(?:枚|個|口|セット|点|回|冊|本)/gi
-  )) {
-    if (m.index !== undefined && isAnnualSpan(desc, m.index)) continue;
-    const mult = m[2].startsWith("万") ? 10000 : m[2].startsWith("千") ? 1000 : 1;
-    const unit = Number(m[1].replace(/,/g, "")) * mult;
-    const qty = Number(m[3].replace(/,/g, ""));
-    if (qty >= 1 && qty <= 100) out.push({ unit, qty });
-  }
-  return out;
-}
-
-/** 額面×数量の明示積 (100円×25枚)。 */
-function extractFaceProducts(descRaw: string): number[] {
-  return extractFaceProductPairs(descRaw).map((p) => p.unit * p.qty);
-}
-
-/** 明示積の unit 側 (100円×25枚の 100)。単価 literal の抑止に使う。 */
-function extractFaceProductUnits(descRaw: string): number[] {
-  return extractFaceProductPairs(descRaw).map((p) => p.unit);
 }
 
 /** 販促ポイント (還元/付与/倍) か。extractYenSpans と同じ 6 文字規則。 */
@@ -560,11 +538,7 @@ function extractExactRates(descRaw: string): number[] {
  * (HOLD 方向の安全側)。数量は基数・年間を除いた per-grant のもの。
  */
 function isUnitPricedWhole(descRaw: string, value: number): boolean {
-  const units = new Set([
-    ...extractCouponUnits(descRaw),
-    ...extractTicketUnits(descRaw),
-    ...extractFaceProductUnits(descRaw),
-  ]);
+  const units = new Set([...extractCouponUnits(descRaw), ...extractTicketUnits(descRaw)]);
   if (!units.has(value)) return false;
   return extractPerGrantQuantities(descRaw).some((q) => q >= 2);
 }
@@ -615,6 +589,74 @@ function hasMultiConditionTiers(descRaw: string): boolean {
   return false;
 }
 
+/**
+ * 額が書かれていても、いま株主全員が受け取れる額ではない記載。
+ * 実施しない年の実績、数年先に始まる枠、申込み・契約をした人だけの枠を額にすると、
+ * 誰も受け取れない額が利回りに入る。
+ */
+function unavailableHold(desc: string): { code: string; detail: string } | null {
+  if (/実施(?:いた|致)?しません|実施しない|実施を見送|今後の実施は未定/.test(desc)) {
+    return { code: "not_offered", detail: "実施しない・実施未定と書かれている" };
+  }
+  if (/初回権利発生/.test(desc)) {
+    return { code: "future_first_grant", detail: "最初の権利がまだ先の優待" };
+  }
+  if (/(?:申し?込み?|契約|成約)(?:を|に)?(?:いただいた|頂いた|された|した)(?:株主|方|お客)/.test(desc)) {
+    return { code: "purchase_condition", detail: "申込み・契約をした人だけの優待" };
+  }
+  return null;
+}
+
+/**
+ * 同じ額でも別々の品か。「・A 2,500円相当 / ・B 2,500円相当」「各1,000円相当」は、
+ * 片方の額だけでは受益の全体にならず、足してよいかも文からは決まらない。
+ */
+function hasSeparateItemFaces(desc: string): boolean {
+  const faces = extractFaceSpans(desc).filter((s) => isFaceSpan(desc, s));
+  if (faces.some((s) => /各\s*$/.test(desc.slice(Math.max(0, s.index - 4), s.index)))) return true;
+  const items = new Set<number>();
+  for (const s of faces) {
+    const start = desc.lastIndexOf("\n", s.index - 1) + 1;
+    const lead = desc.slice(start, s.index);
+    // 「・3月末:1,000円相当 / ・9月末:1,000円相当」は同じ優待の時期の違い。
+    if (/^\s*(?:・|[0-9]{1,2}\s*[、.．)）]|[A-ZＡ-Ｚ]\s*券)/.test(lead) && !/[0-9]\s*月/.test(lead)) items.add(start);
+  }
+  return items.size >= 2;
+}
+
+/** 上限として書かれた額 (年間最大2,500円相当)。もらえる額とは限らない。 */
+function extractUpToValues(desc: string): number[] {
+  return extractStrictYenSpans(desc)
+    .filter((s) => /(?:最大|上限)\s*$/.test(desc.slice(Math.max(0, s.index - 4), s.index)) && /^\s*(?:相当|分)(?!まで)/.test(desc.slice(s.end, s.end + 6)))
+    .map((s) => s.value);
+}
+
+/**
+ * 枚数 (2以上) だけが書かれ、額がその枚数と結び付いていないか。
+ * 「2枚 / 1,000円分利用可能」「ホテル利用券 1,000円相当/2枚」は、1枚の額か全体の額かが決まらない。
+ */
+function hasUnlinkedQuantity(desc: string): boolean {
+  const unit = "(?:枚|個|口|冊|本|セット|点)";
+  // 「・」で並べた別の品の枚数 (・ドリンクチケット 3枚) と、次の行の括弧に総額がある枚数 (4枚 / (1,760円相当)) は除く。
+  const lines = [...desc.matchAll(new RegExp(String.raw`^[\s■◇◆●○]*(?:[^\s0-9。、,(（)）/／:：・]{0,12}(?:券|チケット|クーポン)\s*)?([0-9][0-9,]*)\s*${unit}[^\S\n]*(?:[(（][^\S\n]*年間[^)）\n]*[)）])?[^\S\n]*$(?!\s*[(（][0-9][0-9,]*\s*円\s*(?:相当|分)[)）])`, "gm"))];
+  const slashed = [...desc.matchAll(new RegExp(String.raw`円\s*(?:相当|分)\s*[/／]\s*([0-9][0-9,]*)\s*${unit}`, "g"))];
+  // 「施設利用券(1,000円相当)3枚」。括弧の額は1枚の額なので、枚数を掛けない額は全体にならない。
+  const bracketed = [...desc.matchAll(new RegExp(String.raw`円\s*(?:相当|分|券)?\s*[)）][^\S\n]*([0-9][0-9,]*)\s*${unit}`, "g"))];
+  return [...lines, ...slashed, ...bracketed].some((m) => Number(m[1].replace(/,/g, "")) >= 2);
+}
+
+/**
+ * 長く持つ株主だけの額か。保有年数の区分が並び、最初 (最短) の区分にその額が無ければ、
+ * 買ったばかりの株主は受け取れない。
+ */
+function isLongerHoldingOnly(desc: string, value: number): boolean {
+  const heads = [...desc.matchAll(/^【[^】\n]*(?:年|月)[^】\n]*(?:以上|未満|以下|超)[^】\n]*】/gm)].map((m) => m.index);
+  if (heads.length < 2) return false;
+  // 「3年未満: 優待品はありません」は長期保有者だけの優待で、額はその1段だけ。
+  const shortest = heads.map((at, i) => desc.slice(i === 0 ? 0 : at, heads[i + 1])).find((block) => !/ありません|対象外/.test(block));
+  return shortest === undefined || !extractFaceValues(shortest).includes(value);
+}
+
 export function qualifyCompanyNominal(descRaw: string, value: number | null): CompanyNominalVerdict {
   if (value === null || !Number.isInteger(value) || value <= 0) {
     return { qualified: false, code: "no-value", detail: "値が無いか非正整数" };
@@ -643,8 +685,11 @@ export function qualifyCompanyNominal(descRaw: string, value: number | null): Co
   if (hasResaleMarker(descRaw)) {
     return { qualified: false, code: "resale", detail: "転売・買取相場 (企業提示の額面ではない)" };
   }
-  const desc = normalizeNumeric(descRaw);
-  const annualYen = extractStrictYenSpans(descRaw)
+  const unavailable = unavailableHold(normalizeNumeric(descRaw));
+  if (unavailable) return { qualified: false, ...unavailable };
+  // 単価×枚数と総額の併記は、先に「1回の付与の額」1つへまとめてから読む。
+  const desc = canonicalGrantText(descRaw);
+  const annualYen = extractStrictYenSpans(desc)
     .filter((s) => isAnnualSpan(desc, s.index))
     .map((s) => s.value);
   if (annualYen.includes(value)) {
@@ -653,8 +698,8 @@ export function qualifyCompanyNominal(descRaw: string, value: number | null): Co
   // 額面候補が2種類以上あれば、1つを摘んでも合算しても全体額にならない。
   // 部分値も任意の合計も作らない (fail-closed)。recipient/month の一致は
   // 部分を全体にしないので、context とは無関係にここで落とす。
-  const faces = extractFaceValues(descRaw);
-  if (new Set(faces).size >= 2) {
+  const faces = extractFaceValues(desc);
+  if (new Set(faces).size >= 2 || hasSeparateItemFaces(desc) || extractUpToValues(desc).some((v) => v !== value)) {
     return {
       qualified: false,
       code: "multi_face_components",
@@ -663,21 +708,29 @@ export function qualifyCompanyNominal(descRaw: string, value: number | null): Co
   }
   // 額面表示 (○円相当/○円分/○円券)。素の金額一致は採らない。
   // 単価だけの値は受益全体ではないのでここで塞ぐ (unit_partial)。
+  const stated = extractFaceValues(descRaw).includes(value);
+  if (faces.includes(value) ? isUnitPricedWhole(desc, value) : stated) {
+    return {
+      qualified: false,
+      code: "unit_partial",
+      detail: "単価のみで受益全体の額ではない (数量つき。全体額か単価×数量だけが positive)",
+    };
+  }
   if (faces.includes(value)) {
-    if (isUnitPricedWhole(descRaw, value)) {
-      return {
-        qualified: false,
-        code: "unit_partial",
-        detail: "単価のみで受益全体の額ではない (数量つき。全体額か単価×数量だけが positive)",
-      };
+    if (hasUnlinkedQuantity(desc)) {
+      return { qualified: false, code: "unlinked_quantity", detail: "枚数と額の結び付きが書かれていない (1枚の額か全体の額か決まらない)" };
     }
-    return { qualified: true, rule: "face-literal" };
+    if (isLongerHoldingOnly(desc, value)) {
+      return { qualified: false, code: "longer_holding_only", detail: "長く持つ株主だけの額 (最短の保有区分に額が無い)" };
+    }
+    return { qualified: true, rule: stated ? "face-literal" : "coupon-unit" };
   }
   // 単価 × per-grant 数量 (同一 clause 内)。年間数量での一致は annual。
   // 単価は 1枚当たり表示と券額面 (○円券) の両方を見る。
-  for (const clause of splitClauses(descRaw)) {
+  for (const clause of splitClauses(desc)) {
     const units = [...extractCouponUnits(clause), ...extractTicketUnits(clause)];
-    if (units.length === 0) continue;
+    // 総額が別に書かれていれば、綴りの内訳 (1冊につき500円券10枚) の積は受益の全体ではない。
+    if (units.length === 0 || faces.some((f) => !units.includes(f))) continue;
     const perGrantQty = extractPerGrantQuantities(clause);
     if (units.some((u) => perGrantQty.some((q) => u * q === value))) {
       return { qualified: true, rule: "coupon-unit" };
@@ -687,12 +740,8 @@ export function qualifyCompanyNominal(descRaw: string, value: number | null): Co
       return { qualified: false, code: "annual", detail: "年間数量での金額化" };
     }
   }
-  // 額面×数量の明示積 (100円×25枚)。単一正規表現なので同一 clause 性は自明。
-  if (extractFaceProducts(descRaw).includes(value)) {
-    return { qualified: true, rule: "coupon-unit" };
-  }
   // ポイント × 厳密レート (同一 clause 内)。
-  for (const clause of splitClauses(descRaw)) {
+  for (const clause of splitClauses(desc)) {
     const points = extractPointSpans(clause).map((s) => s.value);
     const rates = extractExactRates(clause);
     if (rates.length > 0 && rates.some((r) => points.some((p) => p * r === value))) {
@@ -833,7 +882,8 @@ export function qualifyCompanyPerGrantValue(
       detail: `同一文言の行で株数条件が異なる (${[...new Set(ctx.minShares)].sort((a, b) => a - b).join(",")}株。tier 混在のため金額を1つに決めない)`,
     };
   }
-  const amounts = extractStrictYenAmounts(body);
+  const text = canonicalGrantText(body);
+  const amounts = extractStrictYenAmounts(text);
   if (new Set(ctx.recordMonths).size > 1 && amounts.length >= 2) {
     return {
       qualified: false,
@@ -848,6 +898,13 @@ export function qualifyCompanyPerGrantValue(
       detail: "文言自体に複数 tier が並び per-grant 候補額が2種類以上 (tier↔金額の対応づけ不能)",
     };
   }
+  // 「100株ごとに1枚」の額は、それより多い株数の行では全体額にならない。
+  for (const m of text.matchAll(/([0-9][0-9,]*)\s*株\s*(?:ごと|毎|につき)/g)) {
+    const step = Number(m[1].replace(/,/g, ""));
+    if (ctx.minShares.some((shares) => shares > step)) {
+      return { qualified: false, code: "per_share_step", detail: `${step}株ごとの額で、この株数の全体額ではない` };
+    }
+  }
   for (const heading of headings) {
     const hold = headingScopeHold(heading, value);
     if (hold) return hold;
@@ -860,7 +917,7 @@ export function qualifyCompanyPerGrantValue(
   // joint 換金性例外で通す)。最後に本文 nominal を返す。
   const nominal = qualifyCompanyNominal(body, value);
   if (!nominal.qualified && nominal.code === "no_per_grant_face") {
-    const headedCoupon = qualifyHeadedCouponUnit(headings, body, value);
+    const headedCoupon = qualifyHeadedCouponUnit(headings, text, value);
     if (headedCoupon) return headedCoupon;
   }
   for (const heading of headings) {
@@ -868,6 +925,25 @@ export function qualifyCompanyPerGrantValue(
     if (hold) return hold;
   }
   return nominal;
+}
+
+/**
+ * 判定にかける額の候補。本文と見出しに書かれた額に、同じ句の単価×枚数、見出しの券×本文の枚数、
+ * ポイント×明示の換算率を加える。どれが受益の額かは `qualifyCompanyPerGrantValue` が決める。
+ */
+export function grantAmountCandidates(description: string): number[] {
+  if (extractYenAmounts(description).length === 0) return [];
+  const { heading, body } = splitHeadedDescription(description);
+  const text = canonicalGrantText(body), title = heading ?? "";
+  const out = new Set([...extractYenAmounts(text), ...extractYenAmounts(title)]);
+  for (const clause of splitClauses(text)) {
+    for (const quantity of extractPerGrantQuantities(clause)) {
+      for (const unit of [...extractCouponUnits(clause), ...extractTicketUnits(clause)]) out.add(unit * quantity);
+    }
+    for (const rate of extractExactRates(clause)) for (const points of extractPointSpans(clause)) out.add(points.value * rate);
+  }
+  for (const quantity of extractPerGrantQuantities(text)) for (const unit of extractHeadedTicketUnits(title)) out.add(unit * quantity);
+  return [...out];
 }
 
 /**
