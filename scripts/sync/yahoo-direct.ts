@@ -7,12 +7,16 @@ import { assertYahooCooldown, checkedYahooDeadline, isAllowedYahooTarget, YahooS
 // diag(INC-20261029-kabulab_tool_cloudflare-yahoo-cooldown-read-fail): 撤去予定
 const COOLDOWN_READ_DIAG_TAG = "[INC-20261029-kabulab_tool_cloudflare-yahoo-cooldown-read-fail]";
 /**
- * 停止状態のSELECTは、応答を受け取る前の通信断だけ読み直す (最大3回)。1銘柄ごとに2回読むので、
- * 1回の接続リセットやタイムアウトで残り全銘柄の取得が止まり、業種別の当日集計も欠けていた
- * (2026-12-02・12-04・12-18)。読むだけなのでやり直しても状態は変わらず、Yahooへの再送でもない。
- * HTTPエラー・壊れた応答・不正な行は、従来どおり1回で停止する。
+ * 停止状態のSELECTは、応答を受け取る前の通信断と、D1の一時的な過負荷 (HTTP 429) だけ読み直す
+ * (最大3回)。1銘柄ごとに2回読むので、1回の接続リセットやタイムアウトで残り全銘柄の取得が止まり、
+ * 業種別の当日集計も欠けていた (2026-12-02・12-04・12-18)。12-25は、別の処理の重い集計と重なって
+ * D1が10秒間の使用量超過を返し、日足の保管が3,690銘柄中1,032で止まった。読むだけなのでやり直しても
+ * 状態は変わらず、Yahooへの再送でもない。ほかのHTTPエラー・壊れた応答・不正な行は、従来どおり
+ * 1回で停止する。
  */
 const COOLDOWN_READ_RETRY_WAITS_MS = [2_000, 10_000];
+/** D1の過負荷は10秒の枠で判定される。枠が明けるまで待ってから読む。 */
+const COOLDOWN_READ_OVERLOAD_WAITS_MS = [15_000, 60_000];
 const COOLDOWN_READ_TIMEOUT_MS = 20_000;
 const COOLDOWN_READ_TEXT_CHARS = 200;
 const COOLDOWN_READ_BODY_BYTES = 4096;
@@ -33,6 +37,13 @@ function safeNow(): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** 読み直してよい失敗なら、次に読むまで待つ時間を返す。 */
+function readAgainAfterMs(trace: CooldownReadTrace, attempt: number): number | undefined {
+  if (trace.stage === "fetch") return COOLDOWN_READ_RETRY_WAITS_MS[attempt - 1];
+  if (trace.stage === "http-status" && trace.httpStatus === 429) return COOLDOWN_READ_OVERLOAD_WAITS_MS[attempt - 1];
+  return undefined;
 }
 
 function elapsedMs(started: number | undefined): number | undefined {
@@ -285,12 +296,6 @@ export function createStockYahooDirectTransport(): YahooTransport {
         // 本文の待ちは source 時計の確認より後。例外・パース失敗は待ちが無いので先に残す。
         if (trace.stage !== "http-status") emitCooldownReadDiag(trace, error, diagSecrets, elapsed, attempt);
         beforeRequest?.(); // 実source/停止時計に達した例外をDB不明へ塗り替えない。
-        const wait = trace.stage === "fetch" ? COOLDOWN_READ_RETRY_WAITS_MS[attempt - 1] : undefined;
-        if (wait !== undefined) {
-          await new Promise((resolve) => setTimeout(resolve, wait));
-          beforeRequest?.(); // 待つ間に期限を過ぎたら読み直さない。
-          continue;
-        }
         if (trace.stage === "http-status") {
           try {
             let bodyPrefix: string | undefined;
@@ -306,6 +311,12 @@ export function createStockYahooDirectTransport(): YahooTransport {
           } catch {
             // 計測行の失敗では停止例外を変えない
           }
+        }
+        const wait = readAgainAfterMs(trace, attempt);
+        if (wait !== undefined) {
+          await new Promise((resolve) => setTimeout(resolve, wait));
+          beforeRequest?.(); // 待つ間に期限を過ぎたら読み直さない。
+          continue;
         }
         throw new YahooSharedCooldownError();
       }
