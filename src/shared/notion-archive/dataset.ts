@@ -900,6 +900,8 @@ interface QueryPage {
 /** 既存行の冪等判定情報 */
 interface ExistingRow {
   pageId: string;
+  /** TDnet ID (空なら "") */
+  key: string;
   /** uploaded | unavailable | too_large | error | null(未設定/旧行) */
   status: string | null;
   /** IR資料 に実ファイルが付いているか */
@@ -976,6 +978,7 @@ async function loadExistingInRange(
       const documentUrl = p.properties.資料?.url ?? "";
       const ex: ExistingRow = {
         pageId: p.id,
+        key: txt,
         status: p.properties.IR資料状態?.select?.name ?? null,
         hasFile: (p.properties.IR資料?.files?.length ?? 0) > 0,
         title,
@@ -1123,17 +1126,21 @@ async function runUpsertDisclosuresByStock(
     }
     stockCacheLabel = session.stockCache;
     const { childDbId, existing } = session;
-      const ex = existing.byKey.get(row.key);
+      let recoverPageId = input.recoverPdfTextPages?.get(row.key);
+      // 同じ開示のページが 2 つあるとき (2026-05 の二重作成) は、D1 が指すほうを使う。
+      const pointed = recoverPageId === undefined ? undefined : existing.byPageId.get(recoverPageId);
+      const ex = pointed?.key === row.key ? pointed : existing.byKey.get(row.key);
       // TDnet ID が違う再公開でも、表題・発表日・PDF の URL が同じページは同じ原本。
+      const original = originalKey(row.title, row.pubdate, row.documentUrl);
       const sameOriginal = ex
         ? undefined
-        : existing.byOriginal.get(originalKey(row.title, row.pubdate, row.documentUrl));
-      let recoverPageId = input.recoverPdfTextPages?.get(row.key);
+        : pointed !== undefined && originalKey(pointed.title, pointed.pubdate, pointed.documentUrl) === original
+          ? pointed
+          : existing.byOriginal.get(original);
       if (recoverPageId !== undefined && ex === undefined) {
         // 表題と発表日だけで同じ原本とみなしていた頃に、別の文書のページへ紐づいた行。
         // そのページに自分の PDF は無いので、未保管の開示として発行元から取る。
-        const page = existing.byPageId.get(recoverPageId);
-        if (page !== undefined && page.documentUrl !== "" && page.documentUrl !== row.documentUrl) {
+        if (pointed !== undefined && pointed.documentUrl !== "" && pointed.documentUrl !== row.documentUrl) {
           console.warn(`[ir-pdf] ${row.key} は別の文書のページ ${recoverPageId} を指しているため取り直す`);
           recoverPageId = undefined;
         }
@@ -1374,6 +1381,7 @@ async function runUpsertDisclosuresByStock(
       const writtenTitle = row.title.slice(0, 1900);
       const persisted: ExistingRow = {
         pageId,
+        key: row.key,
         status: irStatus,
         hasFile: irFile.length > 0,
         title: writtenTitle,

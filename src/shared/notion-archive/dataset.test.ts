@@ -466,6 +466,39 @@ describe("適時開示の未知送信は次行の取得を停止", () => {
     expect(uploadFile).not.toHaveBeenCalled();
   });
 
+  it.each([["同じTDnet ID", row.key], ["同じ原本で別のTDnet ID", "LEGACY"]])("同じ開示のページが2つあれば、D1が指すほうから本文を戻す (%s)", async (_label, tdnetId) => {
+    const classification = { sentiment: "unknown" as const, method: null, score: null, text: "D1が指すページの本文" };
+    const base = vi.mocked(notionRequest).getMockImplementation()!;
+    vi.mocked(notionRequest).mockImplementation(async (method, path, body) => {
+      if (path.endsWith("/query")) {
+        return { results: [notionTerminalPage("pointed-page", tdnetId, "uploaded"), notionTerminalPage("twin-page", tdnetId, "uploaded")], has_more: false } as never;
+      }
+      if (method === "GET" && path === "/pages/pointed-page") {
+        return { properties: { "IR資料": { type: "files", files: [
+          { name: "real.pdf", type: "file", file: { url: "https://archive.test/pointed.pdf" } },
+        ] } } } as never;
+      }
+      return base(method, path, body);
+    });
+    const classified = vi.fn(), persisted = vi.fn();
+    const { upsertDisclosuresByStock } = await import("./dataset.js");
+    const result = await upsertDisclosuresByStock({
+      service: `twin-pages-${tdnetId}`,
+      tagOptions: [],
+      rows: [row],
+      classifyPdf: vi.fn(async () => classification),
+      onPdfClassified: classified,
+      onPagePersisted: persisted,
+      recoverPdfTextPages: new Map([[row.key, "pointed-page"]]),
+      pendingPdfTextKeys: new Set([row.key]),
+    });
+    expect(result.skippedExisting).toBe(1);
+    expect(classified).toHaveBeenCalledWith(row.key, classification);
+    expect(persisted).toHaveBeenCalledWith(row.key, "pointed-page");
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual(["https://archive.test/pointed.pdf"]);
+    expect(uploadFile).not.toHaveBeenCalled();
+  });
+
   it("表題一致でも回復対象と別ページなら上流取得へ進まず停止する", async () => {
     const base = vi.mocked(notionRequest).getMockImplementation()!;
     vi.mocked(notionRequest).mockImplementation(async (method, path, body) => {
