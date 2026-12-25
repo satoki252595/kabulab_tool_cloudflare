@@ -297,7 +297,7 @@ describe("GET /stocks/:code のライセンス境界", () => {
       expect(body.items.find(x => x.code === CODE_EQUITY)).toMatchObject({ benefitMonths: [], oneTimeDates: ["2026-09-02"] });
       // 一覧のカードにも、日付と意味の説明を付けて出す。
       const genrePage = await (await otakaraYutaiApp.request("/genres/quo", {}, { DB: d1 })).text();
-      expect(genrePage).toMatch(/単発[^]*?翌年以降は続かないため[^]*?<\/span> 2026-09-02<\/span>/);
+      expect(genrePage).toMatch(/単発[^]*?翌年以降も同じ内容とは限らないため[^]*?<\/span> 2026-09-02<\/span>/);
       const screeningPage = await (await otakaraYutaiApp.request("/screening", {}, { DB: d1 })).text();
       expect(screeningPage).toContain('"oneTimeDates":["2026-09-02"]');
     } finally {
