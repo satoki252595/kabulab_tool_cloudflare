@@ -10,7 +10,8 @@
 # 手動では開始日を指定して過去分を回せる。終わらなければ同じ指定で再実行すれば続きから
 # 始まる。何回かに分ける前提のときは limit も付ける（残っても失敗にしない）。
 # shards を増やすと会社ごとに分担した job が並ぶ。1 件の処理は保管先の応答待ちが
-# ほとんどなので、件数が多いときは分けた方が早い。Notion の通信は全 job の合計が
+# ほとんどなので、件数が多いときは分けた方が早い（4 つで 1 時間に約 250 件。上限の
+# 2.5 回/秒に届かないので、数千件なら 8 つにする）。Notion の通信は全 job の合計が
 # 1 job 分（2.5 回/秒）に収まるよう分ける。
 name: edinet_fill
 
@@ -42,7 +43,7 @@ on:
       shards:
         description: "並べる job の数"
         type: choice
-        options: ["1", "2", "3", "4"]
+        options: ["1", "2", "3", "4", "8"]
         default: "1"
 
 concurrency:
@@ -61,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.shards == '4' && '["1/4","2/4","3/4","4/4"]' || inputs.shards == '3' && '["1/3","2/3","3/3"]' || inputs.shards == '2' && '["1/2","2/2"]' || '["1/1"]') }}
+        shard: ${{ fromJSON(inputs.shards == '8' && '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]' || inputs.shards == '4' && '["1/4","2/4","3/4","4/4"]' || inputs.shards == '3' && '["1/3","2/3","3/3"]' || inputs.shards == '2' && '["1/2","2/2"]' || '["1/1"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
@@ -73,7 +74,7 @@ jobs:
       - name: Run edinet_fill
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-          NOTION_RPS: ${{ inputs.shards == '4' && '0.62' || inputs.shards == '3' && '0.83' || inputs.shards == '2' && '1.25' || '2.5' }}
+          NOTION_RPS: ${{ inputs.shards == '8' && '0.31' || inputs.shards == '4' && '0.62' || inputs.shards == '3' && '0.83' || inputs.shards == '2' && '1.25' || '2.5' }}
           EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
           NOTION_DB_STOCK_MASTER: ${{ secrets.NOTION_DB_STOCK_MASTER }}
           NOTION_DB_FINANCIALS: ${{ secrets.NOTION_DB_FINANCIALS }}
