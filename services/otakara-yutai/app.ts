@@ -1516,6 +1516,26 @@ export function renderYutaiDisclosures(rows: readonly {
       <ul class="yutai-news">${items}</ul>`;
 }
 
+/**
+ * いま優待の行が無い銘柄の画面。廃止された優待や、まだ始まっていない優待は、会社の発表を見せる。
+ * 優待の発表が無い銘柄は null (このサービスの対象外)。
+ */
+async function renderStockWithoutBenefits(db: Database, code: string): Promise<string | null> {
+  const [stock] = await db.select({ id: stocks.id, name: stocks.name }).from(stocks)
+    .where(and(eq(stocks.code, code), activeEquityCondition())).limit(1);
+  const news = stock === undefined ? [] : await loadYutaiDisclosures(db, stock.id);
+  if (stock === undefined || news.length === 0) return null;
+  return layout(`${stock.name} (${code})`, `
+    <div class="container">
+      <a href="${BP}/" class="back">← ホーム</a>
+      <h2>${h(stock.name)} <span style="color:#666">${h(code)}</span></h2>
+      <h3 style="margin-top:24px">${tip("yutai", "株主優待")}</h3>
+      <p>いま受けられる優待の登録はありません。廃止されたか、まだ始まっていない優待です。会社の発表で確かめてください。</p>
+      ${renderYutaiDisclosures(news)}
+    </div>
+  `);
+}
+
 // GET /stocks/:code — 銘柄詳細
 app.get("/stocks/:code", async (c) => {
   // 数字 4 桁 + JPX 英数字コード (例: 130A) を受理して正準形に正規化 (共有ヘルパ)
@@ -1555,7 +1575,11 @@ app.get("/stocks/:code", async (c) => {
     },
   });
 
-  if (!stockData) return c.html(layout("Not Found", `<div class="container"><h2>銘柄が見つかりません</h2><a href="${BP}/" class="back">← ホーム</a></div>`), 404);
+  if (!stockData) {
+    const withoutBenefits = await renderStockWithoutBenefits(db, code);
+    if (withoutBenefits !== null) return c.html(withoutBenefits);
+    return c.html(layout("Not Found", `<div class="container"><h2>銘柄が見つかりません</h2><a href="${BP}/" class="back">← ホーム</a></div>`), 404);
+  }
 
   // 市場区分 / 業種はフラグで列名が変わる。読み替えは public-columns.ts に閉じる。
   const stockMeta = publicStockMetaFromRow(stockData);

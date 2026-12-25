@@ -429,6 +429,19 @@ describe("画面", () => {
     expect(html).not.toContain("半年以上継続保有");
   });
 
+  it("優待が無くなった銘柄は、見つからない扱いにせず会社の発表を示す", async () => {
+    sqlite.exec("DELETE FROM yutai_benefits; UPDATE core_stocks SET is_yutai = 0 WHERE id = 1");
+    expect((await otakaraYutaiApp.request("/stocks/1299", {}, { DB: binding() })).status).toBe(404);
+    insertDisclosure(1, 1, "1299", "株主優待制度の廃止に関するお知らせ", TEXT);
+    insertDisclosure(2, 4, "1296", "株主優待制度の廃止に関するお知らせ", TEXT);
+    const html = await page();
+    expect(html).toContain("架空商事");
+    expect(html).toContain("いま受けられる優待の登録はありません");
+    expect(html).toContain("株主優待制度の廃止に関するお知らせ");
+    // 上場廃止した銘柄は対象外のまま。
+    expect((await otakaraYutaiApp.request("/stocks/1296", {}, { DB: binding() })).status).toBe(404);
+  });
+
   it("優待の開示が無い銘柄には欄を出さない", async () => {
     insertDisclosure(1, 1, "1299", "業績予想の修正に関するお知らせ", TEXT);
     expect(await page()).not.toContain("優待についての会社の発表");
