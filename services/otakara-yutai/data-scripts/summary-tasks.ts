@@ -113,17 +113,18 @@ export function selectSummaryTasks(
 ): SummaryTask[] {
   const groups = new Map<
     string,
-    { stockCode: string; stockName: string; description: string; summaries: (string | null)[];
+    { stockCode: string; stockName: string; description: string; summaries: (string | null)[]; values: (number | null)[];
       recipients: Pick<BenefitRow, "minShares" | "recordMonth" | "recordDate">[] }
   >();
   for (const r of rows) {
     const key = benefitKey(r.stockCode, r.description);
     let g = groups.get(key);
     if (!g) {
-      g = { stockCode: r.stockCode, stockName: r.stockName, description: r.description, summaries: [], recipients: [] };
+      g = { stockCode: r.stockCode, stockName: r.stockName, description: r.description, summaries: [], values: [], recipients: [] };
       groups.set(key, g);
     }
     g.summaries.push(r.shortSummary);
+    g.values.push(r.estimateValueSource === "company" ? r.estimatedValue : null);
     g.recipients.push({ minShares: r.minShares, recordMonth: r.recordMonth, recordDate: r.recordDate });
   }
 
@@ -149,8 +150,9 @@ export function selectSummaryTasks(
         recordMonths: [g.recipients[index].recordMonth],
         recordDates: [g.recipients[index].recordDate],
       }))) reason = "rework";
-    // 数字と条件が合っていても、何がもらえるかが抜けた・取り違えた説明は作り直す。
-    if (reason === null && [...new Set(g.summaries)].some(s => summaryItemIssues(g.description, s as string, g.stockName).length > 0)) reason = "rework";
+    // 数字と条件が合っていても、何がもらえるかが抜けた・取り違えた説明と、隣に出る額と合わない説明は作り直す。
+    if (reason === null && g.summaries.some((summary, index) =>
+      summaryItemIssues(g.description, summary as string, g.stockName, g.values[index]).length > 0)) reason = "rework";
     if (reason === null && opts.retaskKeys?.has(taskId)) reason = "rework";
     if (reason === null) continue;
     if (opts.violationsOnly && reason !== "contract_violation") continue;

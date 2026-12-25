@@ -35,7 +35,7 @@ import { compileAnnualGiftHistoryLiteral, compileBankDepositChoiceLiteral, compi
  * 変えたら上げる。日付 + 連番にしているのは、外部エージェントの作業ログと
  * 突き合わせやすくするため。
  */
-export const SUMMARY_CONTRACT_VERSION = "2026-12-26.15";
+export const SUMMARY_CONTRACT_VERSION = "2026-12-26.16";
 
 /** 比較時だけ同じ月期間の表記を揃え、数値・比較条件・保存文面は変えない。 */
 function normalizeMonthPeriods(text: string): string {
@@ -44,12 +44,33 @@ function normalizeMonthPeriods(text: string): string {
 
 const periods = (s: string): string[] => [...s.matchAll(/(?<![0-9.,])([0-9]+|半)\s*(年|か月|ヶ月|カ月|ヵ月)\s*(以上|未満|以下|超)/g)].map(m => `${m[1]}${m[2]}${m[3]}`);
 
+/** 「または」で並ぶが、もらう物の選択肢ではない言い方。 */
+const EITHER = "(?:または|又は|もしくは|若しくは)";
+const EITHER_WORDING = new RegExp(["記載|記録|登録|掲載", "変更|中止|廃止|延期|終了|休止"]
+  .map(words => `(?:${words})\\s*、?\\s*${EITHER}\\s*(?:${words})`).join("|"), "g");
+const HOLDING_NOTE = "\n■継続保有期間について";
+/** 「■継続保有期間について」の欄の範囲。無ければ null。 */
+function holdingNote(source: string): { start: number; end: number } | null {
+  const start = source.indexOf(HOLDING_NOTE);
+  if (start < 0) return null;
+  const next = source.indexOf("\n■", start + 1);
+  return { start, end: next < 0 ? source.length : next };
+}
+/** 名簿の数え方の欄にある「または」を外す (`100株または200株を下回らず`)。選ぶ物が書かれた文は残す。 */
+function withoutCountingEither(source: string): string {
+  const note = holdingNote(source);
+  if (note === null) return source;
+  const goods = /選|商品|ギフト|カタログ|優待品|寄付|ポイント|コイン|コース|カード|券|円/;
+  const kept = source.slice(note.start, note.end).split(/(?<=[。\n])/).map(sentence => goods.test(sentence) ? sentence : sentence.replace(/または|又は|いずれか/g, "")).join("");
+  return source.slice(0, note.start) + kept + source.slice(note.end);
+}
+
 /** 重要語・期間表記を検出し、要約での脱落を防ぐ。対象・必要性の確定や原文返却は行わない。 */
 export function sourceSummaryConditions(description: string) {
   const source = normalizeMonthPeriods(description);
   const choice = /選[択べんぶび]|いずれか|または|又は/;
-  // 株主名簿の「記載又は記録」は優待の選択肢ではない。
-  const choices = source.replace(/記載\s*(?:または|又は)\s*記録/g, "");
+  // 株主名簿の「記載又は記録」や、制度を「変更または廃止」する断り書き、名簿の数え方は優待の選択肢ではない。
+  const choices = withoutCountingEither(source.replace(EITHER_WORDING, ""));
   let periodSource = source;
   const noteStart = source.indexOf("\n■継続保有期間について");
   if (noteStart >= 0) {
@@ -72,11 +93,63 @@ export function sourceSummaryConditions(description: string) {
   const requiredPeriods = [...new Set(periods(periodSource))];
   return {
     choice: choice.test(choices),
-    holding: /保有期間|継続保有|長期保有/.test(source) || requiredPeriods.length > 0,
+    holding: /(?<!権利)保有期間|継続保有|長期保有/.test(source) || requiredPeriods.length > 0,
     holdingPeriods: requiredPeriods,
     lottery: /抽選|当選/.test(source),
     application: /応募|申(?:し)?込/.test(source),
   };
+}
+
+const PERIOD = "(?:[0-9]+|半)\\s*(?:年|か月)\\s*(?:以上|未満|以下|超)";
+/** 期間を「何か月」と「以上の側か」に分ける。`半年以上` と `6か月以上`、`3年超` と `3年以上` は同じ段。 */
+function periodBound(period: string): { months: number; lower: boolean } {
+  const found = /^([0-9]+|半)(年|か月)(以上|未満|以下|超)$/.exec(period);
+  if (found === null) throw new Error(`保有期間として読めない: ${period}`);
+  return { months: found[1] === "半" ? 6 : Number(found[1]) * (found[2] === "年" ? 12 : 1), lower: found[3] === "以上" || found[3] === "超" };
+}
+/** `3年以上継続保有:連続して7回以上記載`・`「3年以上」とは、…記録されていること` のように、期間の数え方だけを書いた文。 */
+const DEFINITION = new RegExp(`^[・※「『【(]*\\s*(?:また、|なお、)?[「『【]*\\s*(?:\\([0-9,]+株以上[0-9,]+株未満の保有期間が\\))?` +
+  `(?:(?:株式|継続)?保有(?:継続)?期間|継続(?:して)?保有|長期保有|継続(?:して)?)?[がは]?[「『]?\\s*(${PERIOD}(?:\\s*[~〜]?\\s*${PERIOD})?)` +
+  "\\s*(?:継続(?:して)?)?\\s*(?:の?(?:保有|所有))?\\s*(?:の?株主(?:さま|様)?)?[」』】]*\\s*(?:とは|の判定は|は、|:)(.*)$", "u");
+/** もらえる物・例外・経過措置の話。数え方と同じ行にあれば、その行の期間はどれも条件として残す。 */
+const NOT_COUNTING = /[0-9]\s*(?:円|ポイント|枚|%|個|点)|特典|贈呈|進呈|商品|抽選|応募|選択|ただし|対象外|限り|初回|経過措置|特例/;
+/** `(1年以上 3回以上、3年以上 7回以上)` のように、期間と回数の組だけを並べた行。 */
+const COUNT_LIST = new RegExp(`^\\(?(?:${PERIOD}\\s*:?\\s*[0-9]+回以上[、,\\s]*){2,}\\)?$`, "u");
+
+/**
+ * 要約に書かせる保有期間。本文が `【1年以上保有】` のような段で分かれているとき、その株数で
+ * もらえるかどうかは段の見出しで決まる。後ろの「■継続保有期間について」にだけ出る期間のうち、
+ * 段の区切りの言い直し (`1年以上2年未満` の 2年未満) と、別の株数の段の数え方だけを書いた行の
+ * 期間は求めない。求めると、受け取れない条件を「3年以上でも同じ」などと書き足すことになり、
+ * かえって分かりにくい。もらえる物・例外・経過措置に添えられた期間はそのまま求める。
+ */
+function requiredHoldingPeriods(description: string, all: readonly string[]): string[] {
+  const source = normalizeMonthPeriods(description), note = holdingNote(source);
+  if (note === null) return [...all];
+  const headings = [...source.slice(0, note.start).matchAll(/^【([^】\n]*)】(?:※[0-9]*)?$/gm)].flatMap(m => periods(m[1])).map(periodBound);
+  if (headings.length === 0) return [...all];
+  // `2年以上` の段があれば、`2年未満` はその手前の段の終わりを言い直しただけ。逆は別の段があるしるし。
+  const isHeading = (period: string, orBefore: boolean) => {
+    const bound = periodBound(period);
+    return headings.some(heading => heading.months === bound.months && (heading.lower === bound.lower || (orBefore && heading.lower)));
+  };
+  const elsewhere = new Set(periods(source.slice(0, note.start) + source.slice(note.end)));
+  const counted: string[] = [], stated: string[] = [];
+  for (const line of source.slice(note.start + HOLDING_NOTE.length, note.end).split("\n")) {
+    if (NOT_COUNTING.test(line)) { stated.push(...periods(line)); continue; }
+    for (const sentence of line.split(/(?<=。)/).map(part => part.trim())) {
+      const found = DEFINITION.exec(sentence), own = found === null ? [] : periods(found[1]);
+      if (COUNT_LIST.test(sentence)) counted.push(...periods(sentence));
+      else if (found === null || !/[0-9]回|名簿|基準日/.test(found[2])) stated.push(...periods(sentence));
+      else {
+        counted.push(...own);
+        stated.push(...periods(found[2]).filter(period => !own.includes(period)));
+      }
+    }
+  }
+  // 段そのものの数え方も並んでいるときだけ、ほかの期間の文を別の株数の段の定義と読む。
+  const others = counted.some(period => isHeading(period, false)) ? counted.filter(period => !stated.includes(period)) : [];
+  return all.filter(period => elsewhere.has(period) || !(isHeading(period, true) || others.includes(period)));
 }
 
 /** 全生成・取込経路で、選択・保有・抽選・応募条件の欠落を保留する。 */
@@ -85,7 +158,7 @@ export function missingSummaryConditions(description: string, summary: string): 
   const text = normalizeMonthPeriods(summary);
   const missing: string[] = [];
   if (facts.choice && !/選[択べんぶび]|いずれか|または|又は/.test(text)) missing.push("choice_condition_missing");
-  const requiredPeriods = facts.holdingPeriods;
+  const requiredPeriods = requiredHoldingPeriods(description, facts.holdingPeriods);
   const claimedPeriods = periods(text);
   const generalHolding = /保有期間(?:に応じ|別|により|によって)/.test(text) && !/[0-9]+[,.0-9]*\s*(?:万|千|百)?\s*(?:円|ポイント)/.test(text);
   if (facts.holding &&
@@ -234,9 +307,12 @@ export function isSummaryNumbersGrounded(
   const withoutVenue = admission === null ? normalized : normalized.replace("六本木・西麻布店", "");
   // 実製品語2つと正準の正整数N周年は、原文の同一literalだけを照合する。
   // 周年を金額・株数・年数へ転用せず、後続の額や数量も通常どおり検証する。
-  const numericTerm = /(?<![0-9A-Za-z.,+\-万千百億兆])(?:3Dプリンター住宅|1デーパスポート|[1-9][0-9]*周年)/g;
-  const sourceNumericTerms = new Set(description.normalize("NFKC").match(numericTerm));
-  let normalizedSummary = withoutVenue.replace(numericTerm, term =>
+  // `POTT20` `4℃` のような、英字か ℃ と一体の型番・ブランド名と、`2,500〜3,000円` のような幅、
+  // `200株ごと` のような増え方の単位も、掲載文に同じ字句があるときだけ、ばらさずに通す。
+  const numericTerm = /(?<![0-9A-Za-z.,\-万千百億兆])(?:(?<!\+)(?:3Dプリンター住宅|1デーパスポート|[1-9][0-9]*周年|[A-Za-z]+[0-9]+(?=$|[、。・()「」]|\s+(?![円枚個袋本箱株年月日回名人点口泊食冊%×x~ポセ]))|[1-9]°C|[1-9][0-9,]*~[1-9][0-9,]*(?:円|%|個|枚|本|袋|ポイント))|[1-9][0-9,]*株(?:ごと|超))/g;
+  const literalText = (text: string) => text.normalize("NFKC").replace(/([0-9])\s*[~〜]\s*([0-9][0-9,]*)\s*(?=円|%|個|枚|本|袋|ポイント)/g, "$1~$2").replace(/株\s*毎(?=に)/g, "株ごと");
+  const sourceNumericTerms = new Set(literalText(description).match(numericTerm));
+  let normalizedSummary = literalText(withoutVenue).replace(numericTerm, term =>
     sourceNumericTerms.has(term) && (!term.endsWith("周年") || Number.isSafeInteger(Number(term.slice(0, -2))))
       ? term.replace(/[0-9]/g, "") : term);
   // 継続保有の定義にある株数は現tierの株数ではない。既知の完全句と明示scopeだけを束縛する。
@@ -292,15 +368,16 @@ export function isSummaryNumbersGrounded(
   const facts = (text: string, strict: boolean): { value: number; unit: string }[] | null => {
     // Unicode省略記号は数値前の区切りだけで扱い、小数・桁区切りの
     // 直後や数値間の省略を別の数値の根拠へ変えない。
-    const normalized = normalizeMonthPeriods(text.replace(/(?<![0-9０-９.,．，〇零一二三四五六七八九十百千万億兆])…(?=[0-9０-９])/g, " "));
+    // `①3枚` の丸数字は項目の番号。NFKC のまま読むと 13枚 になる。
+    const normalized = normalizeMonthPeriods(text.replace(/[①-⑳]/gu, " ").replace(/(?<![0-9０-９.,．，〇零一二三四五六七八九十百千万億兆])…(?=[0-9０-９])/g, " "));
     // 1万5千円の末尾5千円だけ、1億円の一部などを根拠にしない。
-    const pattern = /(?<![0-9.,万千百億兆])((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)\s*(万|千|百)?\s*(円|ポイント|枚|個|袋|パック|セット|冊|ケース|リットル|室|杯|台|箱|ゲーム|ホール|商品|品(?!目|種)|缶(?!目|詰)|足(?!目|袋)|親等|種類|株|年|か月|月|日|回|名|人|点|口|泊|食|本|部|件|時間|kg|Kg|g|ml|L|%)/g;
+    const pattern = /(?<![0-9.,万千百億兆])((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)\s*(万|千|百)?\s*(円|ポイント|枚|個|袋|パック|セット|冊|ケース|リットル|室|杯|台|箱|ロール|輪|倍|割|歳|スマイル|マイル|pt|組|路線|球|級(?!品)|着|尾|GB|公演|ステージ|棟|ゲーム|ホール|商品|品(?!目|種)|缶(?!目|詰)|足(?!目|袋)|親等|種類|株|年|か月|月|日|回|名|人|点|口|泊|食|本|部|件|時間|kg|Kg|g|ml|L|%)/g;
     const matches = [...normalized.matchAll(pattern)];
     const remainder = normalized.replace(pattern, "");
     if (strict && (/[0-9]/.test(remainder) ||
       /[〇零一二三四五六七八九十百千万億兆]+\s*(円|ポイント|枚|個|袋|パック|セット|冊|ケース|リットル|室|杯|台|箱|ゲーム|ホール|商品|品(?!目|種)|缶(?!目|詰)|足(?!目|袋)|親等|種類|株|年|か月|月|日|回|名|人|点|口|泊|食|本|件|時間|kg|Kg|g|ml|L|%)/.test(remainder))) return null;
     return matches.map((m) => ({ value: Number(m[1].replaceAll(",", "")) * (m[2] === "万" ? 10000 : m[2] === "千" ? 1000 : m[2] === "百" ? 100 : 1),
-      unit: m[3] === "名" ? "人" : m[3] === "Kg" ? "kg" : m[3] }));
+      unit: m[3] === "名" ? "人" : m[3] === "Kg" ? "kg" : m[3] === "pt" ? "ポイント" : m[3] }));
   };
   const have = facts(description, false);
   const wanted = facts(summaryWithoutRanges, true);

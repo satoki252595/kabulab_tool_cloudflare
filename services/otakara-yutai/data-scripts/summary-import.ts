@@ -12,7 +12,7 @@
  *   - 要約契約 `checkSummary` (contract) / 掲載文の長い逐語コピー (verbatim)
  *   - 推定金額の決定論ガード `sanitizeEstimatedValue` (value_guard)
  *   - 推定金額が掲載文の金額表現に根拠を持つか (value_ungrounded)
- *   - 何がもらえるか (品名と量) が掲載文どおりか `summaryItemIssues` (summary_item)
+ *   - 何がもらえるか (品名と量) が掲載文どおりで、決まった額とも合うか `summaryItemIssues` (summary_item)
  *
  * 取り込んだ金額は公開面で `estimate_value_source = "company"` (企業が示した額) として
  * 出る (`services/otakara-yutai/src/db/schema.ts` の定義)。`sanitizeEstimatedValue` は
@@ -332,13 +332,13 @@ export function planSummaryImport(input: {
       reject("summary_conditions", missingConditions.join(","));
       continue;
     }
-    const itemIssues = summaryItemIssues(row.description, summary, task.stockName);
+    // 額は共有判定が決める。書き手が空欄 (決められない) と答えても、判定が1つに決めた額は消さない。
+    const plannedValue = result.estimatedValue === null ? evaluated : result.estimatedValue;
+    const itemIssues = summaryItemIssues(row.description, summary, task.stockName, plannedValue);
     if (itemIssues.length > 0) {
       reject("summary_item", itemIssues.join(","));
       continue;
     }
-    // 額は共有判定が決める。書き手が空欄 (決められない) と答えても、判定が1つに決めた額は消さない。
-    const plannedValue = result.estimatedValue === null ? evaluated : result.estimatedValue;
     const plannedSource = plannedValue !== null ? "company" : null;
     const alreadyApplied = row.ids.every(
       (_, i) =>

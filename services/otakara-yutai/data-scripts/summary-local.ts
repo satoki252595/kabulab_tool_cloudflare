@@ -187,12 +187,13 @@ export const DETERMINISTIC_SUMMARY_RULE = "simple-face-value-one-of-holding-reco
  */
 export function compileSimpleSummary(task: SummaryTask): SummaryResult | null {
   const literal = compileLiteralSummary(task);
-  // 何がもらえるかが抜けた定型句は取込で落ちる。見出しの品名を使うほうへ回す。
-  if (literal !== null && summaryItemIssues(task.description, literal.shortSummary, task.stockName).length === 0) return literal;
-  const headed = compileHeadedSummary(task.description);
   // 額は説明文からではなく、掲載文と受取条件の共有判定だけで決める。
-  return headed === null ? null : SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion,
-    shortSummary: headed.text, estimatedValue: companyValue(task).value });
+  const value = companyValue(task).value;
+  // 何がもらえるかが抜けた定型句や、決まった額と合わない定型句は取込で落ちる。見出しの品名を使うほうへ回す。
+  if (literal !== null && summaryItemIssues(task.description, literal.shortSummary, task.stockName, value).length === 0) return literal;
+  const headed = compileHeadedSummary(task.description);
+  if (headed === null || summaryItemIssues(task.description, headed.text, task.stockName, value).length > 0) return null;
+  return SummaryResult.parse({ taskId: task.taskId, contractVersion: task.contractVersion, shortSummary: headed.text, estimatedValue: value });
 }
 
 /**

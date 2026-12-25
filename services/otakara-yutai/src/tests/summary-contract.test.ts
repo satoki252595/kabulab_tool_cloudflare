@@ -424,3 +424,97 @@ it("数値を含む製品語は各literalを原文へ束縛し、別製品語や
   for (const changed of [summary.replace("2枚", "3枚"), summary.replace("4枚", "5枚"), `${summary}500円`, `${summary}2台`])
     expect(isSummaryNumbersGrounded(source, changed, context)).toBe(false);
 });
+
+describe("保有期間の段で分かれた掲載文に、要約で求める期間", () => {
+  const source = (definitions: string, tiers = "【1年以上保有】\n1,000円相当") =>
+    `${tiers}\n\n■継続保有期間について\n${definitions}\n\n■贈呈時期\n毎年6月`;
+  const summary = "QUOカード 1年以上保有は1,000円相当";
+
+  it("段の区切りの言い直しと、別の株数の段の数え方だけの行は求めない", () => {
+    for (const definitions of [
+      "1年以上2年未満：連続して3回以上記載\n2年以上：連続して5回以上記載",
+      "・1年以上継続保有:連続して3回以上記載または記録\n・3年以上継続保有:連続して7回以上記載または記録",
+      "継続保有期間1年以上3年未満：株主名簿に3回以上連続して記載\n継続保有期間3年以上：株主名簿に7回以上連続して記載",
+      "「1年以上保有」とは、株主名簿に同一株主番号で連続して3回以上記録された場合をいいます。また、「3年以上保有」とは、株主名簿に連続して7回以上記録された場合をいいます。",
+      "継続保有の判定は基準日の名簿で行う\n（1年以上　3回以上、3年以上　7回以上、5年以上　11回以上）",
+    ]) expect(missingSummaryConditions(source(definitions), summary)).toEqual([]);
+    // 見出しの「2年以上」があれば「2年未満」はその手前の段の言い直し。`半年` と `6か月`、`超` と `以上` は同じ段。
+    expect(missingSummaryConditions(source("1年以上2年未満とは、連続3回以上記載", "【1年以上保有】\n1,000円相当\n【2年以上保有】\n2,000円相当"),
+      "QUOカード 1年以上保有は1,000円相当、2年以上保有は2,000円相当")).toEqual([]);
+    expect(missingSummaryConditions(source("6か月以上：連続2回以上記載", "【半年以上保有】\n1,000円相当"), "QUOカード 半年以上保有は1,000円相当")).toEqual([]);
+  });
+
+  it("もらえる物・例外・経過措置に添えられた期間と、見出しと並ばない期間はこれまでどおり求める", () => {
+    for (const definitions of [
+      "1年以上：連続3回以上記載\n3年以上：連続7回以上記載、カタログを贈呈",
+      "1年以上：連続3回以上記載\n3年以上：連続7回以上記載。ただし初回は対象外",
+      "1年以上：連続3回以上記載\n経過措置として半年以上の株主も対象",
+      "3年以上：連続7回以上記載",
+    ]) expect(missingSummaryConditions(source(definitions), summary), definitions).toEqual(["holding_condition_missing"]);
+    // 見出しが「1年未満」だけなら、「1年以上」は別の段があるしるし。逆の「1年未満」は、もらえない側の言い直し。
+    expect(missingSummaryConditions(source("1年以上：連続3回以上記載", "【1年未満保有】\n1,000円相当"), "QUOカード 1年未満保有は1,000円相当")).toEqual(["holding_condition_missing"]);
+    expect(missingSummaryConditions(source("1年未満：連続2回以下記載"), summary)).toEqual([]);
+    // 段の見出しが無い掲載文は、本文のどの期間も落とせない。
+    expect(missingSummaryConditions(source("1年以上：連続3回以上記載\n3年以上：連続7回以上記載", "1,000円相当"), summary)).toEqual(["holding_condition_missing"]);
+  });
+});
+
+it("名簿の「記載または登録」と制度の「変更または廃止」を、もらう物の選択と数えない", () => {
+  for (const wording of ["記載または記録", "記載又は登録", "掲載又は記録", "記録もしくは記載", "変更または廃止", "変更、または廃止", "中止又は変更", "終了 または 延期"])
+    expect(missingSummaryConditions(`商品1個。${wording}されることがある`, "商品1個"), wording).toEqual([]);
+  for (const wording of ["商品または寄付", "店頭又は通販", "変更または返品"])
+    expect(missingSummaryConditions(`商品1個。${wording}`, "商品1個"), wording).toEqual(["choice_condition_missing"]);
+  // 名簿の数え方の欄の「または」は、選ぶ物が書かれた文だけを選択と読む。
+  const counting = (text: string) => `商品1個\n■継続保有期間について\n${text}\n■贈呈時期\n6月`;
+  expect(missingSummaryConditions(counting("基準日 (3月末または9月末) の名簿で、100株または200株を下回らずに保有"), "商品1個(長期保有)")).toEqual([]);
+  expect(missingSummaryConditions(counting("3月末または9月末の名簿で判定。2年目は商品または寄付"), "商品1個(長期保有)")).toEqual(["choice_condition_missing"]);
+});
+
+it("権利の有効期間を書いた「権利保有期間」を、株の保有期間と読まない", () => {
+  expect(missingSummaryConditions("割引カード1枚\n■権利保有期間\n7月1日〜12月31日", "割引カード1枚")).toEqual([]);
+  expect(missingSummaryConditions("割引カード1枚\n■株式の保有期間\n継続して保有", "割引カード1枚")).toEqual(["holding_condition_missing"]);
+});
+
+it("丸数字は項目の番号として読み、後ろの数量と続けて読まない", () => {
+  const context = { minShares: [100], recordMonths: [3] };
+  const source = "①3枚の割引券 ②10個入りの菓子";
+  expect(isSummaryNumbersGrounded(source, "割引券3枚、菓子10個", context)).toBe(true);
+  expect(isSummaryNumbersGrounded(source, "割引券13枚", context)).toBe(false);
+  expect(isSummaryNumbersGrounded(source, "菓子210個", context)).toBe(false);
+});
+
+it("割・倍・歳・輪・ロールは、掲載文の同じ数・同じ単位だけで裏づける", () => {
+  const context = { minShares: [100], recordMonths: [3] };
+  for (const [source, text] of [["会員価格の4割引", "4割引"], ["ポイント3倍", "ポイント3倍"], ["18歳未満は対象外", "18歳未満は対象外"], ["胡蝶蘭10輪", "胡蝶蘭10輪"], ["紙12ロール", "紙12ロール"]]) {
+    expect(isSummaryNumbersGrounded(source, text, context), text).toBe(true);
+    expect(isSummaryNumbersGrounded(source, text.replace(/[0-9]+/, "5"), context), text).toBe(false);
+  }
+  for (const [source, text] of [["2,000マイル進呈", "2,000マイル"], ["抽選で30組60名", "抽選で30組60名"], ["うなぎ1尾", "うなぎ1尾"], ["練習場24球", "練習場24球"], ["2路線", "2路線"], ["検定3級", "検定3級"]]) {
+    expect(isSummaryNumbersGrounded(source, text, context), text).toBe(true);
+    expect(isSummaryNumbersGrounded(source, text.replace(/[0-9]+/, "7"), context), text).toBe(false);
+  }
+  // `pt` はポイントの略記。額や別の単位の根拠にはしない。
+  expect(isSummaryNumbersGrounded("5,000pt", "5,000ポイント", context)).toBe(true);
+  expect(isSummaryNumbersGrounded("5,000pt", "5,000円", context)).toBe(false);
+  expect(isSummaryNumbersGrounded("会員価格の4割引", "40%割引", context)).toBe(false);
+  expect(isSummaryNumbersGrounded("胡蝶蘭10輪", "胡蝶蘭10本", context)).toBe(false);
+});
+
+it("英字や℃と一体の型番・ブランド名は、掲載文に同じ字句があるときだけ数量に数えない", () => {
+  const context = { minShares: [100], recordMonths: [3] };
+  const source = "店舗「ABC20」「4℃」で使える割引券2枚";
+  expect(isSummaryNumbersGrounded(source, "ABC20、4℃の割引券2枚", context)).toBe(true);
+  for (const text of ["ABC30の割引券2枚", "5℃の割引券2枚", "ABC20の割引券3枚", "割引券20枚", "割引券4枚"])
+    expect(isSummaryNumbersGrounded(source, text, context), text).toBe(false);
+  // 英字の後ろに単位が続くときは、数量のまま照合する。
+  expect(isSummaryNumbersGrounded("QUO10枚", "QUO20枚", context)).toBe(false);
+});
+
+it("額や割合の幅と、株数ごとの増え方は、掲載文に同じ字句があるときだけ通す", () => {
+  const context = { minShares: [600], recordMonths: [3] };
+  const source = "特産品 2,500～3,000円相当、割引 8～10％、1袋10～20 個、10枚＋2,000株超過分400株毎に1枚";
+  for (const text of ["2,500〜3,000円相当", "8~10%割引", "10〜20個入り", "10枚と、2,000株超過分400株ごとに1枚"])
+    expect(isSummaryNumbersGrounded(source, text, context), text).toBe(true);
+  for (const text of ["2,000〜3,000円相当", "2,500円相当", "10枚と、2,000株超過分200株ごとに1枚", "2,000株で10枚", "400株に1枚"])
+    expect(isSummaryNumbersGrounded(source, text, context), text).toBe(false);
+});
