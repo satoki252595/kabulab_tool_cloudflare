@@ -49,3 +49,8 @@ pnpm typecheck && pnpm test
 pnpm deploy:public   # 公開 REST
 pnpm deploy:private  # 内部 REST + MCP（要 JSS_API_KEYS）
 ```
+
+**この2つの Worker は main へのマージでは配備されない**。`/v1/yutai/:code` は
+`services/otakara-yutai/src/public-facts.ts` で D1 の値を読むので、そのファイルの形や理由の種類を
+変えたときは、新しい形の値を D1 へ書く前に `pnpm deploy:private` を実行する。順番を逆にした
+2026-12-25 は、9 時間ほど 100 社以上でエラー（HTTP 500）になった。
