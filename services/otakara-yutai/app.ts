@@ -4,7 +4,7 @@ import { termTip, TERM_TIP_STYLES } from "../../src/shared/term-tip.js";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
 import { createMiddleware } from "hono/factory";
-import { eq, inArray, count, and, lte, gte, like, sql, asc, desc } from "drizzle-orm";
+import { eq, inArray, isNotNull, count, and, or, lte, gte, like, sql, asc, desc } from "drizzle-orm";
 
 // 002 サービス固有の DB スキーマとクライアント
 import {
@@ -593,7 +593,7 @@ export const TIPS = {
   technical: "株価チャートの動きから割安タイミングを評価するスコア。RSI・移動平均乖離率・MACDを総合評価。",
   yutai: "株主優待。一定株数を保有すると企業から商品券や食事券などがもらえる制度。企業が定める基準日の株主名簿に記載されることが条件です。",
   yutai_yield: "優待利回り。1年分の株主優待の推定価値が、投資額（株価×最低必要株数）の何%にあたるかを示します。例: 株価1,000円×100株=10万円の投資で年3,000円相当の優待なら3%。長く持つ人だけの上乗せや一回限りの優待は含めません。優待の金額を推定できない銘柄では「-」になります。",
-  recorddate: "単発基準日。この日の株主だけが受け取れる優待です。一回限りの優待と、廃止が決まっていてこの日が最後になる優待があります。翌年以降は続かないため、年間の優待利回りには含めません。",
+  recorddate: "単発基準日。この日の株主だけが受け取れる内容です。一回限りの優待のほか、この日が最後の優待と、初回だけ条件が違う優待があります。翌年以降も同じ内容とは限らないため、年間の優待利回りには含めません。",
   disclosure: "適時開示。上場会社が、株主や投資家の判断に関わる決定をすぐに公表する資料です。優待の新設・変更・廃止もここで発表されます。",
   anytime: "決まった権利確定月がない優待です。受取条件は会社の発表で確認してください。受取回数が未確定なため、年間優待利回りには加算しません。",
   recordmonth: "権利確定月。この月末時点で株を保有していると株主優待がもらえます。権利付最終日（月末2営業日前）までに購入が必要。",
@@ -1493,7 +1493,10 @@ app.get("/screening", async (c) => {
 /** 銘柄ページに出す優待の適時開示 (新しい順)。 */
 const YUTAI_DISCLOSURE_LIMIT = 5;
 
-/** 題名に「優待」を含む適時開示と、上の優待内容へ反映したかどうか。銘柄×公表日の索引で引く。 */
+/**
+ * 題名に「優待」を含む適時開示と、上の優待内容へ反映したかどうか。銘柄×公表日の索引で引く。
+ * 起点より前の開示は掲載一覧に反映済みなので、読んだ記録があるものだけを出す。
+ */
 async function loadYutaiDisclosures(db: Database, stockId: number) {
   return db.select({
     title: disclosures.title,
@@ -1504,7 +1507,8 @@ async function loadYutaiDisclosures(db: Database, stockId: number) {
     recheckOn: yutaiDisclosureReviews.recheckOn,
   }).from(disclosures)
     .leftJoin(yutaiDisclosureReviews, eq(yutaiDisclosureReviews.tdnetId, disclosures.tdnetId))
-    .where(and(eq(disclosures.stockId, stockId), gte(disclosures.pubdate, disclosureBaseline()), like(disclosures.title, "%優待%")))
+    .where(and(eq(disclosures.stockId, stockId), like(disclosures.title, "%優待%"),
+      or(gte(disclosures.pubdate, disclosureBaseline()), isNotNull(yutaiDisclosureReviews.tdnetId))))
     .orderBy(desc(disclosures.pubdate))
     .limit(YUTAI_DISCLOSURE_LIMIT);
 }

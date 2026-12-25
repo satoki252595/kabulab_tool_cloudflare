@@ -28,10 +28,10 @@ import {
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
 import { fetchYieldInputs } from "../../data-scripts/recompute-yields.js";
 import { loadBenefits } from "../../data-scripts/benefit-publishing.js";
-import { assertDisclosurePost, buildDisclosureBatch, loadDisclosureTasks, planAll, renderTaskForReading } from "../../data-scripts/update-from-disclosures.js";
+import { assertDisclosurePost, buildDisclosureBatch, loadDisclosureTasks, parseSince, planAll, renderTaskForReading, tasksSince } from "../../data-scripts/update-from-disclosures.js";
 import { YUTAI_GENRES, type YutaiFullImportDb } from "../../data-scripts/yutai-full-import.js";
 import { yutaiDisclosureReviews } from "../db/schema.js";
-import { disclosureReviewLabel, formatJapaneseDate, japanDate } from "../disclosure-review.js";
+import { disclosureBaseline, disclosureReviewLabel, formatJapaneseDate, japanDate } from "../disclosure-review.js";
 import { parseListingBenefitFacts, parsePublicBenefitFacts } from "../public-facts.js";
 
 const AS_OF = "2026-12-25";
@@ -49,7 +49,7 @@ function makeTask(over: Partial<DisclosureTask> = {}): DisclosureTask {
     rows: [{ id: 11, genre: "quo-card", minShares: 100, recordMonth: 3, recordDate: null, description: OLD_DESCRIPTION, shortSummary: "QUOカード1,000円相当", estimatedValue: 1000 }],
     ...over,
   };
-  return { taskId: disclosureTaskId(body), contractVersion: DISCLOSURE_CONTRACT_VERSION, asOf: AS_OF, stockId: 1, stockName: "架空商事", related: [], ...body } as DisclosureTask;
+  return { taskId: disclosureTaskId(body), contractVersion: DISCLOSURE_CONTRACT_VERSION, asOf: AS_OF, since: disclosureBaseline().toISOString(), stockId: 1, stockName: "架空商事", related: [], ...body } as DisclosureTask;
 }
 
 type Add = DisclosureResult["add"][number];
@@ -300,6 +300,36 @@ describe("読む対象の選び方", () => {
     expect((await loadDisclosureTasks(db, "2026-12-26")).tasks.map((t) => t.stockCode)).toEqual(["1299"]);
   });
 
+  it("起点より前の開示は、会社と日付を指定したときだけ読み、同じ範囲で読み直せる", async () => {
+    const at = (time: string) => Date.parse(time) / 1000;
+    insertDisclosure(1, 1, "1299", "株式分割および株主優待制度の変更に関するお知らせ", TEXT, at("2026-08-31T06:00:00.000Z"));
+    insertDisclosure(2, 2, "1298", "株主優待制度の変更に関するお知らせ", TEXT, at("2026-08-31T06:00:00.000Z"));
+    insertDisclosure(3, 1, "1299", "株式分割に関するお知らせ", TEXT, at("2026-08-30T15:00:00.000Z"));
+    insertDisclosure(4, 1, "1299", "昔の株主優待のお知らせ", TEXT, at("2026-08-30T14:59:59.000Z"));
+    expect((await loadDisclosureTasks(db, AS_OF)).tasks).toEqual([]);
+    const { tasks } = await loadDisclosureTasks(db, AS_OF, ["1299"], parseSince("2026-08-31", ["1299"]));
+    expect(tasks.map((t) => [t.stockCode, t.disclosures.map((d) => d.tdnetId), t.related.map((r) => r.title)]))
+      .toEqual([["1299", ["9000001"], ["株式分割に関するお知らせ"]]]);
+    // 反映の直前は、書き出した作業から範囲を決めて読み直す。
+    expect(tasksSince(tasks)).toEqual(parseSince("2026-08-31", ["1299"]));
+    expect((await loadDisclosureTasks(db, AS_OF, ["1299"], tasksSince(tasks))).tasks.map((t) => t.taskId)).toEqual(tasks.map((t) => t.taskId));
+    expect(() => tasksSince([...tasks, makeTask()])).toThrow("起点の違う作業");
+    expect(parseSince(undefined, undefined)).toEqual(disclosureBaseline());
+    expect(() => parseSince("2026-08-31", undefined)).toThrow("--codes");
+    expect(() => parseSince("2026-02-30", ["1299"])).toThrow("実在する日付");
+  });
+
+  it("起点より前の開示でも、確認し直す日が来れば指定なしで読む", async () => {
+    insertDisclosure(1, 1, "1299", "株式分割および株主優待制度の変更に関するお知らせ", TEXT, Date.parse("2026-09-24T06:00:00.000Z") / 1000);
+    sqlite.exec("INSERT INTO yutai_disclosure_reviews (tdnet_id, stock_id, text_sha256, outcome, reason, recheck_on, contract_version) VALUES ('9000001', 1, 'x', 'held', '1月1日の分割後', '2027-01-01', 'v')");
+    insertDisclosure(2, 1, "1299", "起点より前の、読んでいない株主優待のお知らせ", TEXT, Date.parse("2026-09-25T06:00:00.000Z") / 1000);
+    expect((await loadDisclosureTasks(db, "2026-12-31")).tasks).toEqual([]);
+    const { tasks } = await loadDisclosureTasks(db, "2027-01-01");
+    expect(tasks.map((t) => t.disclosures.map((d) => d.tdnetId))).toEqual([["9000001"]]);
+    // 確認し直す開示の公表日まで範囲を広げず、反映の直前にも同じ作業になる。
+    expect((await loadDisclosureTasks(db, "2027-01-01", undefined, tasksSince(tasks))).tasks).toEqual(tasks);
+  });
+
   it("本文が無い開示がある会社は、読んだことにせず一覧に出す", async () => {
     insertDisclosure(1, 1, "1299", "株主優待制度の変更に関するお知らせ", TEXT);
     insertDisclosure(2, 1, "1299", "（訂正）株主優待制度の変更に関するお知らせ");
@@ -443,6 +473,17 @@ describe("画面", () => {
     expect(html).toContain("株主優待制度の廃止に関するお知らせ");
     // 上場廃止した銘柄は対象外のまま。
     expect((await otakaraYutaiApp.request("/stocks/1296", {}, { DB: binding() })).status).toBe(404);
+  });
+
+  it("起点より前の発表は、読んだ記録があるものだけを出す", async () => {
+    const september = Date.parse("2026-09-24T06:00:00.000Z") / 1000;
+    insertDisclosure(1, 1, "1299", "9月の株主優待制度の変更に関するお知らせ", TEXT, september);
+    insertDisclosure(2, 1, "1299", "4月の株主優待制度の変更に関するお知らせ", TEXT, september - 86_400 * 150);
+    sqlite.exec("INSERT INTO yutai_disclosure_reviews (tdnet_id, stock_id, text_sha256, outcome, reason, recheck_on, contract_version) VALUES ('9000001', 1, 'x', 'held', '1月1日の分割後', '2027-01-01', 'v')");
+    const html = await page();
+    expect(html).toContain("9月の株主優待制度の変更に関するお知らせ");
+    expect(html).toContain("2027年1月1日以降に確認し直します");
+    expect(html).not.toContain("4月の株主優待制度の変更に関するお知らせ");
   });
 
   it("優待の開示が無い銘柄には欄を出さない", async () => {

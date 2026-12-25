@@ -813,6 +813,26 @@ class TestFreshnessProbe:
         store.query("INSERT INTO yutai_disclosure_reviews VALUES ('held', ?)", [due.isoformat()])
         assert self._yutai(store)["source_epoch"] == int(datetime(due.year, due.month, due.day, tzinfo=JST).timestamp())
 
+    def test_読み始める日より前の開示も_確認し直す日が来れば読み残しに戻る(self) -> None:
+        """9月に発表された「1月1日の株式分割の後の内容」は、始まる日まで行に入れられない。"""
+        store = _FakeStore()
+        latest = int(datetime.now(UTC).timestamp()) - 3600
+        self._seed_all(store, prices_fetched_at=latest)
+        store.query("INSERT INTO core_stocks (id, code, is_active) VALUES (3, '7205', 0)")
+        before = 1_790_780_399  # 2026-09-30 23:59:59 JST
+        for tdnet_id, stock_id in (("old", 1), ("delisted", 3)):
+            store.query(
+                "INSERT INTO ir_disclosures (tdnet_id, stock_id, title, pubdate) VALUES (?, ?, '株主優待制度の変更', ?)",
+                [tdnet_id, stock_id, before],
+            )
+        day = _jst_today()
+        store.query("INSERT INTO yutai_disclosure_reviews VALUES ('old', ?)", [(day + timedelta(days=1)).isoformat()])
+        store.query("INSERT INTO yutai_disclosure_reviews VALUES ('delisted', ?)", [(day - timedelta(days=9)).isoformat()])
+        assert self._yutai(store)["source_epoch"] == latest, "確認し直す日はまだ来ていない"
+        due = day - timedelta(days=2)
+        store.query("UPDATE yutai_disclosure_reviews SET recheck_on = ? WHERE tdnet_id = 'old'", [due.isoformat()])
+        assert self._yutai(store)["source_epoch"] == int(datetime(due.year, due.month, due.day, tzinfo=JST).timestamp())
+
     def test_開示の取込が止まれば優待も古くなる(self) -> None:
         """読み残しが無いことを「今」と記録すると、取込が死んでも恒久的に緑になる。"""
         store = _FakeStore()

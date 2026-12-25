@@ -72,6 +72,33 @@ JOIN core_stocks s ON s.id = r.stock_id WHERE r.recheck_on IS NOT NULL ORDER BY 
 7. **画面で確かめる**。追加した銘柄・優待が無くなった銘柄・まだ反映していない銘柄を1つずつ、
    `/otakara-yutai/stocks/<コード>` で見る。
 
+## 起点（2026-10-01）より前の開示を読むとき
+
+起点より前の発表は掲載一覧に入っているが、株式分割の後や翌年から始まる変更は、掲載文に
+「後で変わる」という予告しか無いことがある。始まる日が来ても行は変わらない。
+
+1. 予告が残っている行を探す（読むだけ。掲載文は公開の場所へ写さない）。分割後の株数がもう書かれている
+   行も混ざるので、1社ずつ見る。
+
+   ```sql
+   SELECT DISTINCT s.code, s.name FROM yutai_benefits y JOIN core_stocks s ON s.id = y.stock_id
+   WHERE s.is_active = 1 AND y.record_date IS NULL AND json_extract(y.public_facts, '$.version') <> 8
+     AND (y.description LIKE '%変更いたします%' OR y.description LIKE '%変更となります%'
+       OR y.description LIKE '%変更予定%' OR y.description LIKE '%変更する予定%'
+       OR y.description LIKE '%分割後%' OR y.description LIKE '%分割が予定%');
+   ```
+
+2. 会社と、その発表より前の日付を指定して書き出す。`check` と `apply` は同じ。
+
+   ```bash
+   pnpm yutai:disclosure tasks --dir <作業場所> --codes 1111,2222 --since 2026-08-01
+   ```
+
+3. まだ始まっていなければ `held` と確認日にする。その日が来れば、指定なしの `tasks` にも日次点検にも出る。
+
+2026-12-26に、2026-04-01〜09-30の優待の発表422件（356社）を今の行と突き合わせた。食い違いは4社
+（2337・4616・8361・2207）だけで、掲載一覧の全件を読み直す必要は無かった。
+
 ## 止まったとき
 
 - 「読んだ後に開示か今の行が変わりました」: その会社だけ `tasks` を別の場所でやり直す（`--codes`）。
