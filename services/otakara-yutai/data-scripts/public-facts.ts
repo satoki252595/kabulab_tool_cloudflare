@@ -4,7 +4,7 @@ import { extractBenefitTierLiterals, parseBenefitRecordTierStructure } from "./r
 import { benefitKey } from "./benefit-key.js";
 import { extractYenAmounts, qualifyCompanyPerGrantValue } from "./estimated-value-guard.js";
 import { sourceSummaryConditions } from "./summary-contract.js";
-import { parsePublicBenefitFacts, type PublicBenefitFacts as Facts } from "../src/public-facts.js";
+import { parsePublicBenefitFacts, type DisclosureBenefitFacts, type DisclosureBenefitSource, type ListingBenefitFacts } from "../src/public-facts.js";
 import { compileMusashinoOfficialLiteral } from "./musashino-source.js";
 import { compileKawasakiOfficialLiteral, KAWASAKI_OFFICIAL_URL } from "./kawasaki-source.js";
 import { compileArclandsOfficialLiteral, ARCLANDS_OFFICIAL_URL } from "./arclands-source.js";
@@ -22,6 +22,36 @@ export function evaluateCompanyValue(description: string, context: { minShares: 
   };
 }
 
+/** 併用の可否。文末・区切りで確定した表記だけ採用する。「併用可能ではない」等を可にしない。 */
+function combinationOf(description: string): "allowed" | "not_allowed" | "unverified" {
+  const source = description.normalize("NFKC");
+  const forbidden = /併用(?:は|が)?(?:不可|できません|できない|禁止)(?=$|[。、,;；)）]|\r?\n)/m.test(source);
+  const allowed = /併用(?:は|が)?(?:可|可能|できます|できる)(?=$|[。、,;；)）]|\r?\n)/m.test(source);
+  return allowed === forbidden ? "unverified" : forbidden ? "not_allowed" : "allowed";
+}
+
+/** 会社の適時開示を読んだ行の公開条件。金額は掲載サイトの行と同じ厳密判定だけで決める。 */
+export function buildDisclosureBenefitFacts(input: {
+  code: string;
+  description: string;
+  context: { minShares: readonly number[]; recordMonths: readonly number[] };
+  disclosure: Omit<DisclosureBenefitSource, "kind">;
+}): DisclosureBenefitFacts {
+  const evaluation = evaluateCompanyValue(input.description, input.context);
+  const facts = parsePublicBenefitFacts({
+    version: 8,
+    sourceGroup: benefitKey(input.code, input.description),
+    ...sourceSummaryConditions(input.description),
+    combination: combinationOf(input.description),
+    valueStatus: evaluation.value === null ? "unresolved" : "source_amount_qualified",
+    qualifiedAmount: evaluation.value,
+    valueReasons: evaluation.reason.split(","),
+    source: { kind: "tdnet_disclosure", ...input.disclosure },
+  }, input.code);
+  if (facts === null || facts.version !== 8) throw new Error("適時開示の公開条件DTOが不正です");
+  return facts;
+}
+
 /** 原本保管・照合済みの入力だけを渡す。実受信時計が無い場合はnullを保持する。 */
 export function buildPublicBenefitFacts(input: {
   code: string;
@@ -30,12 +60,8 @@ export function buildPublicBenefitFacts(input: {
   fetchedAt: string | null;
   batchFetchedAt: string | null;
   official?: { url: string; verifiedAt: string };
-}): Facts {
+}): ListingBenefitFacts {
   const conditions = sourceSummaryConditions(input.description);
-  const source = input.description.normalize("NFKC");
-  // 文末・区切りで確定した表記だけ採用する。「併用可能ではない」等を可にしない。
-  const forbidden = /併用(?:は|が)?(?:不可|できません|できない|禁止)(?=$|[。、,;；)）]|\r?\n)/m.test(source);
-  const allowed = /併用(?:は|が)?(?:可|可能|できます|できる)(?=$|[。、,;；)）]|\r?\n)/m.test(source);
   const evaluation = evaluateCompanyValue(input.description, input.context);
   const holdingStructure = parseBenefitHoldingStructure(input.description);
   const choiceStructure = parseBenefitChoiceStructure(input.description);
@@ -62,7 +88,7 @@ export function buildPublicBenefitFacts(input: {
     // 全3SHAと正規要約が確定した券種だけ。「記載又は記録」は贈答の選択ではない。
     ...(arclands !== null ? { choice: false } : {}),
     ...(initial ? { holding: false, holdingPeriods: [] } : {}),
-    combination: allowed === forbidden ? "unverified" : forbidden ? "not_allowed" : "allowed",
+    combination: combinationOf(input.description),
     valueStatus: evaluation.value === null ? "unresolved" : "source_amount_qualified",
     qualifiedAmount: evaluation.value,
     valueReasons: evaluation.reason.split(","),
@@ -75,6 +101,6 @@ export function buildPublicBenefitFacts(input: {
       verifiedAt: input.official === undefined ? null : input.official.verifiedAt,
     },
   });
-  if (facts === null) throw new Error("公開条件DTOが空です");
+  if (facts === null || facts.version === 8) throw new Error("公開条件DTOが空です");
   return facts;
 }

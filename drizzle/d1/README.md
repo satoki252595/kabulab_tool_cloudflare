@@ -16,6 +16,14 @@ Cloudflare D1 (`kabulab-cf`) 用のスキーマ生成物。生成は
 
 ## 適用先が 2 系統あることに注意
 
+### 0042 — 優待の適時開示を読んだ台帳（2026-12-25 本番適用済み）
+
+`0042_yutai_disclosure_reviews.sql` は8列・主キー `tdnet_id` の空表を CREATE するだけ。
+既存表は変更しない。writer は `pnpm yutai:disclosure apply --execute`、reader は同CLI、
+002 の銘柄詳細、pipeline の `ops_check`（優待の新しさ）。D1 REST `/query` で1回だけ適用し、
+適用前に対象表が無いこと、適用後に他の全表・索引の定義が不変で新表が0行であることを確認した
+（SQL 304B、SHA `314efb37e6d36f56083490f1019b4f2e6d4e7dd9fdff069ace117818c390c06d`）。
+
 ### 0041 — 短信XBRLの原本不在台帳（2026-12-24 本番適用済み）
 
 `0041_tdnet_xbrl_source_absence.sql` は7列・主キー `doc_id` の空表を CREATE するだけ。

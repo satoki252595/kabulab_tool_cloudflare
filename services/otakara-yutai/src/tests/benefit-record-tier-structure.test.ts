@@ -7,7 +7,7 @@ import { renderBenefitFacts } from "../../app.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
 import { buildPublicBenefitFacts } from "../../data-scripts/public-facts.js";
 import { parseBenefitRecordTierStructure } from "../../data-scripts/record-tier-structure.js";
-import { parsePublicBenefitFacts } from "../public-facts.js";
+import { parseListingBenefitFacts, parsePublicBenefitFacts } from "../public-facts.js";
 import saved from "./fixtures/record-tier-saved1.json";
 
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -86,7 +86,7 @@ describe("全文対応した掲載2期間と名簿定義のv4", () => {
     expect(hash(original.description)).toBe(saved.provenance.sourceSha256);
     expect(original.key).toBe(saved.provenance.sourceGroup);
     const row = original.rows[0];
-    const old = parsePublicBenefitFacts(row.publicFacts, "1899")!;
+    const old = parseListingBenefitFacts(row.publicFacts, "1899")!;
     const before = JSON.stringify(original);
     const facts = buildPublicBenefitFacts({ code: "1899", description: original.description,
       context: { minShares: [row.minShares], recordMonths: [row.recordMonth] }, fetchedAt: old.source.fetchedAt, batchFetchedAt: old.source.batchFetchedAt });

@@ -208,10 +208,14 @@ TABLE_LICENSE: dict[str, TableLicense] = {
     # personal-only へ倒す。`services/jss-api/src/shared/license.ts` は description /
     # short_summary / estimated_value / public_facts を公開用の列マスクで伏せている。
     # 条件DTOも掲載文の派生であり、公式照合だけで再配布可へ昇格しない。
+    # 2026-12-25 から会社の適時開示を読んで足した行も混ざるが、行ごとのタグが無いので表は変えない。
     "yutai_benefits": _uniform(
         LicenseTag.PERSONAL_ONLY,
-        "みんかぶ掲載文とその派生（要約・金額・条件DTO）",
+        "みんかぶ掲載文とその派生（要約・金額・条件DTO）。会社の適時開示から足した行も同じ表",
         f"{_CHILD} / datasets.py の yutai_benefits も personal-only",
+    ),
+    "yutai_disclosure_reviews": _operational(
+        "優待の適時開示を読んだ記録。開示 ID・扱い・次に確認する日と、自作の理由1文だけを持つ"
     ),
     # --- kabulab-cf 所有の EDINET 有報 -------------------------------------
     "yuho_documents": _uniform(
@@ -344,7 +348,8 @@ ROW_TAG_COLUMN = "license_tag"
 # 2026-10-10: ir_notion_stock_pages を足して 34。本番 D1（kabulab-cf）に 2026-10-11 適用済み（統括がコネクタで実行、sqlite_master で確認）。
 # 適用前にこの宣言だけが main に入ると、ops_check は vanished（failure）になる。
 # 2026-12-25: 本番 sqlite_master の実測で 47 表。10-10 以降に増えた分をまとめて反映した。
-OBSERVED_TABLE_COUNT = 47
+# 2026-12-25: 優待の開示を読んだ記録 yutai_disclosure_reviews（0042）を足して 48。
+OBSERVED_TABLE_COUNT = 48
 
 # 本番 `sqlite_master` から除く名前。SQLite と D1 の内部表。
 _INTERNAL_PREFIXES = ("sqlite_", "_cf_", "d1_", "__drizzle")
@@ -578,7 +583,7 @@ WRITER_CLAIMS: tuple[WriterClaim, ...] = tuple(
             "yutai_benefits",
             COLUMN_GROUP_BASE,
             WRITER_KABULAB,
-            "行の作成は今日 kabulab-cf（2026-06-22 で更新停止中）",
+            "行の作成は kabulab-cf。月次の掲載一覧の取込と、適時開示からの更新（yutai:disclosure）",
         ),
         _claim(
             "yutai_benefits",

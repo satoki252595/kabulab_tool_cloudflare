@@ -216,6 +216,10 @@
       "kind": "uniform",
       "tag": "personal-only"
     },
+    "yutai_disclosure_reviews": {
+      "kind": "operational",
+      "tag": "commercial-ok"
+    },
     "yutai_genres": {
       "kind": "uniform",
       "tag": "commercial-ok"

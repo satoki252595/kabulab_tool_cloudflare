@@ -216,13 +216,13 @@ PROD_TABLE_NAMES: frozenset[str] = frozenset(
         "jss_financial_forecasts", "jss_per_share_facts", "stock_sync_failures",
         "tdnet_xbrl_source_absence", "vwap_daily_holds", "yahoo_proxy_cooldown",
         "yuho_edinet_reported_changes", "yuho_edinet_reported_resolutions",
-        "yuho_issued_shares", "yuho_issued_shares_docs",
+        "yuho_issued_shares", "yuho_issued_shares_docs", "yutai_disclosure_reviews",
     }
 )
 
 
 class TestProductionSnapshot:
-    """本番 D1 で観測した表（2026-12-25 の実測で 47 表）すべてに区分があること。
+    """本番 D1 で観測した表（2026-12-25 の実測で 48 表）すべてに区分があること。
 
     当初は「本番 PRAGMA を読めないので 27 表しか登録できない」としていたが、
     読み取り専用の `sqlite_master` 照会で残り 3 表（`swing_market_context` /

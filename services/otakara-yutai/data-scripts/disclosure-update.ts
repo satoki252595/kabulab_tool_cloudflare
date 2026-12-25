@@ -1,0 +1,344 @@
+/**
+ * 会社の適時開示から株主優待の行を直すときの、検証と計画 (純関数だけ。D1・Notion・ファイルに
+ * 触らない)。
+ *
+ * 背景: 掲載一覧サイトは 2026-11 から自動取得を拒む (HTTP 405)。それ以後の新設・変更・廃止は、
+ * 毎日保存している適時開示の本文 (`ir_disclosure_texts`) を読んで反映する。
+ *
+ * 役割の分け方:
+ * - 読む: 外部の読み手 (LLM) が、開示ごとに「何を・何株で・いつから」を JSON に書く。
+ *   仕様は `docs/disclosure-update-task.md`。
+ * - 確かめる: ここ。引用・株数・月・金額・日付が開示の本文に無ければはじく。まだ始まって
+ *   いない変更や条件つきの廃止は行に入れず、次に読む日だけを記録する。
+ * - 書く: `update-from-disclosures.ts`。
+ *
+ * **規則を変えたら `DISCLOSURE_CONTRACT_VERSION` を上げ、作業仕様書も同時に直すこと。**
+ */
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { isRecordDate } from "../src/record-date.js";
+import type { DisclosureOutcome } from "../src/disclosure-review.js";
+import type { DisclosureBenefitFacts } from "../src/public-facts.js";
+import { headedDescription } from "./estimated-value-guard.js";
+import { buildDisclosureBenefitFacts, evaluateCompanyValue } from "./public-facts.js";
+import { checkSummary, formatViolations, isSummaryNumbersGrounded, isSummaryPercentGrounded, isVerbatimCopy, missingSummaryConditions, normalizeSummary } from "./summary-contract.js";
+import { YUTAI_GENRES } from "./yutai-full-import.js";
+
+/** 読み方の仕様と検証の版。結果ファイルの版が違えばはじく。 */
+export const DISCLOSURE_CONTRACT_VERSION = "2026-12-25.1";
+
+/** 1 行の中で離れた箇所を並べるときの区切り。 */
+export const FRAGMENT_SEPARATOR = "｜";
+
+const CalendarDate = z.string().refine((v) => isRecordDate(v), "YYYY-MM-DD の実在する日付が必要です");
+const Text = z.string().trim().min(1).max(600);
+
+/** 読み手へ渡す 1 社分。 */
+export const DisclosureTask = z.strictObject({
+  taskId: z.string().regex(/^[0-9a-f]{16}$/),
+  contractVersion: z.literal(DISCLOSURE_CONTRACT_VERSION),
+  asOf: CalendarDate,
+  stockId: z.number().int().positive(),
+  stockCode: z.string(),
+  stockName: z.string(),
+  disclosures: z.array(z.strictObject({
+    tdnetId: z.string().regex(/^\d+$/),
+    title: z.string(),
+    publishedAt: z.string(),
+    documentUrl: z.string(),
+    textSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    text: z.string().min(1),
+  })).min(1),
+  rows: z.array(z.strictObject({
+    id: z.number().int().positive(),
+    genre: z.string(),
+    minShares: z.number().int(),
+    recordMonth: z.number().int(),
+    recordDate: z.string().nullable(),
+    description: z.string(),
+    shortSummary: z.string().nullable(),
+    estimatedValue: z.number().nullable(),
+  })),
+  /** 優待以外で、適用の時期や条件に関わる同じ会社の開示の題名。 */
+  related: z.array(z.strictObject({ publishedAt: z.string(), title: z.string() })),
+});
+export type DisclosureTask = z.infer<typeof DisclosureTask>;
+
+/** 読み手が返す 1 社分。 */
+export const DisclosureResult = z.strictObject({
+  taskId: z.string(),
+  contractVersion: z.string(),
+  stockCode: z.string(),
+  reviews: z.array(z.strictObject({
+    tdnetId: z.string(),
+    /** already = 今の行がすでにこの開示の内容と一致している。 */
+    outcome: z.enum(["reflected", "already", "no_change", "held"]),
+    reason: Text,
+    recheckOn: CalendarDate.nullable(),
+  })),
+  keep: z.array(z.number().int()),
+  finish: z.array(z.strictObject({ id: z.number().int(), lastRecordDate: CalendarDate, tdnetId: z.string(), quote: Text })),
+  remove: z.array(z.strictObject({ id: z.number().int(), tdnetId: z.string(), quote: Text })),
+  add: z.array(z.strictObject({
+    tdnetId: z.string(),
+    genre: z.enum(YUTAI_GENRES.map((g) => g.slug) as [string, ...string[]]),
+    heading: z.string().trim().min(1).max(60),
+    minShares: z.number().int().positive(),
+    /** 最初に適用される基準日。once はその日だけの優待。 */
+    schedule: z.array(z.strictObject({ from: CalendarDate, once: z.boolean() })).min(1).max(12),
+    lines: z.array(Text).min(1).max(20),
+    tierQuote: Text,
+    fromQuote: Text,
+    /** 株式分割・併合の後の株数で書かれているとき、その効力発生日。 */
+    sharesValidFrom: CalendarDate.nullable(),
+    shortSummary: z.string().min(1),
+  })),
+});
+export type DisclosureResult = z.infer<typeof DisclosureResult>;
+
+/** 追加する 1 行。 */
+export type PlannedInsert = {
+  tdnetId: string;
+  genre: string;
+  minShares: number;
+  recordMonth: number;
+  recordDate: string | null;
+  description: string;
+  shortSummary: string;
+  estimatedValue: number | null;
+  publicFacts: DisclosureBenefitFacts;
+};
+
+/** 1 社分の書き込み計画。 */
+export type DisclosurePlan = {
+  stockId: number;
+  stockCode: string;
+  finish: { id: number; recordDate: string }[];
+  removeIds: number[];
+  inserts: PlannedInsert[];
+  reviews: { tdnetId: string; textSha256: string; outcome: DisclosureOutcome; reason: string; recheckOn: string | null }[];
+  /** はじくほどではないが、人が原文を見て確かめる点。 */
+  notes: string[];
+};
+
+/** 内容から決まる照合キー。開示・本文・今の行のどれかが変われば別の作業になる。 */
+export function disclosureTaskId(task: Pick<DisclosureTask, "stockCode" | "disclosures" | "rows">): string {
+  return createHash("sha256").update(JSON.stringify([DISCLOSURE_CONTRACT_VERSION, task.stockCode,
+    task.disclosures.map((d) => [d.tdnetId, d.textSha256]),
+    task.rows.map((r) => [r.id, r.minShares, r.recordMonth, r.recordDate, r.description, r.shortSummary, r.estimatedValue])]))
+    .digest("hex").slice(0, 16);
+}
+
+/** 表の隣り合う欄の数字どうしの境目。数字の並びを 1 つの数として読まないための目印。 */
+const NUMBER_GAP = "\u2423";
+
+/**
+ * 照合用に表記の揺れだけを揃える (全角・半角、空白と改行、桁区切り、波線と横線)。
+ * PDF から取り出した本文は文の途中で改行や空白が入るため、空白の違いは意味を持たない。
+ * `gap` を渡すと、数字と数字の間の空白だけをその目印に替える。
+ */
+export function foldText(text: string, gap = ""): string {
+  return text.normalize("NFKC").replace(/(?<=\d)\s+(?=\d)/g, gap).replace(/\s/g, "").replace(/(?<=\d),(?=\d{3})/g, "")
+    .replace(/[\u301c\u223c]/g, "~").replace(/[\u2010-\u2015\u2212]/g, "-");
+}
+
+/**
+ * 開示の本文を照合できる形にする。1 つ目は空白をすべて詰めた形 (「1 0 0 株」を「100株」と読む)、
+ * 2 つ目は数字どうしの間だけ目印を残した形 (「5,000 600 株」を「5000600株」とつなげない)。
+ */
+export type FoldedText = readonly [tight: string, gapped: string];
+export const foldDocument = (text: string): FoldedText => [foldText(text), foldText(text, NUMBER_GAP)];
+
+/** 数字の途中から始まる一致を認めない (「1,000円」を「11,000円」で裏づけない)。 */
+function includesWhole(folded: string, part: string): boolean {
+  if (part === "") return false;
+  for (let at = folded.indexOf(part); at >= 0; at = folded.indexOf(part, at + 1)) {
+    const before = at === 0 ? "" : folded[at - 1];
+    const after = at + part.length >= folded.length ? "" : folded[at + part.length];
+    const cutsHead = /^\d/.test(part) && /[\d.]/.test(before);
+    const cutsTail = /\d$/.test(part) && /\d/.test(after);
+    if (!cutsHead && !cutsTail) return true;
+  }
+  return false;
+}
+
+/** 引用が本文に実在するか。離れた箇所は区切りで並べ、それぞれを確かめる。 */
+export function isQuoted([tight, gapped]: FoldedText, quote: string): boolean {
+  return quote.split(FRAGMENT_SEPARATOR).every((part) =>
+    foldText(part).length >= 2 && (includesWhole(tight, foldText(part)) || includesWhole(gapped, foldText(part, NUMBER_GAP))));
+}
+
+/** 株数の書き方 (100株 / 1万株 / 1千株 / 100～199株 の下の数) のどれかが本文にあるか。 */
+function mentionsShares(folded: FoldedText, shares: number): boolean {
+  const forms = [`${shares}株`];
+  if (shares % 10_000 === 0) forms.push(`${shares / 10_000}万株`);
+  if (shares % 1_000 === 0) forms.push(`${shares / 1_000}千株`);
+  const range = new RegExp(`(?<![\\d.])${shares}[~-]\\d+株`);
+  return folded.some((text) => forms.some((form) => includesWhole(text, form)) || range.test(text));
+}
+
+/** 保存する文では、ポイントの単位を画面の要約と同じ「ポイント」に揃える (1,000pt → 1,000ポイント)。 */
+const withPointUnit = (text: string) => text.replace(/(?<=[0-9０-９])\s*(?:pt|ＰＴ|ｐｔ)(?![a-zA-Z])/gi, "ポイント");
+
+/**
+ * 表の見出しにだけ単位や意味が書かれた数字の書き方。照合のときは括弧を外す。
+ * - `2,000［ポイント］`: 見出しに「単位：ポイント」とある数字。単位が本文にあること。
+ * - `贈呈額｜5,000円［分］`: 見出しが金額・贈呈額の欄か、`2枚（1,000円［分］）` の形だけ。
+ *   1 回にもらえる額面だと分かる欄なので、掲載サイトの行と同じ「円分」に揃える。
+ */
+const HEADER_UNIT = /([0-9０-９]|円)［([^［］\s]{1,8})］/g;
+const FACE_AMOUNT_LINE = /金額|贈呈額|枚\s*[（(][0-9０-９,，\s]+円［分］/;
+
+/** 本文に、その文字が数字の途中から切れずにあるか。 */
+const mentions = (folded: FoldedText, part: string) => folded.some((text) => includesWhole(text, part));
+
+/** 年月の書き方 (2027年3月 / 令和9年3月) のどちらかが本文にあるか。 */
+function mentionsYearMonth(folded: FoldedText, date: string): boolean {
+  const year = Number(date.slice(0, 4)), month = Number(date.slice(5, 7));
+  return mentions(folded, `${year}年${month}月`) || mentions(folded, `令和${year - 2018}年${month}月`);
+}
+
+const lastDayOf = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
+
+/** `from` と同じ月日の基準日のうち、`asOf` 以後に最初に来る日。月末は毎年の月末に合わせる。 */
+export function nextRecordDate(from: string, asOf: string): string {
+  const [year, month, day] = from.split("-").map(Number);
+  const isMonthEnd = lastDayOf(year, month) === day;
+  for (let y = Number(asOf.slice(0, 4)); ; y++) {
+    const last = lastDayOf(y, month);
+    const candidate = `${y}-${String(month).padStart(2, "0")}-${String(isMonthEnd ? last : Math.min(day, last)).padStart(2, "0")}`;
+    if (candidate >= asOf) return candidate;
+  }
+}
+
+/**
+ * 1 社分の結果を検証し、書き込み計画にする。1 つでも合わない点があれば計画を作らず、
+ * 理由をすべて返す (部分的な採用はしない)。
+ */
+export function planDisclosureUpdate(
+  task: DisclosureTask,
+  result: DisclosureResult,
+  asOf: string,
+): { ok: true; plan: DisclosurePlan } | { ok: false; errors: string[] } {
+  const errors: string[] = [], notes: string[] = [];
+  if (result.taskId !== task.taskId || result.stockCode !== task.stockCode) errors.push("作業の番号か銘柄コードが違います");
+  if (result.contractVersion !== DISCLOSURE_CONTRACT_VERSION) errors.push(`仕様の版が違います (${result.contractVersion})`);
+
+  const byTdnet = new Map(task.disclosures.map((d) => [d.tdnetId, { ...d, folded: foldDocument(d.text) }]));
+  const rows = new Map(task.rows.map((r) => [r.id, r]));
+  const actionTdnetIds = new Set([...result.finish, ...result.remove, ...result.add].map((a) => a.tdnetId));
+
+  // --- 開示ごとの扱い ---
+  const reviewed = result.reviews.map((r) => r.tdnetId);
+  if (new Set(reviewed).size !== reviewed.length || reviewed.length !== byTdnet.size || reviewed.some((id) => !byTdnet.has(id))) {
+    errors.push(`開示の扱いは ${[...byTdnet.keys()].join(", ")} を 1 回ずつ書いてください`);
+  }
+  for (const review of result.reviews) {
+    const at = `開示 ${review.tdnetId}`;
+    const acted = actionTdnetIds.has(review.tdnetId);
+    if (review.outcome === "reflected" && !acted) errors.push(`${at}: reflected なのに、この開示を根拠にした finish / remove / add がありません`);
+    if (review.outcome !== "reflected" && acted) errors.push(`${at}: ${review.outcome} なのに、この開示を根拠に行を変えています`);
+    if (review.outcome === "held" && review.recheckOn === null) errors.push(`${at}: held には次に確認する日 (recheckOn) が必要です`);
+    if (review.outcome === "no_change" && review.recheckOn !== null) errors.push(`${at}: no_change に recheckOn は付けません`);
+    if (review.recheckOn !== null && review.recheckOn <= asOf) errors.push(`${at}: recheckOn が ${asOf} より後ではありません`);
+    if (review.recheckOn !== null && Number(review.recheckOn.slice(0, 4)) > Number(asOf.slice(0, 4)) + 3) errors.push(`${at}: recheckOn が先すぎます`);
+  }
+
+  // --- 今の行の扱い ---
+  const handled = [...result.keep, ...result.finish.map((f) => f.id), ...result.remove.map((r) => r.id)];
+  if (new Set(handled).size !== handled.length || handled.length !== rows.size || handled.some((id) => !rows.has(id))) {
+    errors.push(`今の行 ${[...rows.keys()].join(", ") || "(なし)"} を keep / finish / remove のどれか 1 つに入れてください`);
+  }
+  for (const f of result.finish) {
+    const row = rows.get(f.id), source = byTdnet.get(f.tdnetId), at = `終了する行 ${f.id}`;
+    if (row === undefined || source === undefined) { errors.push(`${at}: 行か開示がありません`); continue; }
+    if (!isQuoted(source.folded, f.quote)) errors.push(`${at}: 引用が開示の本文にありません`);
+    if (!mentionsYearMonth(source.folded, f.lastRecordDate)) notes.push(`${at}: 最後の基準日 ${f.lastRecordDate} の年月が本文にそのままの形で見つかりません`);
+    if (row.recordDate !== null) errors.push(`${at}: すでに 1 回限りの行です`);
+    if (row.recordMonth !== Number(f.lastRecordDate.slice(5, 7))) errors.push(`${at}: 権利月 ${row.recordMonth} 月と最後の基準日が合いません`);
+    if (f.lastRecordDate < asOf) errors.push(`${at}: 最後の基準日が過ぎています。remove にしてください`);
+    else if (nextRecordDate(f.lastRecordDate, asOf) !== f.lastRecordDate) errors.push(`${at}: 次の基準日ではまだ終わりません。held にしてください`);
+    const review = result.reviews.find((r) => r.tdnetId === f.tdnetId);
+    if (review !== undefined && (review.recheckOn === null || review.recheckOn <= f.lastRecordDate)) errors.push(`${at}: 開示 ${f.tdnetId} の recheckOn は最後の基準日より後にしてください`);
+  }
+  for (const r of result.remove) {
+    const source = byTdnet.get(r.tdnetId);
+    if (source === undefined) errors.push(`消す行 ${r.id}: 根拠の開示がありません`);
+    else if (!isQuoted(source.folded, r.quote)) errors.push(`消す行 ${r.id}: 引用が開示の本文にありません`);
+  }
+
+  // --- 追加する行 ---
+  type Draft = Omit<PlannedInsert, "estimatedValue" | "publicFacts" | "shortSummary"> & { index: number; summary: string };
+  const drafts: Draft[] = [];
+  for (const [index, add] of result.add.entries()) {
+    const at = `追加 ${index + 1} (${add.minShares}株 ${add.heading})`, source = byTdnet.get(add.tdnetId);
+    if (source === undefined) { errors.push(`${at}: 根拠の開示がありません`); continue; }
+    if (!isQuoted(source.folded, add.heading)) errors.push(`${at}: 見出しが開示の本文にありません`);
+    for (const line of add.lines) {
+      if (!isQuoted(source.folded, line.replace(HEADER_UNIT, "$1"))) errors.push(`${at}: 本文に無い行です: ${line}`);
+      for (const [, before, unit] of line.matchAll(HEADER_UNIT)) {
+        const known = before === "円" ? unit === "分" && FACE_AMOUNT_LINE.test(line) : mentions(source.folded, foldText(unit));
+        if (known) notes.push(`${at}: 表の見出しから「${unit}」を添えています`);
+        else errors.push(`${at}: 添えた「${unit}」を開示の表で確かめられません`);
+      }
+    }
+    if (!isQuoted(source.folded, add.tierQuote)) errors.push(`${at}: tierQuote が開示の本文にありません`);
+    if (!isQuoted(source.folded, add.fromQuote)) errors.push(`${at}: fromQuote が開示の本文にありません`);
+    // 金額だけを変える開示は株数を書き直さないことがある。同じ開示で置き換える行の株数だけは引き継げる。
+    const replacedShares = result.remove.filter((r) => r.tdnetId === add.tdnetId).map((r) => rows.get(r.id)?.minShares);
+    if (!mentionsShares(source.folded, add.minShares)) {
+      if (replacedShares.includes(add.minShares)) notes.push(`${at}: 株数は開示に無く、置き換える行の ${add.minShares}株 を引き継いでいます`);
+      else errors.push(`${at}: ${add.minShares}株 が開示の本文にありません`);
+    } else if (!mentionsShares(foldDocument(add.tierQuote), add.minShares)) notes.push(`${at}: tierQuote に ${add.minShares}株 がありません`);
+    if (add.sharesValidFrom !== null && add.sharesValidFrom > asOf) errors.push(`${at}: 株数が ${add.sharesValidFrom} の分割・併合の後のものです。それまでは held にしてください`);
+    const description = headedDescription(add.heading.trim(), add.lines.map((line) => withPointUnit(line.replace(HEADER_UNIT, "$1$2").split(FRAGMENT_SEPARATOR).map((v) => v.trim()).join(" "))).join("\n"));
+    if (new Set(add.schedule.map((s) => s.from)).size !== add.schedule.length) errors.push(`${at}: 基準日が重複しています`);
+    for (const s of add.schedule) {
+      const month = Number(s.from.slice(5, 7));
+      if (!mentions(source.folded, `${month}月`)) errors.push(`${at}: ${month}月 が開示の本文にありません`);
+      if (!mentionsYearMonth(source.folded, s.from)) notes.push(`${at}: 最初の基準日 ${s.from} の年月が本文にそのままの形で見つかりません`);
+      if (s.once && s.from < asOf) errors.push(`${at}: 基準日 ${s.from} が過ぎた 1 回限りの優待は追加しません`);
+      const next = nextRecordDate(s.from, asOf);
+      if (!s.once && s.from > next) errors.push(`${at}: 次の基準日 ${next} ではまだ始まっていません。held にしてください`);
+      drafts.push({ index, tdnetId: add.tdnetId, genre: add.genre, minShares: add.minShares, recordMonth: month,
+        recordDate: s.once ? s.from : null, description, summary: normalizeSummary(add.shortSummary) });
+    }
+  }
+
+  // 同じ文言の行は、株数や月の違いで金額の判定が変わる。全行をまとめて判定する。
+  const keptDescriptions = new Set(result.keep.map((id) => rows.get(id)?.description));
+  const inserts: PlannedInsert[] = [];
+  const seen = new Set<string>();
+  for (const draft of drafts) {
+    const at = `追加 ${draft.index + 1} (${draft.minShares}株)`, source = byTdnet.get(draft.tdnetId)!;
+    const identity = JSON.stringify([draft.description, draft.minShares, draft.recordMonth, draft.recordDate]);
+    if (seen.has(identity)) { errors.push(`${at}: 同じ行が 2 回あります`); continue; }
+    seen.add(identity);
+    if (keptDescriptions.has(draft.description)) errors.push(`${at}: 残す行と同じ内容です`);
+    const group = drafts.filter((d) => d.description === draft.description);
+    const context = { minShares: group.map((d) => d.minShares), recordMonths: group.map((d) => d.recordMonth) };
+    const violations = checkSummary(draft.summary);
+    if (violations.length > 0) errors.push(`${at}: 要約の書き方: ${formatViolations(violations)}`);
+    const missing = missingSummaryConditions(draft.description, draft.summary);
+    if (missing.length > 0) errors.push(`${at}: 要約に条件が抜けています: ${missing.join(", ")}`);
+    if (!isSummaryNumbersGrounded(draft.description, draft.summary, { ...context, recordDates: group.map((d) => d.recordDate) })) errors.push(`${at}: 要約の数字か単位が lines にありません`);
+    if (!isSummaryPercentGrounded(draft.description, draft.summary)) errors.push(`${at}: 要約の % が lines にありません`);
+    if (isVerbatimCopy(draft.summary, draft.description)) errors.push(`${at}: 要約が lines の丸写しです`);
+    inserts.push({ tdnetId: draft.tdnetId, genre: draft.genre, minShares: draft.minShares, recordMonth: draft.recordMonth,
+      recordDate: draft.recordDate, description: draft.description, shortSummary: draft.summary,
+      estimatedValue: evaluateCompanyValue(draft.description, context).value,
+      publicFacts: buildDisclosureBenefitFacts({ code: task.stockCode, description: draft.description, context,
+        disclosure: { tdnetId: source.tdnetId, publishedAt: source.publishedAt, documentUrl: source.documentUrl, textSha256: source.textSha256 } }) });
+  }
+
+  if (errors.length > 0) return { ok: false, errors: [...new Set(errors)] };
+  return { ok: true, plan: {
+    stockId: task.stockId, stockCode: task.stockCode,
+    finish: result.finish.map((f) => ({ id: f.id, recordDate: f.lastRecordDate })),
+    removeIds: result.remove.map((r) => r.id),
+    inserts,
+    reviews: result.reviews.map((r) => ({ tdnetId: r.tdnetId, textSha256: byTdnet.get(r.tdnetId)!.textSha256,
+      outcome: r.outcome === "already" ? "reflected" : r.outcome, reason: r.reason, recheckOn: r.recheckOn })),
+    notes: [...new Set(notes)],
+  } };
+}

@@ -4,7 +4,7 @@ import { termTip, TERM_TIP_STYLES } from "../../src/shared/term-tip.js";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
 import { createMiddleware } from "hono/factory";
-import { eq, inArray, count, and, lte, gte, sql, asc } from "drizzle-orm";
+import { eq, inArray, count, and, lte, gte, like, sql, asc, desc } from "drizzle-orm";
 
 // 002 サービス固有の DB スキーマとクライアント
 import {
@@ -13,8 +13,12 @@ import {
   yutaiBenefits,
   stockFinancials,
   stockScores,
+  yutaiDisclosureReviews,
 } from "./src/db/schema.js";
 import { createDb, type Database } from "./src/db/client.js";
+import { disclosures } from "../ir-catalog/src/db/schema.js";
+import { jpxPdfUrl } from "../ir-catalog/src/services/official-pdf.js";
+import { disclosureBaseline, disclosureReviewLabel, formatJapaneseDate, japanDate, type DisclosureReviewState } from "./src/disclosure-review.js";
 import { parseStockCode } from "../../src/shared/jpx/stock-code.js";
 import {
   publicMarketColumn,
@@ -25,7 +29,7 @@ import {
 } from "../../src/shared/db/public-columns.js";
 import { activeEquityCondition, yutaiExistsCondition } from "../../src/shared/db/active-equity.js";
 import { trustedEstimateValue } from "../../src/shared/trusted-value.js";
-import { parsePublicBenefitFacts, VALUE_REASON_LABELS, type PublicBenefitFacts } from "./src/public-facts.js";
+import { parsePublicBenefitFacts, VALUE_REASON_LABELS, type DisclosureBenefitFacts, type PublicBenefitFacts } from "./src/public-facts.js";
 
 /**
  * 002 お宝優待 — kabulab portal 配下の /otakara-yutai サブアプリ
@@ -483,6 +487,10 @@ ${TERM_TIP_STYLES}
 .product-value-unknown{color:var(--text-muted);border-style:dashed;font-weight:600}
 /* --bg-soft の上に載るので --text-muted (4.16:1) では AA を満たさない */
 .product-desc-empty{color:var(--text-secondary)}
+.yutai-news-title{margin-top:28px}
+.yutai-news{list-style:none;padding:0;margin:0}
+.yutai-news li{border-top:2px solid var(--border);padding:12px 0;line-height:1.7}
+.yutai-news-state{color:var(--text-secondary);font-size:14px}
 .product-months{font-family:var(--font-mono);font-size:11px;color:var(--text-muted);background:var(--bg-pure);border:1.5px dashed var(--border-soft);padding:2px 8px;border-radius:var(--radius);font-weight:600}
 @media(max-width:560px){
   .benefit-tier{grid-template-columns:1fr;gap:10px;padding:14px 16px}
@@ -576,7 +584,8 @@ export const TIPS = {
   technical: "株価チャートの動きから割安タイミングを評価するスコア。RSI・移動平均乖離率・MACDを総合評価。",
   yutai: "株主優待。一定株数を保有すると企業から商品券や食事券などがもらえる制度。企業が定める基準日の株主名簿に記載されることが条件です。",
   yutai_yield: "優待利回り。1年分の株主優待の推定価値が、投資額（株価×最低必要株数）の何%にあたるかを示します。例: 株価1,000円×100株=10万円の投資で年3,000円相当の優待なら3%。優待の金額を推定できない銘柄では「-」になります。",
-  recorddate: "単発基準日。この日を基準に実施する一回限りの優待です。毎年同じ月に受けられる優待ではなく、年間の優待利回りには含めません。",
+  recorddate: "単発基準日。この日の株主だけが受け取れる優待です。一回限りの優待と、廃止が決まっていてこの日が最後になる優待があります。翌年以降は続かないため、年間の優待利回りには含めません。",
+  disclosure: "適時開示。上場会社が、株主や投資家の判断に関わる決定をすぐに公表する資料です。優待の新設・変更・廃止もここで発表されます。",
   anytime: "決まった権利確定月がない優待です。受取条件は会社の発表で確認してください。受取回数が未確定なため、年間優待利回りには加算しません。",
   recordmonth: "権利確定月。この月末時点で株を保有していると株主優待がもらえます。権利付最終日（月末2営業日前）までに購入が必要。",
   minshares: "最低必要株数。優待をもらうために最低限保有しなければならない株の数。通常100株単位です。",
@@ -865,9 +874,27 @@ function renderBenefitGroups(groups: GenreGroup[]): string {
     .join("");
 }
 
+/** 会社の適時開示を読んで作った行。何を出典に、どこまで確かめたかを、掲載サイトの行と分けて示す。 */
+function renderDisclosureFacts(facts: DisclosureBenefitFacts, amount: number | null): string {
+  const holding = !facts.holding ? "記載なし（不要と確認したものではありません）"
+    : facts.holdingPeriods.length > 0 ? `${facts.holdingPeriods.join("・")}の記載あり（数え方は会社の発表で確認してください）`
+    : "保有に関する記載あり（期間は会社の発表で確認してください）";
+  const combination = { allowed: "併用可の記載あり（対象は会社の発表で確認）", not_allowed: "併用不可の記載あり（対象は会社の発表で確認）", unverified: "併用可否の記載は確認できていません" }[facts.combination];
+  const reasons = facts.valueStatus === "source_amount_qualified" && amount === null ? "金額の反映は未確認"
+    : facts.valueReasons.map(reason => VALUE_REASON_LABELS[reason].replace("掲載文", "発表").replace("掲載額", "発表の金額").replace("掲載条件", "発表の条件")).join("・");
+  return `<details><summary>適用条件・金額の根拠・出典</summary>
+    <p>出典: <a href="${h(facts.source.documentUrl)}" target="_blank" rel="noopener noreferrer">会社の${tip("disclosure", "適時開示")}（${formatJapaneseDate(japanDate(new Date(facts.source.publishedAt)))}公表）</a>。この発表を読んで作成しました。受け取れる条件や使い方は、必ず発表の原文で確かめてください。</p>
+    <p>${termTip("期間・保有の記載", "株を持ち続ける期間などの条件です。長く持つ人だけが対象の優待もあります。")}: ${h(holding)}</p>
+    <p>選択: ${facts.choice ? "選ぶ優待の記載あり（選択肢の金額は足せません）" : "記載なし"} / 抽選: ${facts.lottery ? "記載あり" : "記載なし"} / 申込・応募: ${facts.application ? "記載あり（会社の発表で確認してください）" : "記載なし"}</p>
+    <p>${termTip("併用", "何を組み合わせて使えるかの条件です。")}: ${h(combination)}</p>
+    <p>金額: ${h(reasons)}</p>
+  </details>`;
+}
+
 /** 公開DTOの事実と確認状態だけを表示する。掲載情報を会社の公式確認と取り違えない。 */
 export function renderBenefitFacts(facts: PublicBenefitFacts | null, amount: number | null): string {
   if (facts === null) return `<p class="product-desc-empty">適用条件・出典情報は未確認です</p>`;
+  if (facts.version === 8) return renderDisclosureFacts(facts, amount);
   const holding = facts.version === 7 ? `変更前表に保有期間の記載なし（不要と確認したものではありません）。${facts.conditionStructure.ast.fromRecordDate}基準からの拡充後の掲載期間は${facts.conditionStructure.ast.afterHoldingPeriods.join("・")}（本人への適用は未確認）`
     : facts.version === 6 ? `初回${facts.conditionStructure.ast.recordDate}は継続保有期間の定めなし（同日株主名簿に${facts.conditionStructure.ast.minimumRegistryShares}株以上の記載・記録が必要。本人への適用は未確認）` : facts.holding
     ? facts.holdingPeriods.length > 0 ? `掲載の期間表記 ${facts.holdingPeriods.join("・")}（保有条件・株数との対応は掲載元で確認）` : "保有に関する記載あり（期間未確定）"
@@ -1453,6 +1480,42 @@ app.get("/screening", async (c) => {
   `, "screening"));
 });
 
+/** 銘柄ページに出す優待の適時開示 (新しい順)。 */
+const YUTAI_DISCLOSURE_LIMIT = 5;
+
+/** 題名に「優待」を含む適時開示と、上の優待内容へ反映したかどうか。銘柄×公表日の索引で引く。 */
+async function loadYutaiDisclosures(db: Database, stockId: number) {
+  return db.select({
+    title: disclosures.title,
+    companyCode: disclosures.companyCode,
+    pubdate: disclosures.pubdate,
+    documentUrl: disclosures.documentUrl,
+    outcome: yutaiDisclosureReviews.outcome,
+    recheckOn: yutaiDisclosureReviews.recheckOn,
+  }).from(disclosures)
+    .leftJoin(yutaiDisclosureReviews, eq(yutaiDisclosureReviews.tdnetId, disclosures.tdnetId))
+    .where(and(eq(disclosures.stockId, stockId), gte(disclosures.pubdate, disclosureBaseline()), like(disclosures.title, "%優待%")))
+    .orderBy(desc(disclosures.pubdate))
+    .limit(YUTAI_DISCLOSURE_LIMIT);
+}
+
+/** 優待の発表と反映の状態。発表が無い銘柄では何も出さない。 */
+export function renderYutaiDisclosures(rows: readonly {
+  title: string; companyCode: string; pubdate: Date; documentUrl: string;
+  outcome: NonNullable<DisclosureReviewState>["outcome"] | null; recheckOn: string | null;
+}[]): string {
+  if (rows.length === 0) return "";
+  const items = rows.map((row) => {
+    const url = jpxPdfUrl(row.companyCode, row.documentUrl);
+    const title = url === null ? h(row.title) : `<a href="${h(url)}" target="_blank" rel="noopener noreferrer">${h(row.title)}</a>`;
+    const state = disclosureReviewLabel(row.outcome === null ? null : { outcome: row.outcome, recheckOn: row.recheckOn });
+    return `<li>${formatJapaneseDate(japanDate(row.pubdate))} ${title}<br><span class="yutai-news-state">${h(state)}</span></li>`;
+  }).join("");
+  return `<h4 class="yutai-news-title">優待についての会社の発表</h4>
+      <div class="guide">会社が${tip("disclosure", "適時開示")}で公表した資料です。上の優待内容にまだ反映していないものは、資料で最新の条件を確かめてください。</div>
+      <ul class="yutai-news">${items}</ul>`;
+}
+
 // GET /stocks/:code — 銘柄詳細
 app.get("/stocks/:code", async (c) => {
   // 数字 4 桁 + JPX 英数字コード (例: 130A) を受理して正準形に正規化 (共有ヘルパ)
@@ -1506,6 +1569,7 @@ app.get("/stocks/:code", async (c) => {
   const fin = stockData.financials[0] ?? null;
   const score = stockData.scores[0] ?? null;
   const genreSlugs = [...new Set(stockData.benefits.map((b) => b.genre?.slug).filter(Boolean))];
+  const yutaiDisclosures = await loadYutaiDisclosures(db, stockData.id);
   const fromScreening = c.req.query("from") === "screening";
 
   return c.html(layout(`${stockData.name} (${code})`, `
@@ -1559,6 +1623,7 @@ app.get("/stocks/:code", async (c) => {
           facts: parsePublicBenefitFacts(b.publicFacts, code),
         }))
       ))}
+      ${renderYutaiDisclosures(yutaiDisclosures)}
     </div>
   `));
 });

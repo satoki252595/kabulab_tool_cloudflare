@@ -12,7 +12,7 @@ import { notionRequest } from "../../../src/shared/notion-archive/client.js";
 import { notionEnv } from "../../../src/shared/notion-archive/env.js";
 import { assertAdoptedDatabaseSchema, inputFingerprint, readFileManifest } from "../../../src/shared/notion-archive/archive.js";
 import { stockFinancials, stockScores, stocks, yutaiBenefits } from "../src/db/schema.js";
-import { parsePublicBenefitFacts } from "../src/public-facts.js";
+import { parseListingBenefitFacts } from "../src/public-facts.js";
 import { benefitKey } from "./benefit-key.js";
 import { assertNotCommittable } from "./private-path.js";
 import { buildStockPreflightStatement, snapshotStockPreimages, type StockBatch } from "./atomic-apply.js";
@@ -234,7 +234,7 @@ export function planSavedMonthScope(pre: MonthScopePreimage, data: StockYutaiDat
   const remaining = [...pre.benefits];
   for (const row of pre.benefits) {
     assert(row.recordDate === null && typeof row.publicFacts === "string" && typeof row.description === "string", "月限定是正に単発/DTO欠落があります");
-    const facts = parsePublicBenefitFacts(row.publicFacts);
+    const facts = parseListingBenefitFacts(row.publicFacts);
     assert(facts !== null && facts.sourceGroup === benefitKey(data.code, row.description) && facts.source.listingUrl === raw.url && facts.source.fetchedAt === raw.receivedAt && facts.source.batchFetchedAt === raw.batchFetchedAt, "現行DTOの原本/群/実取得時計が一致しません");
   }
   for (const row of source.rows) {

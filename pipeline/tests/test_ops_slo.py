@@ -35,7 +35,7 @@ _LEGACY_DDL: tuple[str, ...] = (
     " (stock_id INTEGER PRIMARY KEY, data_date TEXT, fetched_at INTEGER, price REAL)",
     # 取得時刻の列は宣言しない。設計書にも既存コードにも出てこないので、
     # マニフェストがそれを参照していたらここで `no such column` にして落とす。
-    "CREATE TABLE ir_disclosures (id INTEGER PRIMARY KEY, tdnet_id TEXT, company_code TEXT,"
+    "CREATE TABLE ir_disclosures (id INTEGER PRIMARY KEY, stock_id INTEGER, tdnet_id TEXT, company_code TEXT,"
     " title TEXT, pubdate INTEGER, document_url TEXT, xbrl_url TEXT, notion_page_id TEXT)",
     "CREATE TABLE ir_pdf_source_absence (tdnet_id TEXT PRIMARY KEY, first_seen_at TEXT,"
     " last_seen_at TEXT, last_seen_date TEXT, observed_days INTEGER, resolved_at TEXT)",
@@ -57,6 +57,7 @@ _LEGACY_DDL: tuple[str, ...] = (
     "CREATE TABLE universe_official_events (code TEXT, kind TEXT, effective_date TEXT)",
     "CREATE TABLE yutai_benefits"
     " (id INTEGER PRIMARY KEY, stock_id INTEGER, record_date TEXT, created_at INTEGER, updated_at INTEGER)",
+    "CREATE TABLE yutai_disclosure_reviews (tdnet_id TEXT PRIMARY KEY, recheck_on TEXT)",
 )
 
 
@@ -143,8 +144,8 @@ class TestFreshnessSlo:
             assert s.green_hours < s.yellow_hours, s.dataset
             assert s.note, s.dataset
 
-    @pytest.mark.parametrize("days, verdict", [(30, "green"), (41, "yellow"), (51, "red")])
-    def test_再開した優待原本は月次の加齢を判定する(self, days, verdict) -> None:
+    @pytest.mark.parametrize("days, verdict", [(13, "green"), (15, "yellow"), (31, "red")])
+    def test_優待は読んでいない開示の古さで判定する(self, days, verdict) -> None:
         assert "yutai_benefits" not in slo.NOT_REFRESHED
         assert slo.judge_observation(
             "yutai_benefits", latest_data_date=None, source_epoch=_epoch_days_ago(days),
@@ -754,38 +755,64 @@ class TestFreshnessProbe:
         )
         # financials (jss_financials) は本番同様 0 行のままにしておく
 
-    def test_要約の更新で古い原本を新鮮と誤認しない(self) -> None:
+    def _yutai(self, store: _FakeStore) -> dict:
+        return store.query(datasets.DATASET_SOURCE_BY_NAME["yutai_benefits"].sql)[0]
+
+    def test_優待は読み残した開示のうち最も古いものの時刻で測る(self) -> None:
+        """掲載一覧の取得日では測らない（掲載サイトが自動取得を拒み、直せない赤になる）。"""
         store = _FakeStore()
-        old, recent = _epoch_days_ago(82), _epoch_days_ago(0.1)
-        self._seed_all(store, prices_fetched_at=old)
+        latest = int(datetime.now(UTC).timestamp()) - 3600
+        self._seed_all(store, prices_fetched_at=latest)
         store.query("INSERT INTO core_stocks (id, code, is_active) VALUES (2, '7204', 1), (3, '7205', 0)")
+        store.query("INSERT INTO yutai_benefits (stock_id, created_at, updated_at) VALUES (2, 1, 1), (3, 1, 1)")
+        day = 86400
+        for tdnet_id, stock_id, title, pubdate in (
+            ("unread", 2, "株主優待制度の変更に関するお知らせ", latest - 5 * day),
+            ("newer", 1, "株主優待制度の新設に関するお知らせ", latest - 2 * day),
+            ("read", 2, "株主優待制度の廃止に関するお知らせ", latest - 9 * day),
+            ("delisted", 3, "株主優待制度の廃止に関するお知らせ", latest - 20 * day),
+            ("other", 2, "剰余金の配当に関するお知らせ", latest - 20 * day),
+            ("before", 2, "株主優待制度の変更に関するお知らせ", 1_790_780_399),  # 2026-09-30 23:59:59 JST
+        ):
+            store.query(
+                "INSERT INTO ir_disclosures (tdnet_id, stock_id, title, pubdate) VALUES (?, ?, ?, ?)",
+                [tdnet_id, stock_id, title, pubdate],
+            )
+        store.query("INSERT INTO yutai_disclosure_reviews VALUES ('read', NULL)")
+        assert self._yutai(store) == {"latest_date": None, "source_epoch": latest - 5 * day, "n": 2}
+        store.query("INSERT INTO yutai_disclosure_reviews VALUES ('unread', '2999-01-01'), ('newer', NULL)")
+        assert self._yutai(store)["source_epoch"] == latest, "読み残しが無ければ最後に取り込んだ開示の時刻"
+
+    def test_確認し直す日が来た優待の開示は読み残しに戻る(self) -> None:
+        store = _FakeStore()
+        latest = int(datetime.now(UTC).timestamp()) - 3600
+        self._seed_all(store, prices_fetched_at=latest)
         store.query(
-            "INSERT INTO yutai_benefits (stock_id, created_at, updated_at) VALUES (2, ?, ?), (3, 1, 1)",
-            [recent, recent],
+            "INSERT INTO ir_disclosures (tdnet_id, stock_id, title, pubdate) VALUES ('held', 1, '株主優待制度の変更', ?)",
+            [latest - 60],
         )
-        store.query("UPDATE yutai_benefits SET updated_at = ? WHERE stock_id = 1", [recent])
-        row = store.query(datasets.DATASET_SOURCE_BY_NAME["yutai_benefits"].sql)[0]
-        assert row == {"latest_date": None, "source_epoch": old, "n": 2}
+        due = _jst_today() - timedelta(days=3)
+        store.query("INSERT INTO yutai_disclosure_reviews VALUES ('held', ?)", [due.isoformat()])
+        assert self._yutai(store)["source_epoch"] == int(datetime(due.year, due.month, due.day, tzinfo=JST).timestamp())
+
+    def test_開示の取込が止まれば優待も古くなる(self) -> None:
+        """読み残しが無いことを「今」と記録すると、取込が死んでも恒久的に緑になる。"""
+        store = _FakeStore()
+        self._seed_all(store, prices_fetched_at=_epoch_days_ago(40))
+        row = self._yutai(store)
+        assert row["source_epoch"] == _epoch_days_ago(40)
         assert slo.judge_observation(
-            "yutai_benefits", latest_data_date=None, source_epoch=row["source_epoch"],
-            row_count=row["n"], now=NOW,
+            "yutai_benefits", latest_data_date=None, source_epoch=row["source_epoch"], row_count=row["n"], now=NOW,
         ) == "red"
 
-    def test_保持する単発行は月次時刻を古くしないが件数から消さない(self) -> None:
-        store = _FakeStore()
-        old, recent = _epoch_days_ago(82), _epoch_days_ago(0.1)
-        self._seed_all(store, prices_fetched_at=recent)
-        store.query(
-            "INSERT INTO yutai_benefits (stock_id, record_date, created_at, updated_at)"
-            " VALUES (1, '2026-09-02', ?, ?)",
-            [old, old],
-        )
-        row = store.query(datasets.DATASET_SOURCE_BY_NAME["yutai_benefits"].sql)[0]
-        assert row == {"latest_date": None, "source_epoch": recent, "n": 2}
-        assert slo.judge_observation(
-            "yutai_benefits", latest_data_date=None, source_epoch=row["source_epoch"],
-            row_count=row["n"], now=NOW,
-        ) == "green"
+    def test_優待の開示を読み始める日は画面と読み手の側と同じ(self) -> None:
+        """日付が片方だけ動くと、画面は「未反映」なのに点検は緑（またはその逆）になる。"""
+        from pathlib import Path
+
+        source = (Path(__file__).resolve().parents[2] / "services/otakara-yutai/src/disclosure-review.ts").read_text(encoding="utf-8")
+        baseline = re.search(r'DISCLOSURE_BASELINE_DATE = "(\d{4}-\d{2}-\d{2})"', source)
+        assert baseline is not None
+        assert f"unixepoch('{baseline.group(1)}', '-9 hours')" in datasets.DATASET_SOURCE_BY_NAME["yutai_benefits"].sql
 
     def test_記録するupdated_atは実表のepochで記録時刻ではない(self, monkeypatch) -> None:
         """偽の緑の回帰テスト。
@@ -843,7 +870,7 @@ class TestFreshnessProbe:
         """runner は failed>0 & processed>0 を exit 0 にするので、素直に書くと
 
         表名のタイプミスで 1 件落ちても Issue が立たず、凍結した行が SLO を
-        超えるまで（優待なら最長 50 日）気づけない。
+        超えるまで（優待なら最長 30 日）気づけない。
         """
         store = _FakeStore()
         self._seed_all(store, prices_fetched_at=_epoch_days_ago(0.1))

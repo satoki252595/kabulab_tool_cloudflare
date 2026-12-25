@@ -295,6 +295,13 @@
       "when": 1798104909838,
       "tag": "0041_tdnet_xbrl_source_absence",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1798182697865,
+      "tag": "0042_yutai_disclosure_reviews",
+      "breakpoints": true
     }
   ]
 }

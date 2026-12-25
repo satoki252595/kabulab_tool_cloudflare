@@ -519,7 +519,7 @@ export async function importYutaiFull(
   const verifiedOfficial = new Map<string, { url: string; verifiedAt: string }>();
   for (const row of existing) {
     const facts = parsePublicBenefitFacts(row.publicFacts, row.code);
-    if (facts !== null && facts.sourceGroup === benefitKey(row.code, row.description) &&
+    if (facts !== null && facts.version !== 8 && facts.sourceGroup === benefitKey(row.code, row.description) &&
         facts.source.officialStatus === "verified" && facts.source.officialUrl !== null && facts.source.verifiedAt !== null) {
       verifiedOfficial.set(carryKey(row.code, row.description, row.minShares, row.recordMonth),
         { url: facts.source.officialUrl, verifiedAt: facts.source.verifiedAt });
@@ -599,9 +599,11 @@ export async function importYutaiFull(
   // 基準日が過ぎても受取期限が終わったとは限らない。新掲載文に同定できない過去単発は、
   // 実取得日の日本日付より前のものだけ元 ID・全列のまま残す。通常行へ日付を移さない。
   // 時計欠落・当日・未来は分離せず、planCarry の従来の同定不能 STOP に渡す。
+  // 会社の適時開示から入れた単発だけは、根拠が掲載サイトではなく開示なので、これからの日付でも残す。
   assertCarryRowsCompatible(existing);
-  const preserved = existing.filter((r) => r.recordDate !== null && sourceDate !== undefined &&
-    r.recordDate < sourceDate && !plannedMeta.has(carryKey(r.code, carryBody(r.description), r.minShares, r.recordMonth)));
+  const fromDisclosure = (r: (typeof existing)[number]) => parsePublicBenefitFacts(r.publicFacts, r.code)?.version === 8;
+  const preserved = existing.filter((r) => r.recordDate !== null && sourceDate !== undefined && (r.recordDate < sourceDate || fromDisclosure(r)) &&
+    !plannedMeta.has(carryKey(r.code, carryBody(r.description), r.minShares, r.recordMonth)));
   const preservedIds = new Set(preserved.map((r) => r.id));
   const preservedByStock = new Map<number, number[]>();
   for (const row of preserved) {
@@ -610,7 +612,7 @@ export async function importYutaiFull(
     else ids.push(row.id);
   }
   const abolishedCount = [...heldIds].filter((id) => !targetIds.has(id) && !preservedByStock.has(id)).length;
-  console.info(`  新掲載に無い過去単発を元行のまま保持: ${preserved.length}件`);
+  console.info(`  新掲載に無い単発 (過去・適時開示) を元行のまま保持: ${preserved.length}件`);
   const { carried, carriedRecordDates, nulledKeys, promotedKeys } = planCarry(
     existing.filter((r) => !preservedIds.has(r.id)), plannedMeta, plannedGroups);
   const droppedInterpretations = [...carried.keys()].filter((k) => !plannedKeys.has(k)).length;

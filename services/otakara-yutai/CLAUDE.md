@@ -17,6 +17,7 @@ services/otakara-yutai/
 │   └── tests/                 # unit テスト (scoring は src/shared/ に移動済み)
 ├── data-scripts/              # 月次パイプライン + 1 回限りの保守スクリプト
 ├── docs/llm-summary-task.md   # クラウド LLM 向け要約作業仕様書
+├── docs/disclosure-update-task.md  # 適時開示から優待を直近化する読み手の作業仕様書
 ├── CLAUDE.md / README.md
 ```
 
@@ -84,6 +85,11 @@ pnpm sync:monthly:core    # is_yutai=true のみ otakara_stock_scores 再計算
 # Macの旧自動起動は廃止。優待機械要約は独立Linux/Actionsで最大60群ずつ。
 # 初回canonical journalの共有移行後だけ有効化する。docs/mechanical-publishing.md参照。
 pnpm yutai:fetch           # 原本・更新前全行をNotion物理照合してから取込
+# 掲載一覧は2026-11から自動取得を断っている。新設・変更・廃止は適時開示から反映する
+# (手順は .claude/skills/yutai-disclosure-update/SKILL.md)。
+pnpm yutai:disclosure tasks --dir <非公開の作業場所>   # 読む開示を書き出す
+pnpm yutai:disclosure check --dir <同じ場所>           # 結果を検証する (通信しない)
+pnpm yutai:disclosure apply --dir <同じ場所> --execute # 反映。続けて sync:monthly:core
 pnpm biztag:monthly --runtime .runtime/mac-publishing-20261025 --preflight
 # 実行コマンドは docs/mac-monthly-manual.md。旧日次launcherは起動しない。
 # 未対応の群は理由付きHOLDで旧値・時計を保持し、未完を成功扱いしない。

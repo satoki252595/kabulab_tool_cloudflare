@@ -9,7 +9,7 @@ import { buildPublicBenefitFacts } from "../../data-scripts/public-facts.js";
 import { compileSimpleSummary } from "../../data-scripts/summary-local.js";
 import { selectSummaryTasks, type BenefitRow } from "../../data-scripts/summary-tasks.js";
 import { planSummaryImport } from "../../data-scripts/summary-import.js";
-import { parsePublicBenefitFacts } from "../public-facts.js";
+import { parseListingBenefitFacts, parsePublicBenefitFacts } from "../public-facts.js";
 import { renderBenefitFacts } from "../../app.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
 import saved from "./fixtures/holding-period-saved4.json";
@@ -40,7 +40,7 @@ describe("保存全文の単一保有期間と掲載特典", () => {
   it.skipIf(!existsSync(privatePath))("実4全文を資格化し、旧1回額・理由・掲載時計・条件を保持する", () => {
     for (const group of privateGroups()) {
       expect(hash(group.sourceDescription)).toBe(group.sourceSha256);
-      const old = parsePublicBenefitFacts(group.rows[0].publicFacts, group.stockCode)!;
+      const old = parseListingBenefitFacts(group.rows[0].publicFacts, group.stockCode)!;
       const facts = buildPublicBenefitFacts({ code: group.stockCode, description: group.sourceDescription,
         context: { minShares: group.rows.map(row => row.minShares), recordMonths: group.rows.map(row => row.recordMonth) },
         fetchedAt: old.source.fetchedAt, batchFetchedAt: old.source.batchFetchedAt });
