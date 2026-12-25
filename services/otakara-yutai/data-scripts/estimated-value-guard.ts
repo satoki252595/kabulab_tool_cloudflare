@@ -610,6 +610,11 @@ export function unavailableHold(desc: string): { code: string; detail: string } 
   if (/(?:申し?込み?|契約|成約)(?:を|に)?(?:いただいた|頂いた|された|した)(?:株主|方|お客)/.test(desc)) {
     return { code: "purchase_condition", detail: "申込み・契約をした人だけの優待" };
   }
+  // 「※初回登録ポイントとして、500円相当のポイントを進呈」。登録したときの1回だけで、毎年は受け取れない。
+  const amounts = desc.split("\n").filter((line) => /[0-9]\s*(?:万|千)?\s*円/.test(line));
+  if (amounts.length > 0 && amounts.every((line) => /初回(?:の)?(?:ご)?登録/.test(line))) {
+    return { code: "purchase_condition", detail: "初めて登録した人が1回だけ受け取る額" };
+  }
   return null;
 }
 

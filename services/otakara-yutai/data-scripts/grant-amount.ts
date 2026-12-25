@@ -115,6 +115,18 @@ function resolveDeclaredUnit(text: string): string {
     .replace(countLine(counter), (_w: string, lead: string, q: string) => `${lead}${worth(number(q) * unit)}`);
 }
 
+const SPLIT_DELIVERY = /(?<![0-9.,])([0-9][0-9,]*)\s*円相当を\s*年\s*([0-9]{1,2})\s*回\s*[(（]\s*年間?\s*([0-9][0-9,]*)\s*円相当\s*[)）]/;
+
+/**
+ * 1回の権利を何回かに分けて届ける優待を、受け取る合計の文にする。「3,000円相当を年6回（年18,000円相当）」で
+ * 権利月が1つなら、1回の権利で受け取るのは 18,000円相当。権利月が2つ以上ある優待と、掛け算の合わない文は触らない。
+ */
+export function joinSplitDelivery(description: string, recordMonths: readonly number[]): string {
+  if (new Set(recordMonths).size !== 1) return description;
+  const text = normalizeNumeric(description), found = SPLIT_DELIVERY.exec(text);
+  return found === null || number(found[1]) * number(found[2]) !== number(found[3]) ? description : text.replace(found[0], worth(number(found[3])));
+}
+
 /**
  * 1回の付与の額が読める形へ整える。金額と枚数の結び付きが式で確かめられた部分だけを
  * 「○円相当」に置き換え、ほかの文字は変えない。
