@@ -280,6 +280,7 @@ jobs:
     timeout-minutes: 360
     outputs:
       intra_exit: ${{ steps.intra.outputs.intra_exit }}
+      rest_codes: ${{ steps.rest.outputs.codes }}
     env:
       NOTION_MAX_RPS: "1.6"
     steps:
@@ -304,6 +305,13 @@ jobs:
           pnpm ingest:vwap-intra --yahoo-direct "--scheduled-date=$SCHEDULED_DATE" || rc=$?
           echo "intra_exit=${rc}" >> "$GITHUB_OUTPUT"
           exit "$rc"
+      # 途中で止まった夜に、まだ保存していない銘柄だけを続き (resume) へ渡す。
+      - name: 残った銘柄を控える
+        id: rest
+        if: ${{ !cancelled() && steps.intra.outputs.intra_exit == '2' }}
+        run: |
+          codes=$(jq -r '[.outcomes | to_entries[] | select(.value.status != "written" and .value.status != "skipped" and .value.status != "empty") | .key] | join(",")' .vwap-summaries/vwap-ingest-intra-*.json)
+          echo "codes=$codes" >> "$GITHUB_OUTPUT"
       # 上場から約1か月までの銘柄は、夕方の応答に当日の1本しか無く、保存済みの過去日を
       # 守るため保留になる。全履歴がそろう夜に、保留中の銘柄だけ取り直す。
       # 5分足がYahooの停止 (exit 2) などで終わったときは叩かない。
@@ -324,6 +332,32 @@ jobs:
         with:
           title: "[ジョブ失敗] ${{ github.workflow }}"
           summary: "${{ github.workflow }} の定時5分足が失敗しました。"
+
+  # 保存先や通信の一時的なエラー1回で途中で止まった夜は、続きを1回だけ出す。
+  # 出す先は手動用の対象なので、続きがまた止まっても次は出ない。取得の済んだ日足は
+  # 取得元へ行かずに飛ばす。取得元の停止中なら、共有の停止状態を見て取得の前に止まる。
+  resume:
+    needs: [ingest, ingest-intra]
+    if: ${{ !cancelled() && inputs.target == 'scheduled-daily-intra' && (needs.ingest.outputs.daily_closed != 'true' || needs.ingest-intra.outputs.intra_exit == '2') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # 同じworkflowをもう一度起動するため
+    steps:
+      - name: 続きを出す
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAILY_CLOSED: ${{ needs.ingest.outputs.daily_closed }}
+          REST_CODES: ${{ needs.ingest-intra.outputs.rest_codes }}
+        run: |
+          run() { gh workflow run vwap-ingest.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" "$@"; }
+          if [ "$DAILY_CLOSED" = "true" ]; then
+            run -f target=intra -f intra_range=5d -f "intra_codes=$REST_CODES"
+          else
+            # 1つの実行 (daily-intra) にまとめると、取得元の順番を持ち続け、間に入る18時の株価取得が待たされる。
+            run -f target=daily
+            run -f target=intra -f intra_range=5d
+          fi
 
   scheduled-result:
     needs: [ingest, ingest-intra]
