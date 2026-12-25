@@ -37,11 +37,12 @@
  * `resolve()` は一覧ページを 1 回。未保管の月なら `fetch()` が
  * `fetchLatestJpxInvestorWorkbook()` で一覧ページをもう 1 回 + ファイルを 1 回取る
  * (取得元モジュールに「解決済みリンクを指定してファイルだけ取る」関数が無いため)。
- * 月次なので未保管の月は月 1 回だけ。
+ * 月次なので未保管の月は月 1 回だけ。年が替わって今年の一覧がまだ空の間は、
+ * 前年12月分を取り損ねないよう、一覧ページを読むたびに前年のページも 1 回読む。
  */
 import {
   expectedJpxInvestorYearMonth,
-  fetchJpxInvestorMonthLinks,
+  fetchJpxInvestorMonthListing,
   fetchLatestJpxInvestorWorkbook,
   jpxInvestorIndicatorDefinitions,
   jpxInvestorListingUrl,
@@ -502,14 +503,14 @@ function makeSpec(product: JpxInvestorProduct, indicators: readonly IndicatorDef
     name: spec,
     indicators,
     async resolve(now) {
-      const links = await fetchJpxInvestorMonthLinks(product);
+      const { listingUrl, links } = await fetchJpxInvestorMonthListing(product, now);
       const latest = latestJpxInvestorMonthLink(links);
       assertJpxInvestorFresh(product, latest.yearMonth, now);
       const key = jpxInvestorEtfReitBatchKey(product, latest.yearMonth);
       return {
         key,
         async fetch(): Promise<FetchedBatch> {
-          const wb = await fetchLatestJpxInvestorWorkbook(product);
+          const wb = await fetchLatestJpxInvestorWorkbook(product, now);
           if (wb.product !== product) {
             throw new Error(`[${spec}] 取得元モジュールが別商品 (${wb.product}) のファイルを返しました`);
           }
@@ -528,7 +529,7 @@ function makeSpec(product: JpxInvestorProduct, indicators: readonly IndicatorDef
             key,
             source: wb.sourceUrl,
             metadata: {
-              listingUrl: jpxInvestorListingUrl(product),
+              listingUrl,
               fileUrl: wb.sourceUrl,
               product,
               yearMonth: wb.yearMonth,

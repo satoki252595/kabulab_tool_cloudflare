@@ -49,7 +49,9 @@ import {
   type InvestorEquityMarket,
   type InvestorEquityPeriodType,
   type InvestorEquityRecord,
+  type MonthlyIndexEntry,
 } from "../sources/jpx-investor-equity.js";
+import { jpxPreviousYearPageIfEmpty } from "../sources/jpx-month-table.js";
 import { isoWeekLabelOf } from "../iso-week.js";
 import {
   requireSpecFile,
@@ -70,17 +72,29 @@ const UA =
 
 const WEEKLY_SPEC_NAME = "jpx-investor-equity-weekly";
 const MONTHLY_SPEC_NAME = "jpx-investor-equity-monthly";
+/** 失敗時に原本として残す一覧ページのファイル名。 */
+const WEEKLY_INDEX_FILENAME = `${WEEKLY_SPEC_NAME}-index.html`;
+const MONTHLY_INDEX_FILENAME = `${MONTHLY_SPEC_NAME}-index.html`;
 
 /** 一次データのファイル名の接頭辞 (`jpxInvestorEquityArchiveInput` の命名と同じ)。 */
 const VALUE_FILE_PREFIX = "investor-equity-value-";
 const VOLUME_FILE_PREFIX = "investor-equity-volume-";
 const UNIFIED_FILE_PREFIX = "investor-equity-unified-";
 
-async function resolveIndex<T>(url: string, parse: (html: string) => T): Promise<{ value: T; primary: Omit<FetchedBatch, "key"> }> {
+/**
+ * 一覧ページを1回取って解析する。失敗時は取得済みのページをすべて原本として残す。
+ * @param before 同じ解決の中で先に取った一覧ページ (年の替わり目だけ。それ以外は空)
+ */
+async function resolveIndex<T>(
+  url: string,
+  filename: string,
+  parse: (html: string) => T,
+  before: readonly PrimaryFile[] = [],
+): Promise<{ value: T; primary: Omit<FetchedBatch, "key"> }> {
   const res = await fetch(url, { headers: { "User-Agent": UA } });
   const bytes = new Uint8Array(await res.arrayBuffer());
   const primary = { source: url, metadata: { httpStatus: res.status, fetchedAt: new Date().toISOString() },
-    files: [{ filename: url === WEEKLY_INDEX_URL ? "jpx-investor-equity-weekly-index.html" : "jpx-investor-equity-monthly-index.html", bytes, contentType: "text/html" }] };
+    files: [...before, { filename, bytes, contentType: "text/html" }] };
   try {
     if (!res.ok) throw new Error(`JPX 投資部門別売買状況: HTTP エラー ${res.status} (${url})`);
     return { value: parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), primary };
@@ -93,6 +107,34 @@ function urlBasename(url: string): string {
   const name = url.split("/").pop();
   if (!name) throw new Error(`JPX 投資部門別売買状況: URL からファイル名を取得できません: "${url}"`);
   return name;
+}
+
+/**
+ * 公表済みの最新月を決める。年が替わって今年の一覧がまだ空なら、前年のページから選ぶ
+ * (前年12月分はそこにだけ載る)。前年のページも前年の表でなければ throw する。
+ */
+async function resolveMonthlyIndex(
+  now: Date,
+): Promise<{ latest: MonthlyIndexEntry; indexUrl: string; primary: Omit<FetchedBatch, "key"> }> {
+  const latestOf = (html: string): MonthlyIndexEntry => pickLatestPublishedMonth(parseMonthlyIndexHtml(html));
+  const current = await resolveIndex(MONTHLY_INDEX_URL, MONTHLY_INDEX_FILENAME, (html) => {
+    const previous = jpxPreviousYearPageIfEmpty(html, now, "JPX 投資部門別売買状況 (月次一覧)");
+    return previous === null ? { latest: latestOf(html), previous } : { latest: null, previous };
+  });
+  if (current.value.previous === null) {
+    return { latest: current.value.latest, indexUrl: MONTHLY_INDEX_URL, primary: current.primary };
+  }
+  const { emptyYear, url } = current.value.previous;
+  const previous = await resolveIndex(url, `${MONTHLY_SPEC_NAME}-index-${emptyYear - 1}.html`, (html) => {
+    const latest = latestOf(html);
+    if (latest.year !== emptyYear - 1) {
+      throw new Error(
+        `JPX 投資部門別売買状況 (月次一覧): ${emptyYear - 1}年のページのはずが${latest.year}年の表でした (${url})`
+      );
+    }
+    return latest;
+  }, current.primary.files);
+  return { latest: previous.value, indexUrl: url, primary: previous.primary };
 }
 
 function pad2(n: number): string {
@@ -708,7 +750,7 @@ export const JPX_INVESTOR_EQUITY_WEEKLY_SPEC: MoneyflowSourceSpec = {
   name: WEEKLY_SPEC_NAME,
   indicators: JPX_INVESTOR_EQUITY_WEEKLY_INDICATORS,
   async resolve() {
-    const { value: { latest, key }, primary: indexPrimary } = await resolveIndex(WEEKLY_INDEX_URL, (html) => {
+    const { value: { latest, key }, primary: indexPrimary } = await resolveIndex(WEEKLY_INDEX_URL, WEEKLY_INDEX_FILENAME, (html) => {
       const latest = latestWeeklyEntry(parseWeeklyIndexHtml(html));
       return { latest, key: weeklyKeyFromIndexLabel(latest.label) };
     });
@@ -735,8 +777,8 @@ export const JPX_INVESTOR_EQUITY_WEEKLY_SPEC: MoneyflowSourceSpec = {
 export const JPX_INVESTOR_EQUITY_MONTHLY_SPEC: MoneyflowSourceSpec = {
   name: MONTHLY_SPEC_NAME,
   indicators: JPX_INVESTOR_EQUITY_MONTHLY_INDICATORS,
-  async resolve() {
-    const { value: latest, primary: indexPrimary } = await resolveIndex(MONTHLY_INDEX_URL, (html) => pickLatestPublishedMonth(parseMonthlyIndexHtml(html)));
+  async resolve(now) {
+    const { latest, indexUrl, primary: indexPrimary } = await resolveMonthlyIndex(now);
     const key = `${MONTHLY_SPEC_NAME}-${latest.year}-${pad2(latest.month)}`;
     const unifiedXlsxUrl = latest.unifiedXlsxUrl;
     if (unifiedXlsxUrl !== undefined) {
@@ -747,7 +789,7 @@ export const JPX_INVESTOR_EQUITY_MONTHLY_SPEC: MoneyflowSourceSpec = {
             key,
             periodType: "monthly",
             indexPrimary,
-            indexUrl: MONTHLY_INDEX_URL,
+            indexUrl,
             indexLabel: `${latest.year}年${latest.month}月`,
             kind: "unified",
             unifiedUrl: unifiedXlsxUrl,
@@ -766,7 +808,7 @@ export const JPX_INVESTOR_EQUITY_MONTHLY_SPEC: MoneyflowSourceSpec = {
           key,
           periodType: "monthly",
           indexPrimary,
-          indexUrl: MONTHLY_INDEX_URL,
+          indexUrl,
           indexLabel: `${latest.year}年${latest.month}月`,
           kind: "legacy",
           valueUrl: valueXlsUrl,

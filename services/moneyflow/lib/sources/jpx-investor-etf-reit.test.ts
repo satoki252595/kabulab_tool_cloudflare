@@ -740,7 +740,7 @@ describe.skipIf(!hasFixtures)("fetchAndParseLatestJpxInvestor — リンクの�
 
   it("一致すれば実ファイル名のまま記録入力を組む", async () => {
     stubJpx("etf_m2608.xls", loadFixtureBytes("etf_m2608.xls"));
-    const result = await fetchAndParseLatestJpxInvestor("etf");
+    const result = await fetchAndParseLatestJpxInvestor("etf", new Date("2026-09-27T00:00:00Z"));
     expect(result.workbook.filename).toBe("etf_m2608.xls");
     expect(result.archiveInput.key).toBe("jpx-etf-investor-2026-08");
     expect(result.report.yearMonth).toBe("2026-08");
@@ -748,7 +748,7 @@ describe.skipIf(!hasFixtures)("fetchAndParseLatestJpxInvestor — リンクの�
 
   it("リンクが7月分なのに中身が8月分なら throw する (冪等キーと観測期間を食い違わせない)", async () => {
     stubJpx("etf_m2607.xls", loadFixtureBytes("etf_m2608.xls"));
-    await expect(fetchAndParseLatestJpxInvestor("etf")).rejects.toThrow(/一致しません/);
+    await expect(fetchAndParseLatestJpxInvestor("etf", new Date("2026-09-27T00:00:00Z"))).rejects.toThrow(/一致しません/);
   });
 });
 

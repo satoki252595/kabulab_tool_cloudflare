@@ -458,6 +458,60 @@ describe("resolve / fetch (新様式の命名・合成テストデータ・CI �
   });
 });
 
+describe("年が替わって今年の一覧がまだ空のとき (合成ページ・CI で実行)", () => {
+  const DIR = "/markets/statistics-equities/investor-type";
+  const JANUARY = new Date("2027-01-14T07:00:00Z");
+  const yearPage = (code: string, prefix: string, year: number, published: readonly number[]): string => {
+    const cells = Array.from({ length: 12 }, (_, i) => i + 1).map((m) =>
+      published.includes(m)
+        ? `<td><a href="/x/${prefix}${year}${String(m).padStart(2, "0")}.xlsx">x</a></td>`
+        : "<td>-</td>"
+    );
+    return (
+      `<select class="backnumber"><option value="${DIR}/${code}.html">2027年</option>` +
+      `<option value="${DIR}/${code}-00-archives-01.html">2026年</option></select>` +
+      `<table><tr><th>${year}年</th>${cells.map((_, i) => `<th>${i + 1}月</th>`).join("")}</tr>` +
+      `<tr><td rowspan="2">売買状況</td>${"<td>-</td>".repeat(12)}</tr><tr>${cells.join("")}</tr></table>`
+    );
+  };
+  const cases = [
+    { spec: jpxInvestorEtfSpec, code: "02", prefix: "etf_m", listing: ETF_LISTING },
+    { spec: jpxInvestorReitSpec, code: "03", prefix: "reit_m", listing: REIT_LISTING },
+  ];
+  for (const c of cases) {
+    const previousUrl = `https://www.jpx.co.jp${DIR}/${c.code}-00-archives-01.html`;
+
+    it(`${c.spec.name}: 前年のページに載った12月分を取り、読んだページを記録する`, async () => {
+      const calls: string[] = [];
+      const fileUrl = `https://www.jpx.co.jp/x/${c.prefix}202612.xlsx`;
+      stubJpx({
+        [c.listing]: yearPage(c.code, c.prefix, 2027, []),
+        [previousUrl]: yearPage(c.code, c.prefix, 2026, [10, 11, 12]),
+        [fileUrl]: new Uint8Array([1, 2, 3]),
+      }, calls);
+      const resolved = await c.spec.resolve(JANUARY);
+      expect(resolved.key).toBe(`${c.spec.name}-2026-12`);
+      const batch = await resolved.fetch();
+      expect(batch.source).toBe(fileUrl);
+      expect(batch.metadata["listingUrl"]).toBe(previousUrl);
+      expect(calls).toEqual([c.listing, previousUrl, c.listing, previousUrl, fileUrl]);
+    });
+
+    it(`${c.spec.name}: 12月分がまだなら11月分のまま、前年のページが別の年なら throw`, async () => {
+      stubJpx({
+        [c.listing]: yearPage(c.code, c.prefix, 2027, []),
+        [previousUrl]: yearPage(c.code, c.prefix, 2026, [10, 11]),
+      }, []);
+      expect((await c.spec.resolve(JANUARY)).key).toBe(`${c.spec.name}-2026-11`);
+      stubJpx({
+        [c.listing]: yearPage(c.code, c.prefix, 2027, []),
+        [previousUrl]: yearPage(c.code, c.prefix, 2025, [12]),
+      }, []);
+      await expect(c.spec.resolve(JANUARY)).rejects.toThrow(/2026年のページのはずが最新月が 2025-12/);
+    });
+  }
+});
+
 describe.skipIf(!HAS_RESOLVE)("resolve / fetch (実ファイルをスタブ fetch で返す)", () => {
   const cases = [
     { spec: jpxInvestorEtfSpec, key: ETF_KEY, listing: ETF_LISTING, links: ETF_LINKS, fileUrl: ETF_FILE_URL, xls: ETF_XLS, filename: "etf_m2608.xls" },

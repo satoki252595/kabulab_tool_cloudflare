@@ -30,6 +30,9 @@ supply_daily `17 3 * * 1-5` / tdnet_hourly `0 0-10 * * 1-5`）。
 株式断面・日証金はJS schedulerと同じJPX公式年次一覧で加齢する。
 未収録年は推測せず停止する。EDINET/TDnetの提出日は市場休場と同義では
 ないため、従来の平日加齢を保つ。2026/27の出典は共有JSONに固定する。
+ただし年末年始の 12/31〜1/3 はどちらにも新しい提出が無いのが正常なので、
+提出物も加齢しない（加齢すると平日の 12/31・1/1 を数えて、毎年 4 日続けて
+誤報になる）。1/4 以降に止まっていれば従来どおり気づく。
 """
 
 from __future__ import annotations
@@ -224,19 +227,30 @@ def judge(dataset: str, updated_at_epoch: int | None, *, now: datetime | None = 
 # --- 加齢の計算 -----------------------------------------------------------
 
 
+# 適時開示も EDINET も受付が無い日（月, 日）。market を持たない提出物だけに使う。
+_YEAR_END_CLOSED = frozenset({(12, 31), (1, 1), (1, 2), (1, 3)})
+
+
+def _is_aging_day(day: date, market: str | None) -> bool:
+    """加齢に数える日か。市場データは公式の営業日、提出物は年末年始を除く平日。"""
+    if market is not None:
+        return is_session_day(day, (market,))
+    return day.weekday() < 5 and (day.month, day.day) not in _YEAR_END_CLOSED
+
+
 def _add_business_days(start: date, days: int, market: str | None = None) -> date:
-    """営業日（平日）で days 日進める。days=0 はそのまま返す。"""
+    """営業日（`_is_aging_day`）で days 日進める。days=0 はそのまま返す。"""
     day = start
     remaining = days
     while remaining > 0:
         day += timedelta(days=1)
-        if is_session_day(day, (market,)) if market is not None else day.weekday() < 5:
+        if _is_aging_day(day, market):
             remaining -= 1
     return day
 
 
 def elapsed_hours(base: datetime, now: datetime, *, business_days: bool, market: str | None = None) -> float:
-    """base から now までの経過時間。business_days なら平日の実区間だけ数える。
+    """base から now までの経過時間。business_days なら加齢に数える日の実区間だけ数える。
 
     JST の日付境界で区切り、開始日・終了日も実際に重なる時間だけ計上する。
     日曜の原本を観測した場合や、取得時刻が日中の場合も同じ計算を使う。
@@ -250,7 +264,7 @@ def elapsed_hours(base: datetime, now: datetime, *, business_days: bool, market:
             hour=0, minute=0, second=0, microsecond=0
         )
         stop = min(end, next_midnight)
-        if is_session_day(cursor.date(), (market,)) if market is not None else cursor.weekday() < 5:
+        if _is_aging_day(cursor.date(), market):
             hours += (stop - cursor).total_seconds() / 3600.0
         cursor = stop
     return hours
