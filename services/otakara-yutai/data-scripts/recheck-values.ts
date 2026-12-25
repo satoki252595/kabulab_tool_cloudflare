@@ -28,7 +28,7 @@ import { writtenRecordDate } from "./yield-scope.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
 
 /** 判定規則の版。保管した記録から、どの規則で直したかを後で辿る。 */
-export const VALUE_RULE_VERSION = "2026-12-26.8";
+export const VALUE_RULE_VERSION = "2026-12-26.9";
 
 type StoredValue = { estimatedValue: number | null; estimateValueSource: string | null; recordDate: string | null; publicFacts: PublicBenefitFacts };
 /** 1行の読み直し。`before` は書き込みの直前にもう一度照合する。 */
