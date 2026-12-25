@@ -8,7 +8,8 @@
  *
  * 見るのは 3 つ:
  *   - `item_missing`: 品名が無い。数字・単位・条件を除くと何も残らないか、見出しの品名と
- *     1 語も重ならない。
+ *     1 語も重ならない。見出しに品名が並ぶときは、その株数でもらえるのが一部だけのことが
+ *     あるので、並んだうちの 1 つか、本文に書かれた品名があればよい。
  *   - `item_ungrounded`: 掲載文に無い種類の品 (QUOカード・カタログ・乗車券など) を書いている。
  *   - `amount_missing`: 掲載文から機械的に「品名 + 量」を作れるのに、その量が抜けている。
  */
@@ -31,7 +32,7 @@ function hasNoun(text: string): boolean {
 }
 
 /** 見出しの品名のうち、それだけでは何の品か分からない語。 */
-const GENERIC = /株主|優待|ご|長期|継続|保有者?|向け|自社|当社|会社|グル[ー―]プ|関連|取扱|オリジナル|限定|特別|各種|商品|製品|選択制?|詰め?合わ?せ|セット|サービス|制度|利用|など|等|または|又は|以下の?|下記の?/g;
+const GENERIC = /株主|優待|ご|長期|継続|保有者?|向け|自社|当社|会社|グル[ー―]プ|関連|取扱|オリジナル|限定|特別|各種|商品(?!券)|製品|選択制?|詰め?合わ?せ|セット|サービス|制度|利用|内容|など|等|または|又は|以下の?|下記の?/g;
 
 /** 語の重なりを見るための 2 文字組。 */
 function pairs(text: string): Set<string> {
@@ -39,11 +40,22 @@ function pairs(text: string): Set<string> {
   for (const word of text.replace(GENERIC, " ").replace(QUANTITY, " ").replace(PUNCTUATION, " ").split(/\s+/)) {
     for (let i = 0; i + 1 < word.length; i++) out.add(word.slice(i, i + 2));
   }
+  // 「商品券」の前半。これだけでは「優待商品」のような一般語とも重なる。
+  out.delete("商品");
   return out;
 }
 
+/** 見出しに並んだ品名。`QUOカード、優待品(長期保有者向け)` は 2 つ。 */
+const listedItems = (item: string): string[] =>
+  item.replace(/\([^()]*\)/g, "").split(/[、,・]|または|又は|および|及び/).map(normalize).filter((part) => part.length > 1);
+
+/** 本文のうち、最初の注記 (`■贈呈時期` など) より前。その株数でもらえる物が書いてある。 */
+const leadText = (body: string): string => normalize(body.split(/\n(?=[■《※◆◇])/)[0]).replace(CONDITION, " ");
+
 /** 見出しの品名が説明文に出ているか。見出しだけでは何の品か分からないときは true。 */
-function namesItem(item: string, text: string): boolean {
+function namesItem(item: string, text: string, body: string): boolean {
+  const listed = listedItems(item);
+  if (listed.length > 1 && (listed.some((part) => text.includes(part)) || [...pairs(leadText(body))].some((pair) => text.includes(pair)))) return true;
   // 括弧の外の品名で見る。`自社製品(砂糖等)` のように外が一般語だけのときは括弧の中で見る。
   const outer = pairs(normalize(item.replace(/\([^()]*\)/g, " ")));
   const wanted = outer.size > 0 ? outer : pairs(normalize([...item.matchAll(/\(([^()]*)\)/g)].map((m) => m[1]).join(" ")).replace(/[0-9年月日末よりのみ実施以降適用]+/g, " "));
@@ -94,7 +106,7 @@ export function summaryItemIssues(description: string, summary: string, stockNam
   const item = source.malformed || source.heading === null ? null : headingItem(source.heading);
   const text = normalize(summary), grounds = normalize(`${description}${stockName}`);
   // 見出しの品名をそのまま書いた説明は、それが一般的な語でも (`株主優待品(選択制)`) 掲載文どおり。
-  if (item === null ? !hasNoun(text) : !text.includes(normalize(item)) && (!hasNoun(text) || !namesItem(item, text))) issues.push("item_missing");
+  if (item === null ? !hasNoun(text) : !text.includes(normalize(item)) && (!hasNoun(text) || !namesItem(item, text, source.body))) issues.push("item_missing");
   if (KINDS.some(([kind, evidence]) => kind.test(text) && !evidence.test(grounds))) issues.push("item_ungrounded");
   const compiled = compileHeadedSummary(description);
   if (compiled !== null) {
