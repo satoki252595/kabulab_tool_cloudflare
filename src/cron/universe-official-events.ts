@@ -10,12 +10,16 @@
  * - 入力は厳密実在日。`(baseAsOf, eligibilityAsOf]` の要求年窓を
  *   `requiredCoverageYears` で求め、3 パース共通の yearWindow にする。
  *   selected backnumber 年だけが被覆 (未来行の年は証拠にしない)。
+ *   JPX は年末に当年ページを翌年へ切り替え、それまでの年を過去ページへ移す。
+ *   当年ページに無い要求年は、年の選択肢にある過去ページを追加で GET して補う
+ *   (`archivePagesForMissingYears`)。選択肢に無い年は HOLD。
  *   base==elig は helper が throw (黙って空補完しない)。
  *   base=null は bootstrap partial として return/manifest に明示する。
  * - 行は B の row 型のまま全 current-generation を返す (未来・base 以前を
  *   含め、C は発効日 window filter しない)。IPO 分類・instrument・
  *   sector の推測なし。DB/state mutation なし。新規 parser/mapping なし。
- * - 3 source URL は B の固定定数を再利用。追加 history/PDF/XLS 取得なし。
+ * - 3 source URL は B の固定定数を再利用。過去ページは要求年が欠けるときだけ。
+ *   PDF/XLS 取得なし。
  * - `eventsFetchedAt` は collector 開始時に 1 回固定。各 source の
  *   fetchedAt は metadata 専用 (manifest には時刻を入れない)。
  * - 取得時に owned copy を 1 回だけ保持し、同 copy で hash/parse/archive
@@ -25,6 +29,7 @@
  *   (404 の valid HTML を complete 扱いしない)。failed 条件に含める。
  *   network throw (body なし) は missing のまま。失敗 bytes は捏造しない。
  * - eventsSha = sha256Hex(delistedSHA+newListingSHA+transferSHA) full64。
+ *   過去ページを足した source の SHA は sha256Hex(当年SHA+過去SHA…) に置き換える。
  *   archiveKey = universe-official-events-<base|bootstrap>-<elig>-sha-<prefix12>
  *   (prefix は `officialEventsArchiveKey` 再利用)。不完全形だけ
  *   `-incomplete-<manifest全bytesSHA12>` を付け、後日 parser 修正後の
@@ -74,8 +79,12 @@ import {
   type TransfersFetch,
 } from "../shared/jpx/transfers.js";
 import {
+  archivePagesForMissingYears,
+  fetchOfficialHtml,
   parseIsoDate,
   requiredCoverageYears,
+  type BackNumber,
+  type OfficialFetch,
 } from "../shared/jpx/official-html.js";
 import { NotionUnknownResultError } from "../shared/notion-archive/client.js";
 import {
@@ -102,6 +111,31 @@ const RAW_FILENAME: Record<SourceKey, string> = {
 };
 const MANIFEST_FILENAME = "manifest.json";
 
+/** 1 ページ分の行と出典。 */
+export type OfficialPage<Row> = {
+  rows: Row[];
+  coveredYears: string[];
+  rawSha: string;
+  sourceUrl: string;
+};
+
+/** 当年ページと、要求年が欠けたときだけ足す過去ページ。 */
+export type OfficialSource<Row> = OfficialPage<Row> & { archives?: OfficialPage<Row>[] };
+
+/**
+ * 当年ページと過去ページの行を、その行が載っていたページの出典つきで並べる。
+ * 切り替えの前後で両方のページに同じ行が載っていれば 1 行にする。
+ */
+export function officialRows<Row>(source: OfficialSource<Row>): (Row & { sourceUrl: string; rawSha: string })[] {
+  const { archives = [] } = source;
+  const listed = new Set<string>();
+  return [source, ...archives].flatMap(({ rows, sourceUrl, rawSha }) => {
+    const fresh = rows.filter((row) => !listed.has(JSON.stringify(row)));
+    for (const row of rows) listed.add(JSON.stringify(row));
+    return fresh.map((row) => ({ ...row, sourceUrl, rawSha }));
+  });
+}
+
 export interface UniverseOfficialEventsBatch {
   baseAsOf: string | null;
   eligibilityAsOf: string;
@@ -113,17 +147,18 @@ export interface UniverseOfficialEventsBatch {
   /** 単日未確定かつ範囲全体が eligibility より未来。原情報は保管し、event rows に入れない。 */
   futureUncertainScheduled?: FutureUncertainTransfer[];
   sources: {
-    delisted: { rows: DelistedRow[]; coveredYears: string[]; rawSha: string; sourceUrl: string };
-    newListings: { rows: NewListingRow[]; coveredYears: string[]; rawSha: string; sourceUrl: string };
-    transfers: { rows: TransferRow[]; coveredYears: string[]; rawSha: string; sourceUrl: string };
+    delisted: OfficialSource<DelistedRow>;
+    newListings: OfficialSource<NewListingRow>;
+    transfers: OfficialSource<TransferRow>;
   };
 }
 
-/** 最小 test seam (7 optional deps。単独 framework なし、型は本 file 内)。 */
+/** 最小 test seam (8 optional deps。単独 framework なし、型は本 file 内)。 */
 export interface UniverseOfficialEventsDeps {
   fetchDelisted?: () => Promise<DelistedFetch>;
   fetchNewListings?: () => Promise<NewListingsFetch>;
   fetchTransfers?: () => Promise<TransfersFetch>;
+  fetchArchive?: (url: string) => Promise<OfficialFetch>;
   record?: typeof recordPrimaryData;
   listFiles?: typeof listPageFiles;
   downloadBytes?: (url: string) => Promise<Uint8Array>;
@@ -139,10 +174,19 @@ type FetchBundle = {
   sha256: string;
 };
 
-type VerifiedSource = {
+type ParsedPage = {
+  rows: unknown[];
+  coveredYears: string[];
+  tableIndex: number;
+  backNumber: BackNumber;
+};
+
+/** 追加で取った過去ページ。parse できなかったものも原本は保管する。 */
+type ArchivePage = {
   key: SourceKey;
+  year: string;
   fetch: FetchBundle;
-  parsed: { rows: unknown[]; coveredYears: string[]; tableIndex: number };
+  parsed: ParsedPage | null;
 };
 
 function rootCause(e: unknown): string {
@@ -273,6 +317,7 @@ export async function collectUniverseOfficialEvents(
     fetchDelisted: deps.fetchDelisted ?? fetchDelistedHtml,
     fetchNewListings: deps.fetchNewListings ?? fetchNewListingsHtml,
     fetchTransfers: deps.fetchTransfers ?? fetchTransfersHtml,
+    fetchArchive: deps.fetchArchive ?? fetchOfficialHtml,
     record: deps.record ?? recordPrimaryData,
     listFiles: deps.listFiles ?? listPageFiles,
     downloadBytes: deps.downloadBytes ?? defaultDownloadBytes,
@@ -334,25 +379,41 @@ export async function collectUniverseOfficialEvents(
     if (v && v.status !== 200) httpErrors.set(key, v.status);
   }
 
-  // 3 parse 共通 yearWindow。200 のみ・固定順で最初の失敗まで (決定的)。
-  const parsed = new Map<SourceKey, VerifiedSource["parsed"]>();
-  let futureUncertainScheduled: FutureUncertainTransfer[] = [];
+  // 3 parse 共通の要求年。200 のみ・固定順で最初の失敗まで (決定的)。
+  const parsed = new Map<SourceKey, ParsedPage>();
+  const archivePages: ArchivePage[] = [];
+  const futureUncertainScheduled: FutureUncertainTransfer[] = [];
   let parseFailure: { key: SourceKey; message: string } | null = null;
+  const parsePage = (
+    key: SourceKey,
+    bytes: Uint8Array,
+    opts: { yearWindow: readonly string[]; sourcePath?: string }
+  ): ParsedPage => {
+    if (key === "delisted") return parseDelistedHtml(bytes, opts);
+    if (key === "newListings") return parseNewListingsHtml(bytes, opts);
+    const transfers = parseTransfersHtml(bytes, { ...opts, eligibilityAsOf: input.eligibilityAsOf });
+    futureUncertainScheduled.push(...transfers.futureUncertainScheduled);
+    return transfers;
+  };
   for (const key of SOURCE_ORDER) {
     const f = verified.get(key);
     if (!f || httpErrors.has(key)) continue;
     try {
-      let out: VerifiedSource["parsed"];
-      if (key === "delisted") out = parseDelistedHtml(f.bytes, { yearWindow: years });
-      else if (key === "newListings") out = parseNewListingsHtml(f.bytes, { yearWindow: years });
-      else {
-        const transfers = parseTransfersHtml(f.bytes, {
-          yearWindow: years, eligibilityAsOf: input.eligibilityAsOf,
-        });
-        futureUncertainScheduled = transfers.futureUncertainScheduled;
-        out = transfers;
+      const page = parsePage(key, f.bytes, { yearWindow: [] });
+      const indexPath = new URL(SOURCE_URL[key]).pathname;
+      for (const { year, path } of archivePagesForMissingYears(page.backNumber, indexPath, years, key)) {
+        input.beforeSourceRequest?.();
+        const got = await d.fetchArchive(new URL(path, SOURCE_URL[key]).href);
+        const bytes = Uint8Array.from(got.bytes);
+        if ((await sha256HexBytes(bytes)) !== got.sha256) {
+          throw new Error(`${year}年ページの fetch sha 再計算不一致 (bytes は隔離)`);
+        }
+        const archive: ArchivePage = { key, year, fetch: { ...got, bytes }, parsed: null };
+        archivePages.push(archive);
+        if (got.status !== 200) throw new Error(`${year}年ページ HTTP ${got.status}`);
+        archive.parsed = parsePage(key, bytes, { yearWindow: [year], sourcePath: path });
       }
-      parsed.set(key, out);
+      parsed.set(key, page);
     } catch (e) {
       parseFailure = { key, message: rootCause(e).slice(0, 200) };
       break;
@@ -366,10 +427,16 @@ export async function collectUniverseOfficialEvents(
     parseFailure !== null ||
     parsed.size !== 3;
   // 不完全時は known sha + missing 固定文字列で決定的に作り、完全形と衝突させない。
+  const digestOf = async (key: SourceKey): Promise<string> => {
+    const v = verified.get(key);
+    if (v === undefined) return `<missing:${key}>`;
+    const archiveShas = archivePages.filter((a) => a.key === key).map((a) => a.fetch.sha256);
+    return archiveShas.length === 0 ? v.sha256 : sha256Hex([v.sha256, ...archiveShas].join(""));
+  };
   const digestShas = {
-    delisted: verified.get("delisted")?.sha256 ?? "<missing:delisted>",
-    newListings: verified.get("newListings")?.sha256 ?? "<missing:newListings>",
-    transfers: verified.get("transfers")?.sha256 ?? "<missing:transfers>",
+    delisted: await digestOf("delisted"),
+    newListings: await digestOf("newListings"),
+    transfers: await digestOf("transfers"),
   };
   const eventsShaFull = await sha256Hex(digestShas.delisted + digestShas.newListings + digestShas.transfers);
   const prefix12 = await officialEventsArchiveKey(digestShas);
@@ -413,6 +480,25 @@ export async function collectUniverseOfficialEvents(
       rowCount: null,
     };
   });
+  for (const a of archivePages) {
+    const status = a.parsed !== null ? "ok" : a.fetch.status === 200 ? "parse-failed" : "http-failed";
+    entries.push({
+      key: a.key,
+      url: a.fetch.url,
+      status,
+      httpStatus: a.fetch.status,
+      byteLength: a.fetch.bytes.length,
+      sha256: a.fetch.sha256,
+      selectedYear: a.parsed === null ? null : a.year,
+      tableIndex: a.parsed === null ? null : a.parsed.tableIndex,
+      rowCount: a.parsed === null ? null : a.parsed.rows.length,
+    });
+  }
+  const archiveFiles = archivePages.map((a) => ({
+    filename: RAW_FILENAME[a.key].replace(".html", `-${a.year}.html`),
+    bytes: a.fetch.bytes,
+    contentType: "text/html",
+  }));
   // manifest 用の failure 記述子 (volatile 文なし。検出順の先頭 stage)。
   const failureOf = (): ManifestFailure => {
     if (!failed) return null;
@@ -466,6 +552,7 @@ export async function collectUniverseOfficialEvents(
         bytes: (verified.get(key) as FetchBundle).bytes,
         contentType: "text/html",
       })),
+      ...archiveFiles,
       { filename: MANIFEST_FILENAME, bytes: manifestBytes, contentType: "application/json" },
     ];
     try {
@@ -501,7 +588,7 @@ export async function collectUniverseOfficialEvents(
     throw new Error(`universe 収集 STOP (incomplete custody 済み): ${firstFailure}`);
   }
 
-  // 完全形: exact 4 files。key は suffix なし (不変)。
+  // 完全形: exact 4 files (+ 足した過去ページ)。key は suffix なし (不変)。
   const manifestBytes = buildManifest(
     true,
     input.baseAsOf,
@@ -521,6 +608,7 @@ export async function collectUniverseOfficialEvents(
     { filename: RAW_FILENAME.delisted, bytes: getV("delisted").bytes, contentType: "text/html" },
     { filename: RAW_FILENAME.newListings, bytes: getV("newListings").bytes, contentType: "text/html" },
     { filename: RAW_FILENAME.transfers, bytes: getV("transfers").bytes, contentType: "text/html" },
+    ...archiveFiles,
     { filename: MANIFEST_FILENAME, bytes: manifestBytes, contentType: "application/json" },
   ];
   const pageId = await recordAndVerify(
@@ -542,16 +630,34 @@ export async function collectUniverseOfficialEvents(
       delistedFetchedAt: getV("delisted").fetchedAt,
       newListingsFetchedAt: getV("newListings").fetchedAt,
       transfersFetchedAt: getV("transfers").fetchedAt,
+      ...(archivePages.length > 0
+        ? {
+            archivePages: archivePages.map((a) => ({
+              key: a.key,
+              year: a.year,
+              url: a.fetch.url,
+              sha256: a.fetch.sha256,
+              fetchedAt: a.fetch.fetchedAt,
+            })),
+          }
+        : {}),
       ...(futureUncertainScheduled.length > 0 ? { futureUncertainScheduled } : {}),
     },
     files,
     "universe official events"
   );
 
-  const rowsOf = (key: SourceKey): VerifiedSource["parsed"] => {
-    const p = parsed.get(key);
-    if (!p) throw new Error(`内部不整合: ${key} の parse 結果なし`);
-    return p;
+  const sourceOf = <Row>(key: SourceKey): OfficialSource<Row> => {
+    const pageOf = (p: ParsedPage | null | undefined, f: FetchBundle): OfficialPage<Row> => {
+      if (!p) throw new Error(`内部不整合: ${key} の parse 結果なし`);
+      return { rows: p.rows as Row[], coveredYears: p.coveredYears, rawSha: f.sha256, sourceUrl: f.url };
+    };
+    const archives = archivePages.filter((a) => a.key === key).map((a) => pageOf(a.parsed, a.fetch));
+    return {
+      ...pageOf(parsed.get(key), getV(key)),
+      sourceUrl: SOURCE_URL[key],
+      ...(archives.length > 0 ? { archives } : {}),
+    };
   };
   if (futureUncertainScheduled.length > 0) {
     console.warn(
@@ -568,24 +674,9 @@ export async function collectUniverseOfficialEvents(
     coverage: { years, bootstrapPartial },
     ...(futureUncertainScheduled.length > 0 ? { futureUncertainScheduled } : {}),
     sources: {
-      delisted: {
-        rows: rowsOf("delisted").rows as DelistedRow[],
-        coveredYears: rowsOf("delisted").coveredYears,
-        rawSha: getV("delisted").sha256,
-        sourceUrl: SOURCE_URL.delisted,
-      },
-      newListings: {
-        rows: rowsOf("newListings").rows as NewListingRow[],
-        coveredYears: rowsOf("newListings").coveredYears,
-        rawSha: getV("newListings").sha256,
-        sourceUrl: SOURCE_URL.newListings,
-      },
-      transfers: {
-        rows: rowsOf("transfers").rows as TransferRow[],
-        coveredYears: rowsOf("transfers").coveredYears,
-        rawSha: getV("transfers").sha256,
-        sourceUrl: SOURCE_URL.transfers,
-      },
+      delisted: sourceOf<DelistedRow>("delisted"),
+      newListings: sourceOf<NewListingRow>("newListings"),
+      transfers: sourceOf<TransferRow>("transfers"),
     },
   };
 }

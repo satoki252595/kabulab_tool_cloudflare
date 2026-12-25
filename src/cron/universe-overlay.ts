@@ -44,7 +44,7 @@ import {
   toD1BatchStatements,
   type D1BatchStatement,
 } from "../shared/db/d1-http-client.js";
-import type { UniverseOfficialEventsBatch } from "./universe-official-events.js";
+import { officialRows, type UniverseOfficialEventsBatch } from "./universe-official-events.js";
 
 /**
  * C collector の実型を正本とする alias (同型二重維持はしない)。
@@ -220,7 +220,7 @@ export function planOverlayDeltas(
   const elig = batch.eligibilityAsOf;
   // 同 window の delist 最終日 (IPO との交差判定用)。
   const delistFinalByCode = new Map<string, string>();
-  for (const row of batch.sources.delisted.rows) {
+  for (const row of officialRows(batch.sources.delisted)) {
     if (row.effectiveDate > elig) continue;
     const prev = delistFinalByCode.get(row.code);
     if (prev === undefined || row.effectiveDate > prev) {
@@ -228,7 +228,7 @@ export function planOverlayDeltas(
     }
   }
 
-  for (const row of batch.sources.delisted.rows) {
+  for (const row of officialRows(batch.sources.delisted)) {
     plan.eventUpserts.push({
       code: row.code,
       kind: "delist",
@@ -236,9 +236,9 @@ export function planOverlayDeltas(
       name: row.companyName,
       marketFrom: null,
       marketTo: row.market,
-      sourceUrl: batch.sources.delisted.sourceUrl,
+      sourceUrl: row.sourceUrl,
       fetchedAt: batch.eventsFetchedAt,
-      rawSha: batch.sources.delisted.rawSha,
+      rawSha: row.rawSha,
       archiveKey: batch.archiveKey,
     });
     if (row.effectiveDate > elig) {
@@ -264,7 +264,7 @@ export function planOverlayDeltas(
   // transfer は code 毎に実日付昇順で現在状態へ reduce する。
   // 入力順 (通常 newest-first) のまま適用すると同 code 複数変更で巻戻る。
   const transfersByCode = new Map<string, TransferRow[]>();
-  for (const row of batch.sources.transfers.rows) {
+  for (const row of officialRows(batch.sources.transfers)) {
     plan.eventUpserts.push({
       code: row.code,
       kind: "transfer",
@@ -272,9 +272,9 @@ export function planOverlayDeltas(
       name: row.companyName,
       marketFrom: row.fromMarket,
       marketTo: row.toMarket,
-      sourceUrl: batch.sources.transfers.sourceUrl,
+      sourceUrl: row.sourceUrl,
       fetchedAt: batch.eventsFetchedAt,
-      rawSha: batch.sources.transfers.rawSha,
+      rawSha: row.rawSha,
       archiveKey: batch.archiveKey,
     });
     if (row.effectiveDate > elig) {
@@ -359,7 +359,7 @@ export function planOverlayDeltas(
     });
   }
 
-  for (const row of batch.sources.newListings.rows) {
+  for (const row of officialRows(batch.sources.newListings)) {
     plan.eventUpserts.push({
       code: row.code,
       kind: "listing",
@@ -367,9 +367,9 @@ export function planOverlayDeltas(
       name: row.companyName,
       marketFrom: null,
       marketTo: row.market,
-      sourceUrl: batch.sources.newListings.sourceUrl,
+      sourceUrl: row.sourceUrl,
       fetchedAt: batch.eventsFetchedAt,
-      rawSha: batch.sources.newListings.rawSha,
+      rawSha: row.rawSha,
       archiveKey: batch.archiveKey,
     });
     if (row.listingDate > elig) {
@@ -1159,7 +1159,7 @@ export function withBasicEvidence(
       collectBasicProfile(code4, { beforeRequest: input.beforeSourceRequest }));
     // planner と同一の delist-final map (不要取得の除外用)。
     const delistFinalByCode = new Map<string, string>();
-    for (const row of batch.sources.delisted.rows) {
+    for (const row of officialRows(batch.sources.delisted)) {
       if (row.effectiveDate > input.eligibilityAsOf) continue;
       const prev = delistFinalByCode.get(row.code);
       if (prev === undefined || row.effectiveDate > prev) {
@@ -1167,7 +1167,7 @@ export function withBasicEvidence(
       }
     }
     const basics = new Map<string, BasicProfileEvidence>();
-    for (const row of batch.sources.newListings.rows) {
+    for (const row of officialRows(batch.sources.newListings)) {
       if (row.listingDate > input.eligibilityAsOf) continue;
       if (input.skipBasicsFor?.has(row.code) === true) continue;
       const delistFinal = delistFinalByCode.get(row.code);

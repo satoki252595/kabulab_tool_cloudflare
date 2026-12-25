@@ -6,16 +6,18 @@
  * XLS の取得は禁止のため触らない。被覆年は select.backnumber の唯一 selected。
  * 3477 (G→S) は適格のまま。
  */
-import { sha256HexBytes } from "../sha256.js";
 import {
   assertCoveredYears,
   assertPageTitle,
   companyNameFromCell,
   extractBackNumber,
   extractTables,
+  fetchOfficialHtml,
   parseIsoDate,
   parseOfficialCode,
   parseStrictDate,
+  type BackNumber,
+  type OfficialFetch,
   type RawTable,
 } from "./official-html.js";
 
@@ -24,28 +26,11 @@ export const JPX_TRANSFERS_URL =
 const JPX_TRANSFERS_PATH = "/listing/stocks/transfers/index.html";
 const JPX_TRANSFERS_TITLE = "市場区分の変更銘柄一覧";
 
-export type TransfersFetch = {
-  url: string;
-  fetchedAt: string;
-  status: number;
-  bytes: Uint8Array;
-  sha256: string;
-};
+export type TransfersFetch = OfficialFetch;
 
-export async function fetchTransfersHtml(): Promise<TransfersFetch> {
-  const started = Date.now();
-  const res = await fetch(JPX_TRANSFERS_URL, {
-    headers: { "user-agent": "kabulab-universe/1.0 (+issue196)" },
-  });
-  const buf = new Uint8Array(await res.arrayBuffer());
-  // 非200 も body 付きで返す。status 検査・parse除外は collector 側 (B/C同時fix)。
-  return {
-    url: JPX_TRANSFERS_URL,
-    fetchedAt: new Date(started).toISOString(),
-    status: res.status,
-    bytes: buf,
-    sha256: await sha256HexBytes(buf),
-  };
+/** 当年ページを 1 回 GET する。 */
+export function fetchTransfersHtml(): Promise<TransfersFetch> {
+  return fetchOfficialHtml(JPX_TRANSFERS_URL);
 }
 
 export type TransferRow = {
@@ -109,19 +94,21 @@ function knownMarket(text: string): boolean {
 
 export function parseTransfersHtml(
   bytes: Uint8Array,
-  opts: { yearWindow: readonly string[]; eligibilityAsOf?: string }
+  opts: { yearWindow: readonly string[]; eligibilityAsOf?: string; sourcePath?: string }
 ): {
   rows: TransferRow[];
   futureUncertainScheduled: FutureUncertainTransfer[];
   coveredYears: string[];
   tableIndex: number;
+  backNumber: BackNumber;
 } {
   if (opts.eligibilityAsOf !== undefined && parseIsoDate(opts.eligibilityAsOf) === null) {
     throw new Error("transfers: eligibilityAsOf が実在する ISO 日付ではありません");
   }
+  const { sourcePath = JPX_TRANSFERS_PATH } = opts;
   const html = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   assertPageTitle(html, JPX_TRANSFERS_TITLE, "transfers");
-  const backNumber = extractBackNumber(html, JPX_TRANSFERS_PATH, "transfers");
+  const backNumber = extractBackNumber(html, sourcePath, "transfers");
   assertCoveredYears(backNumber, opts.yearWindow, "transfers");
   const table = selectTransfersTable(extractTables(html));
 
@@ -177,5 +164,6 @@ export function parseTransfersHtml(
     futureUncertainScheduled,
     coveredYears: [backNumber.coveredYear],
     tableIndex: table.tableIndex,
+    backNumber,
   };
 }
