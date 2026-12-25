@@ -116,11 +116,13 @@ export function reportToleratedErrors(
   kind: "daily" | "intra",
   tolerated: number,
   totalCodes: number,
-  githubOutput: string | undefined,
+  githubOutput: () => string | undefined,
 ): void {
   if (tolerated === 0) return;
   console.info(JSON.stringify({ toleratedErrors: { kind, count: tolerated, totalCodes, rate: TOLERATED_ERROR_RATE } }));
-  if (githubOutput !== undefined) appendFileSync(githubOutput, `tolerated_${kind}=${tolerated}\n`);
+  // 環境変数は件数があるときだけ読む (許容内失敗の無い run は GITHUB_OUTPUT に触れない)。
+  const out = githubOutput();
+  if (out !== undefined) appendFileSync(out, `tolerated_${kind}=${tolerated}\n`);
 }
 
 /** ログ文面の sanitizer。URL・secret 代入値を落とす。 */

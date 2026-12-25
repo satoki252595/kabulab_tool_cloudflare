@@ -459,7 +459,7 @@ export async function main() {
   const stillHeld = heldOnly ? Object.values(sortedOutcomes).filter(outcome => classifyHoldReason(outcome.reason) !== null).length : 0;
   const exitCounts = { aborted: aborted || sourceStopped, fatalUnknown: fatal, errors: errors - stillHeld, invalid, rateLimited, totalCodes: codes.length };
   // 1% 以下の取得失敗は成功扱い。件数は GITHUB_OUTPUT へ出し、workflow が Issue へ残す。
-  reportToleratedErrors("daily", toleratedErrorCount(exitCounts), codes.length, sharedEnv.GITHUB_OUTPUT());
+  reportToleratedErrors("daily", toleratedErrorCount(exitCounts), codes.length, () => sharedEnv.GITHUB_OUTPUT());
   process.exitCode = resolveExitCode(exitCounts);
   } finally {
     try { logR2PutRunSummary(fatal); } catch { /* 計測だけ */ }

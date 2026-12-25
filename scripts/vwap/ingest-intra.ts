@@ -377,7 +377,7 @@ export async function main() {
   // R2 fault (fatal) は 2。
   const exitCounts = { aborted: aborted || sourceStopped, fatalUnknown: fatal, errors, invalid, rateLimited, totalCodes: codes.length };
   // 1% 以下の取得失敗は成功扱い。件数は GITHUB_OUTPUT へ出し、workflow が Issue へ残す。
-  reportToleratedErrors("intra", toleratedErrorCount(exitCounts), codes.length, sharedEnv.GITHUB_OUTPUT());
+  reportToleratedErrors("intra", toleratedErrorCount(exitCounts), codes.length, () => sharedEnv.GITHUB_OUTPUT());
   process.exitCode = resolveExitCode(exitCounts);
   } finally {
     try { logR2PutRunSummary(fatal); } catch { /* 計測だけ */ }
