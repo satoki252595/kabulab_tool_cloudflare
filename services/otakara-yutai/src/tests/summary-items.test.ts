@@ -26,6 +26,21 @@ describe("品名の抜け", () => {
     expect(summaryItemIssues(headedDescription("自社商品", "■贈呈時期\n毎年6月"), "お菓子の詰合せ")).toEqual([]);
     expect(summaryItemIssues(headedDescription("株主優待品（選択制）", "1,000ポイント"), "株主優待品(選択制) 1,000ポイント")).toEqual([]);
   });
+  it("見出しに品名が並ぶときは、その株数でもらえる 1 つを書いていればよい", () => {
+    const listed = headedDescription("架空カード、優待品（長期保有者向け）", "架空そば詰合せ\n■贈呈時期\n毎年6月");
+    // 見出しの品名の 1 つをそのまま書いたものと、本文の品名を書いたもの。
+    for (const summary of ["架空カード 1枚", "架空そばの詰合せ"]) expect(summaryItemIssues(listed, summary)).toEqual([]);
+    // 注記の語 (贈呈時期) や、一般的な語だけでは品名とみなさない。
+    for (const summary of ["毎年6月に贈呈する優待", "優待の内容から選択"]) expect(summaryItemIssues(listed, summary)).toEqual(["item_missing"]);
+    // 品名が 1 つの見出しでは、本文の語で代えない。
+    expect(summaryItemIssues(headedDescription("架空カード", "架空そば詰合せ"), "そばの詰合せ")).toEqual(["item_missing"]);
+  });
+  it("商品券は、一般語の「商品」とは別の品名として見る", () => {
+    const voucher = headedDescription("商品券", "1,000円相当\n※全国の書店で利用可能");
+    expect(summaryItemIssues(voucher, "全国の書店で利用可能な1,000円相当")).toEqual(["item_missing"]);
+    expect(summaryItemIssues(voucher, "優待商品 1,000円相当")).toEqual(["item_missing"]);
+    expect(summaryItemIssues(voucher, "書店の商品券 1,000円相当")).toEqual([]);
+  });
   it("見出しの無い掲載文は、品名の語が残っているかだけを見る", () => {
     expect(summaryItemIssues("QUOカード 1,000円相当", "1,000円相当")).toEqual(["item_missing"]);
     expect(summaryItemIssues("自社のお米 5kg", "お米 5kg")).toEqual([]);
