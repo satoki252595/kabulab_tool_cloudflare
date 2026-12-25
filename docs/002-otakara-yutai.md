@@ -87,7 +87,7 @@ yutai_genres
 yutai_benefits
 ├── id          integer PK (autoincrement)
 ├── stock_id    FK → core_stocks(id)
-├── genre_id    FK → yutai_genres
+├── genre_id    FK → yutai_genres   # 行ごとに決める (「ジャンルの決め方」)
 ├── description     text        # スクレイピング元テキスト (長文)
 ├── short_summary   text?       # 契約検証済みの短縮文言 (256文字以内)
 ├── min_shares      integer     # 最低必要株数
@@ -287,12 +287,36 @@ pnpm sync:monthly:core                                  # 利回り・権利月�
 ```
 pnpm yutai:values --dir <非公開の作業場所>             # 変わる行と理由の一覧 (D1は読むだけ)
 pnpm yutai:values --dir <同じ場所> --execute           # 更新前と計画をNotionへ保管 → 1社ずつ原子的に反映
-pnpm sync:monthly:core                                  # 利回りと点数を作り直す
+pnpm sync:monthly:core                                  # 利回り・点数・ジャンルの絞り込みを作り直す
 ```
 
-直すのは額・額の出典・一回限りの基準日・公開条件 (`public_facts`) だけで、掲載文と要約には触らない。
+直すのは額・額の出典・一回限りの基準日・公開条件 (`public_facts`)・ジャンルだけで、掲載文と要約には触らない。
 反映の手順は適時開示からの直近化と同じ (`benefit-publishing.ts`)。途中で応答が分からなくなったら、
 予約を残して止まり、自動で送り直さない。
+
+## ジャンルの決め方 (2026-12-26)
+
+ジャンルは優待の 1 行ごとに決める。規則は
+[`benefit-genre.ts`](../services/otakara-yutai/data-scripts/benefit-genre.ts)、ジャンルの名前と説明の正本は
+[`genres.ts`](../services/otakara-yutai/data-scripts/genres.ts) (取込と反映のたびに `yutai_genres` へ写す)。
+
+もとは会社ごとに 1 つだけ付けていた。QUOカードと自社製品を出す会社は自社製品まで「QUOカード」に入り、
+キーワードの表に無い品 (「デジタルギフト」など) は「その他」に落ち、ジャンル別の一覧から多くの銘柄が漏れていた。
+
+- 見る順番は、見出しの品名 → その行の説明文 → 会社ごとの表・本文 → 業種。業種は、公開してよい EDINET の
+  区分 (`core_stocks.sector33`) だけを使う。
+- 1 行に付くジャンルは 1 つ。選べる優待は、先に書かれている品にする。
+- 分からないものは近いジャンルへ寄せず「その他」にする。
+- 会社ごとの表 (`COUPON_OF`・`GOODS_OF`) は、「株主優待券」とだけ書く飲食店のように、文からは何の店・何の製品か
+  分からない会社だけに使う。
+- 適時開示から入れた行は、開示を読んだ人が選んだジャンルを使う。見出しの品名だけで決まるときは規則に揃える。
+- 説明文がまだ無い行は、掲載文の注記より前を読む。説明文が付いた後の取込か `yutai:values` で決め直す。
+
+2026-12-26 に、優待 2,180 種類すべてを、規則を見ていない読み手 (エージェント 4 つで分担) に読ませて突き合わせた。
+読み手の答え (迷うものは 2 つまで) に入る割合は、元の決め方の 51.7% に対して 99.5%。食い違いを 1 件ずつ見て
+規則を直した後の数字なので、新しく載る優待ではこれより下がる。残った 11 件は、どちらとも取れるもの。
+
+規則を変えたときは、額と同じく `pnpm yutai:values` で変わる行を見てから反映する。
 
 ## 優待データの短縮サマリー (`shortSummary`)
 
