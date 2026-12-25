@@ -102,6 +102,8 @@ core_stock_annual_financials
 > `jss_financials` の本決算実績 (公開可のみ・最新期の区分に単一化・
 > 未来期のみ除外した共有 gate 経由) を読む。短期決算の推測除外はしない
 > (期末間隔からの期間推定は期首も期間も持たないため行わない)。
+> 決算の値を 1 つも持たない行 (後年の有報の「5年分の1株配当」だけから作った行) は
+> 年度に数えない (`annualStatementCondition`)。
 > TTM 営業利益率は Yahoo のまま。この表の writer (日次 sync) は外部 consumer
 > (YouTube/新高値検証) が残るので維持し、DROP は宣言しない。
 > 本番切替 (merge) とランキング再計算は #124 の全件反映後に行う。

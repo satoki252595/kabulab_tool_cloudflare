@@ -5,9 +5,9 @@ import {
   stockFinancials,
 } from "../../../../src/shared/db/core-schema.js";
 import {
+  annualStatementCondition,
   jssFinancials,
   pickAnnualSeries,
-  PUBLISHABLE_LICENSE_TAG,
   type AnnualSeriesPoint,
 } from "../../../../src/shared/db/jss-financials.js";
 import { stockRsiPercentile } from "../db/schema.js";
@@ -132,13 +132,7 @@ export async function getStockDetail(
         revenue: jssFinancials.netSales,
       })
       .from(jssFinancials)
-      .where(
-        and(
-          eq(jssFinancials.code, stockRow.code),
-          eq(jssFinancials.disclosureType, "本決算"),
-          eq(jssFinancials.licenseTag, PUBLISHABLE_LICENSE_TAG)
-        )
-      )
+      .where(and(eq(jssFinancials.code, stockRow.code), annualStatementCondition()))
       // fiscal_period_end は 'YYYY-MM-DD' 固定なので TEXT 順 = 時系列順。
       .orderBy(asc(jssFinancials.fiscalPeriodEnd)),
   ]);

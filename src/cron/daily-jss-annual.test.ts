@@ -5,7 +5,7 @@
  * (daily-targets.test.ts と同じ方式)。`jss_financials` は pipeline 所有で
  * drizzle migration に無いため、テスト用 DDL を手書きする。
  * 系列への整形は共有 gate (`pickAnnualSeries`) が行うので、ここでは
- * 「1 文で本決算 × commercial-ok だけを引き、銘柄ごとに束ねる」ことと
+ * 「1 文で公開可の本決算の決算行だけを引き、銘柄ごとに束ねる」ことと
  * 「絞り込みが SQL の WHERE で行われる」ことだけを見る。
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -23,6 +23,7 @@ CREATE TABLE jss_financials (
   fiscal_period_end text NOT NULL,
   disclosure_type text NOT NULL,
   consolidated text NOT NULL,
+  accounting_standard text,
   net_sales real,
   license_tag text NOT NULL,
   PRIMARY KEY (code, fiscal_period_end, disclosure_type, consolidated)
@@ -61,13 +62,14 @@ function seed(
   disclosureType: string,
   consolidated: string,
   netSales: number | null,
-  licenseTag: string
+  licenseTag: string,
+  accountingStandard: string | null = "日本基準"
 ): void {
   sqlite
     .prepare(
-      "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated, net_sales, license_tag) VALUES (?, ?, ?, ?, ?, ?)"
+      "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated, accounting_standard, net_sales, license_tag) VALUES (?, ?, ?, ?, ?, ?, ?)"
     )
-    .run(code, fiscalPeriodEnd, disclosureType, consolidated, netSales, licenseTag);
+    .run(code, fiscalPeriodEnd, disclosureType, consolidated, accountingStandard, netSales, licenseTag);
 }
 
 beforeEach(() => {
@@ -91,6 +93,10 @@ describe("loadJssAnnualMap", () => {
     seed("8154", "2025-09-30", "中間", "連結", 888, "commercial-ok");
     seed("8154", "2024-03-31", "本決算", "連結", 777, "factual-cite");
     seed("1002", "2024-03-31", "本決算", "単体", 666, "personal-only");
+    // 後年の有報の配当だけから作った行は、決算の値を持たないので年度に数えない。
+    seed("1002", "2023-03-31", "本決算", "単体", null, "commercial-ok", null);
+    // 会計基準を読み取れなかった書類でも、売上があれば決算の行。
+    seed("1002", "2026-03-31", "本決算", "単体", 11_000_000_000, "commercial-ok", null);
 
     const byCode = await loadJssAnnualMap(db());
 
@@ -101,6 +107,7 @@ describe("loadJssAnnualMap", () => {
     ]);
     expect(byCode.get("1002")).toEqual([
       { fiscalPeriodEnd: "2025-03-31", consolidated: "単体", revenue: 10_000_000_000 },
+      { fiscalPeriodEnd: "2026-03-31", consolidated: "単体", revenue: 11_000_000_000 },
     ]);
   });
 
@@ -111,7 +118,8 @@ describe("loadJssAnnualMap", () => {
 
     expect(executed).toHaveLength(1);
     expect(executed[0]).toContain(
-      'where ("jss_financials"."disclosure_type" = ? and "jss_financials"."license_tag" = ?)'
+      'where ("jss_financials"."disclosure_type" = ? and "jss_financials"."license_tag" = ?' +
+        ' and ("jss_financials"."accounting_standard" is not null or "jss_financials"."net_sales" is not null))'
     );
   });
 
