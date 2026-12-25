@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +70,54 @@ describe("通常VWAPのCF移管と既存Yahoo直列契約", () => {
     expect(job.indexOf("pnpm ingest:vwap-intra")).toBeLessThan(job.indexOf("pnpm ingest:vwap-daily --yahoo-direct --held"));
     expect(retry).toContain("!cancelled() && (steps.intra.outputs.intra_exit == '0' || steps.intra.outputs.intra_exit == '1')");
     expect(yml.match(/--held/g)).toHaveLength(1);
+  });
+  /** 1ステップの run を取り出し、偽のコマンドを先に置いて実行する。 */
+  function runStep(name: string, env: Record<string, string>, files: Record<string, string>) {
+    const script = yml.split(`      - name: ${name}\n`)[1].split("        run: |\n")[1].split(/\n {0,8}\S/)[0]
+      .split("\n").map(line => line.slice(10)).join("\n");
+    const dir = mkdtempSync(join(tmpdir(), "vwap-resume-")), output = join(dir, "output"), calls = join(dir, "calls");
+    try {
+      writeFileSync(output, ""); writeFileSync(calls, "");
+      writeFileSync(join(dir, "gh"), '#!/bin/bash\necho "$*" >> "$CALLS"\n'); chmodSync(join(dir, "gh"), 0o700);
+      mkdirSync(join(dir, ".vwap-summaries"));
+      for (const [file, body] of Object.entries(files)) writeFileSync(join(dir, ".vwap-summaries", file), body);
+      const child = spawnSync("bash", ["-e", "-c", script], { cwd: dir, encoding: "utf8", timeout: 15_000,
+        env: { ...process.env, ...env, PATH: `${dir}:${process.env.PATH}`, CALLS: calls, GITHUB_OUTPUT: output,
+          GITHUB_REPOSITORY: "owner/repo", GITHUB_REF_NAME: "main" } });
+      return { status: child.status, stderr: child.stderr, output: readFileSync(output, "utf8"),
+        calls: readFileSync(calls, "utf8").split("\n").slice(0, -1) };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  it("途中で止まった定時の夜だけ、続きを手動用の対象で1回出す", () => {
+    const job = yml.split("  resume:\n")[1].split("  scheduled-result:\n")[0];
+    expect(job).toContain("needs: [ingest, ingest-intra]");
+    expect(job).toContain("if: ${{ !cancelled() && inputs.target == 'scheduled-daily-intra' && (needs.ingest.outputs.daily_closed != 'true' || needs.ingest-intra.outputs.intra_exit == '2') }}");
+    // 続きの対象は定時用ではないので、上の条件に当たらず、もう一度は出ない。
+    expect([...job.matchAll(/target=([a-z-]+)/g)].map(m => m[1])).toEqual(["intra", "daily", "intra"]);
+    // 起動の権限は、このjobにだけ付ける。
+    expect(yml.match(/actions: write/g)).toHaveLength(1);
+    expect(job).toContain("actions: write");
+    const common = "workflow run vwap-ingest.yml --repo owner/repo --ref main";
+    // 日足が止まった夜は、日足と5分足を別の実行にする (間に18時の株価取得が入れるように)。
+    const daily = runStep("続きを出す", { DAILY_CLOSED: "false", REST_CODES: "" }, {});
+    expect(daily.status, daily.stderr).toBe(0);
+    expect(daily.calls).toEqual([`${common} -f target=daily`, `${common} -f target=intra -f intra_range=5d`]);
+    const intra = runStep("続きを出す", { DAILY_CLOSED: "true", REST_CODES: "1301,130A" }, {});
+    expect(intra.status, intra.stderr).toBe(0);
+    expect(intra.calls).toEqual([`${common} -f target=intra -f intra_range=5d -f intra_codes=1301,130A`]);
+  });
+  it("5分足が途中で止まったら、保存の済んでいない銘柄だけを続きへ渡す", () => {
+    const job = yml.split("  ingest-intra:\n")[1].split("  resume:\n")[0];
+    expect(job).toContain("rest_codes: ${{ steps.rest.outputs.codes }}");
+    expect(job).toContain("if: ${{ !cancelled() && steps.intra.outputs.intra_exit == '2' }}");
+    const outcomes = Object.fromEntries(["written", "skipped", "empty", "error", "unknown", "notStarted"]
+      .map((status, i) => [`100${i}`, { status }]));
+    const rest = runStep("残った銘柄を控える", {}, {
+      "vwap-ingest-intra-20261225-1.1.json": JSON.stringify({ outcomes }),
+      "vwap-scheduled-admission-1.1.json": "{}",
+    });
+    expect(rest.status, rest.stderr).toBe(0);
+    expect(rest.output).toBe("codes=1003,1004,1005\n");
   });
   it.each([0, 1, 2, 137])("実workflow日足exit%dは既知0/1だけを閉鎖し、同jobで5分足を開始しない", rc => {
     const section=yml.split("      - name: VWAP daily + intra → R2\n")[1].split("      - name: 定時日足の同run受付記録を保存")[0];
