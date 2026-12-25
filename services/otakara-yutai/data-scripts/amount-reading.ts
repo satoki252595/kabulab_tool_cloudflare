@@ -10,21 +10,14 @@
  *   4. 1つを選ぶ優待は、どれを選んでも同じ額ならその額、違えばいちばん低い額の物だけを残す
  *   5. ポイントは、円の換算が書かれているときだけ円で読む
  * 書かれていない額は作らない。読み替えても1つに決まらなければ未確定のまま。人によって違う額になる
- * 読み方 (保有期間・選ぶ物・「約」) は `ValueBasis` に分け、まだ採らない。
+ * 優待では、どの額を選んだか (保有期間・選ぶ物・「約」) を `ValueBasis` として額に添える。
  */
 import { canonicalGrantText, joinSplitDelivery, normalizeNumeric } from "./grant-amount.js";
 import {
   faceAmounts, grantAmountCandidates, headedDescription, isLotteryPrizeAmount, qualifyCompanyPerGrantValue, splitHeadedDescription,
-  unavailableHold, type CompanyNominalVerdict, type PerGrantContext,
+  unavailableHold, type PerGrantContext,
 } from "./estimated-value-guard.js";
-
-/**
- * 額の読み方。空でなければ、書かれた額そのものではなく、次のように1つを選んだ額:
- *   - shortest_holding: 保有期間で変わる優待の、いちばん短い期間の額 (`months` は受け取るのに要る保有月数)
- *   - lowest_choice: 選ぶ優待のうち、額の書かれたいちばん低い物の額
- *   - approximate: 「約」「≒」の付いた額
- */
-type ValueBasis = { kind: "shortest_holding"; months: number } | { kind: "lowest_choice" } | { kind: "approximate" };
+import type { ValueBasis } from "../src/public-facts.js";
 
 const TERM = String.raw`(?:半年|[0-9]+\s*(?:年|[かカヵケヶ箇ｹ]?月))`;
 const LIMIT = "(?:以上|未満|以下|超)";
@@ -134,17 +127,17 @@ function readShortestHolding(body: string): { body: string; months: number | nul
   }
   const { before, tiers, notes } = read, base = before.some((line) => AMOUNT.test(line));
   const open = openTiers(tiers);
-  if (!base && open.length === 1 && tiers.length === 1) {
-    // 「※5年未満保有は、上記と同様 / 【5年以上保有】 / 30,000円相当」。短く持つ人には別の額がある。
-    const others = [...before, ...notes].some((line) => /未満[^。\n]{0,8}(?:同様|上記)/.test(line));
-    return { body, months: others ? tiers[0].months : null };
-  }
+  // 「※5年未満保有は、上記と同様 / 【5年以上保有】 / 30,000円相当」。短く持つ人の額は、別の株数の文にしか無い。
+  if (!base && open.length === 1 && tiers.length === 1) return [...before, ...notes].some((line) => /未満[^。\n]{0,8}(?:同様|上記)/.test(line)) ? null : { body, months: null };
   // 条件なしの額と「N年未満」の区分が両方あると、どちらを受け取るのか決まらない。
   const all: Tier[] = [...(base ? [{ months: 0, content: [...before] }] : []), ...open];
   if (all.length === 0) return null;
   const least = Math.min(...all.map((t) => t.months)), shortest = all.filter((t) => t.months === least);
   if (shortest.length !== 1 || !shortest[0].content.some((line) => AMOUNT.test(line) || new RegExp(COUNTED).test(line))) return null;
-  return { body: [...(base ? [] : before), ...shortest[0].content, ...notes.filter((line) => !isAddition(line))].join("\n"), months: least };
+  const lead = base ? [] : before, content = shortest[0].content;
+  // 「1点を選択 / 1、商品券 / 2、特産品 / 【2年未満】 8,000円相当」の額は、最後の選択肢のものではなく、どれを選んでも同じ額。
+  const kept = BARE_AMOUNT.test(content[0]) && lead.some((line) => markOf(line) >= 0) ? [...content, ...lead] : [...lead, ...content];
+  return { body: [...kept, ...notes.filter((line) => !isAddition(line))].join("\n"), months: least };
 }
 
 /**
@@ -227,6 +220,10 @@ function dropExchange(lines: readonly string[]): string[] {
 const OTHER_GOODS = new RegExp(String.raw`円\s*(?:相当分?|分|券)[\s)）]*(?:の[^、。\n]{0,12}?)?(?:[、,/／]|${OR})[\s、]*(?!寄付|寄附|募金)[^\s、。)）]|(?:${OR})(?![^\n]*(?:選択|選べ|選び)[^\n]*円)[^\n]*円\s*(?:相当|分|券)|円\s*[~〜～－-]\s*[0-9]`);
 /** 選んでも品物は届かない物。額は書かれていない。 */
 const DEPOSIT = /預金|金利/;
+/** 中身の一部にしか額が無い物 (「りんご 5kg＋ギフトカード 3,000円相当」「商品券 1,000円相当とお菓子」)。全体の額は分からない。 */
+const PARTLY_PRICED = /[+＋]|円\s*(?:相当分?|分)?\s*と(?!交換|し|な|は)/;
+/** 券の一部とだけ引き換える物 (「特産牛肉 15,000円相当（内5枚と交換）」)。残りの券も手元に残るので、単独で受け取る物ではない。 */
+const PART_EXCHANGE = /(?:内|うち)\s*[0-9]+\s*枚と\s*(?:交換|引き?換え)/;
 
 /** 1つを選ぶ優待を、受け取る1つだけの文にする。`varies` は選ぶ物で額が変わるか。 */
 function readChoice(lines: readonly string[]): { lines: string[]; varies: boolean } | null {
@@ -248,43 +245,59 @@ function readChoice(lines: readonly string[]): { lines: string[]; varies: boolea
   const last = starts[starts.length - 1];
   const end = lines.findIndex((line, i) => i > last && NOTE_LINE.test(line) && !(i === last + 1 && AMOUNT.test(line)));
   const stop = end < 0 ? lines.length : end;
-  const options = starts.map((at, i) => lines.slice(at, i + 1 < starts.length ? starts[i + 1] : stop));
+  const options = starts.map((at, i) => lines.slice(at, i + 1 < starts.length ? starts[i + 1] : stop)).filter((option) => !PART_EXCHANGE.test(option.join("")));
   const lead = lines.slice(0, starts[0]), outside = [...lead, ...lines.slice(stop)], common = faces(lead);
+  if (options.some((option) => faces(option).length > 1 && !/または|もしくは/.test(option.join(""))) || common.length > 1 || unclear(lead)) return null;
   // 1つの選択肢の中の「AまたはB」も選択肢として数える。寄付は受け取る物ではない。
-  const amounts = options.map((option) => faces(option));
-  if (options.some((option, i) => amounts[i].length > 1 && !/または|もしくは/.test(option.join(""))) || common.length > 1 || unclear(lead)) return null;
+  const amounts = options.map((option) => PARTLY_PRICED.test(option.join("\n")) ? [] : faces(option));
   const known = amounts.flat(), goods = options.filter((option, i) => amounts[i].length > 0 || !/寄付|寄附|募金/.test(option.join("")));
+  const picked = /([2-9])\s*[点つ品](?:を)?\s*選/.exec(lead.join("\n")), picks = picked === null ? 1 : Number(picked[1]);
   if (common.length === 1) {
     // 「3,000円相当 / どちらかを選択 / 1、自社商品 / 2、食事券」。額の行に品名があれば、その品と選ぶ品の両方をもらう優待かもしれない。
     const stated = lead.some((line) => faces([line]).length > 0 && (BARE_AMOUNT.test(line) || CHOICE.test(line)));
-    const picks = Number(/([2-9])\s*[点つ品](?:を)?\s*選/.exec(lead.join("\n"))?.[1] ?? 1);
     return known.every((v) => v === common[0] || v * picks === common[0]) && (known.length === 0 || stated)
       ? { lines: plain(outside), varies: goods.some((option) => DEPOSIT.test(option.join(""))) } : null;
   }
-  if (known.length === 0) return null;
+  // 「コースの中から2つ選択」。2つ分の額は、組み合わせで変わる。
+  if (known.length === 0 || picks > 1) return null;
   const lowest = Math.min(...known), chosen = options[amounts.findIndex((a) => a.includes(lowest))];
+  // 同じ物の説明に、もっと低い合計額がある (一覧は「20,000円分」、説明は「合計10,000円分」)。どちらが正しいか決まらない。
+  if ([...lines.join("\n").matchAll(/合計\s*([0-9][0-9,]*)\s*円/g)].some((m) => Number(m[1].replace(/,/g, "")) < lowest)) return null;
   const only = chosen.flatMap((line) => line.split(/または|もしくは/)).filter((part) => faces([part]).every((v) => v === lowest));
-  const picked = [only[0].replace(LIST_MARKS[markOf(chosen[0])], ""), ...only.slice(1)];
-  return { lines: plain([...lead, ...picked, ...lines.slice(stop)]), varies: goods.length > known.length || new Set(known).size > 1 };
+  const kept = [only[0].replace(LIST_MARKS[markOf(chosen[0])], ""), ...only.slice(1)];
+  return { lines: plain([...lead, ...kept, ...lines.slice(stop)]), varies: goods.length > known.length || new Set(known).size > 1 };
 }
+
+/** 額が1つに決まらない書き方: 制度の変更の前と後が並ぶ文、1株あたりのポイント (100ポイント/株)。 */
+const UNREADABLE = /変更前[\s\S]*変更後|(?:ポイント|pt)\s*[/／]\s*(?:1\s*)?株/i;
+/** 「カレー2個セット / または、申込（2,000円相当）」。前の行の、額の無い物とどちらかを受け取る。 */
+const OR_LINE = new RegExp(String.raw`^[\s・]*(?:${OR})`);
+const offersOther = (text: string): boolean => text.split("\n").some((line) => OR_LINE.test(line) && faceAmounts(line).length > 0);
+/** 並べた物をすべて受け取る (「※1、2のいずれも贈呈」)。見出しに「選択制」とあっても選ぶ優待ではない。 */
+const ALL_GIVEN = /いずれも(?:贈呈|進呈)/;
+/** 「前年の12月末、及び翌6月末に連続して株主名簿に記載されている株主にのみ贈呈」。1回目の権利日だけでは受け取れない。 */
+const TWO_RECORDS = /([0-9]{1,2})\s*月末[^。\n]{0,4}(?:及び|と)[^。\n0-9]{0,3}([0-9]{1,2})\s*月末に連続して[^。\n]{0,24}のみ/;
 
 export type AmountReading = { description: string; holdingMonths: number | null; choiceVaries: boolean };
 
 /** 額が1つに決まらない掲載文を、株を買った人が受け取る1つの額の文へ読み替える。読み替えられなければ null。 */
 export function readShareholderAmount(description: string): AmountReading | null {
   const { heading, body, malformed } = splitHeadedDescription(description);
-  if (malformed) return null;
-  const tier = readShortestHolding(tidy(heading ?? "", body));
+  if (malformed || UNREADABLE.test(body)) return null;
+  const tier = readShortestHolding(tidy(heading ?? "", body)), records = TWO_RECORDS.exec(normalizeNumeric(body));
   if (tier === null) return null;
+  const between = records === null ? 0 : (Number(records[2]) - Number(records[1]) + 12) % 12;
+  const holdingMonths = between > 0 ? Math.max(between, tier.months === null ? 0 : tier.months) : tier.months;
   const title = readApproximate(heading ?? "").replace(CHOICE_ALL, "");
   const lines = dropExchange(canonicalGrantText(readPointsAsYen(readApproximate(tier.body))).split("\n"));
   const reading = (kept: readonly string[], choiceVaries: boolean): AmountReading =>
-    ({ description: headedDescription(title, kept.join("\n")), holdingMonths: tier.months, choiceVaries });
+    ({ description: headedDescription(title, kept.join("\n")), holdingMonths, choiceVaries });
   const lead = readLeadAmount(lines);
   if (lead !== null) return reading(lead.map((line) => line.replace(CHOICE_ALL, "")), false);
-  if (!CHOICE.test(`${heading ?? ""}\n${lines.join("\n")}`)) {
+  if (!CHOICE.test(`${heading ?? ""}\n${lines.join("\n")}`) || ALL_GIVEN.test(body)) {
     // 選ぶとは書かれていない ①② は、両方もらえる品の番号。額が1つのときだけ番号を外して読む。
-    return new Set(faceAmounts(lines.join("\n"))).size > 1 ? null : reading(lines.map((line) => line.replace(CHOICE_ALL, "")), false);
+    return new Set(faceAmounts(lines.join("\n"))).size > 1 ? null
+      : reading(lines.map((line) => line.replace(CHOICE_ALL, "")), offersOther(lines.join("\n")));
   }
   const choice = readChoice(lines);
   return choice === null ? null : reading(choice.lines, choice.varies);
@@ -294,8 +307,10 @@ export function readShareholderAmount(description: string): AmountReading | null
 const BY_MONTH = /[0-9]{1,2}\s*月\s*(?:分|のみ|実施|割当|基準|末?\s*(?:[:：]|[)）]))/;
 /** 受け取る物の額ではなく、払わずに済む費用や、使うときに払う料金 (入会金 25,000円相当・5,500円相当を無料・優待料金 800円)。 */
 const PAID = /(?:入会金|入会費|年会費|登録料|手数料|送料|料金)[^0-9\n]{0,6}[0-9][0-9,]*\s*円|円[^0-9\n]{0,8}(?:無料|免除)/;
-/** 決まった会社の口座に株を預けた人だけの優待。申込み・契約をした人だけの額と同じ扱い。 */
-const ACCOUNT_ONLY = /口座に[^。\n]{0,24}預け/;
+/** 決まった会社の口座に株を預けた人や、決まった額の預金がある人だけの優待。申込み・契約をした人だけの額と同じ扱い。 */
+const ACCOUNT_ONLY = /口座に[^。\n]{0,24}預け|残高が\s*[0-9][0-9,]*\s*万?円以上/;
+/** 応募して抽選で当たる物 (「架空券 3,000円分または商品を選択し応募。抽選あり」)。 */
+const CONTEST = /応募[^\n]*抽選|抽選[^\n]*応募/;
 /** 「6月：10,000円相当」。届く月ごとの額。 */
 const DELIVERY = /^[\s■・◇◆●○]*翌?\s*([0-9]{1,2})\s*月[^0-9\n]{0,6}[:：]/;
 
@@ -312,20 +327,22 @@ function basisOf(description: string, value: number, reading: AmountReading): Va
   ];
 }
 
+/** 額の判定。採れるときは、人によって違う額のうちどれを選んだかを `basis` に添える (1つに決まる額なら空)。 */
+export type CompanyValueVerdict = { qualified: true; basis: readonly ValueBasis[] } | { qualified: false; code: string; detail: string };
+
 /**
  * company の額として採れるか。要約の取込・全件取込・利回り・公開条件のすべてがこの1関数を使う。
- * 厳密判定を先に見て、落ちたときだけ読み替えた文を同じ厳密判定に通す。人によって違う額になる
- * 読み方しか無ければ、未確定のまま厳密判定の理由を返す。
+ * 厳密判定を先に見て、落ちたときだけ読み替えた文を同じ厳密判定に通す。
  */
-export function qualifyCompanyValue(source: string, value: number | null, context: PerGrantContext): CompanyNominalVerdict {
+export function qualifyCompanyValue(source: string, value: number | null, context: PerGrantContext): CompanyValueVerdict {
   const description = joinSplitDelivery(source, context.recordMonths);
   const exact = qualifyCompanyPerGrantValue(description, value, context);
-  if (exact.qualified || value === null) return exact;
+  if (exact.qualified) return { qualified: true, basis: offersOther(normalizeNumeric(description)) ? [{ kind: "lowest_choice" }] : [] };
+  if (value === null) return exact;
   const reading = readShareholderAmount(description);
   if (reading === null || ACCOUNT_ONLY.test(description) || unavailableHold(normalizeNumeric(description)) !== null || isLotteryPrizeAmount(description, value)) return exact;
-  if (reading.choiceVaries) return { qualified: false, code: "choice", detail: "選ぶ物で額が変わるか、額の無い物も選べる" };
   const lines = reading.description.split("\n").filter((line) => AMOUNT.test(line));
-  if (lines.some((line) => PAID.test(line) && faceAmounts(line).includes(value))) return exact;
+  if (lines.some((line) => (PAID.test(line) || CONTEST.test(line)) && faceAmounts(line).includes(value))) return exact;
   // 権利月と違う月に分けて届く優待 (3月の権利で6月と9月) は、1か月分の額が1回の額ではない。
   const delivered = lines.flatMap((line) => { const m = DELIVERY.exec(line); return m === null ? [] : [Number(m[1])]; });
   if (delivered.length > 1 && !(new Set(delivered).size === delivered.length && delivered.every((month) => context.recordMonths.includes(month)))) return exact;
@@ -335,7 +352,8 @@ export function qualifyCompanyValue(source: string, value: number | null, contex
     recordMonths: BY_MONTH.test(reading.description) ? context.recordMonths : context.recordMonths.slice(0, 1),
     headings: context.headings?.map((heading) => readApproximate(heading).replace(CHOICE_ALL, "")),
   });
-  return verdict.qualified && basisOf(description, value, reading).length === 0 ? verdict : exact;
+  if (verdict.qualified) return { qualified: true, basis: basisOf(description, value, reading) };
+  return reading.choiceVaries ? { qualified: false, code: "choice", detail: "選ぶ物で額が変わるか、額の無い物も選べる" } : exact;
 }
 
 /** 読み替えた文にだけ現れる額の候補 (単価×枚数、ポイント×換算率)。 */

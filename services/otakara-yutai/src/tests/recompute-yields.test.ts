@@ -277,7 +277,7 @@ describe("planYieldRecompute", () => {
                 rowId: 7,
                 minShares: 100,
                 recordMonth: 3, recordDate: null,
-                description: "架空券 5,000円相当または架空米を選択",
+                description: "5,000円割引券",
                 shortSummary: null,
                 estimatedValue: 5000,
                 estimateValueSource: "company",
@@ -291,7 +291,7 @@ describe("planYieldRecompute", () => {
         parents: new Map(),
       }
     );
-    // choice HOLD → 算定不能 (null)。company スタンプだけでは通さない。
+    // 割引 HOLD → 算定不能 (null)。company スタンプだけでは通さない。
     expect(entries.entries.map((e) => [e.prev, e.next, e.changed])).toEqual([[1.0, null, true]]);
   });
 

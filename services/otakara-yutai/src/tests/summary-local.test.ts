@@ -485,7 +485,7 @@ describe("local summary generation/import boundary", () => {
     expect(pre).toMatchObject({ model: null, revision: null, protocol: "", deterministicRule: "simple-face-value-one-of-holding-record-tier-shipping-admission-point-exchange-headed-item-v28" });
     expect(parseTaskFile(readFileSync(join(dir, run, "model-tasks.jsonl"), "utf8"))).toEqual([]);
   });
-  it("全文1点選択はモデル0で通常PRE/原子取込/POSTへ通し、選択肢を掲載順に並べて掲載額を評価しない", async () => {
+  it("全文1点選択はモデル0で通常PRE/原子取込/POSTへ通し、選択肢を掲載順に並べて、額はいちばん低いものにする", async () => {
     // 文法試験専用。実掲載値として出力しない。
     const description = '【種別："カタログギフトまたは食事券"】\n◆以下より1点を選択\n1、カタログギフト 1,000円相当\n2、食事券 2,000円分';
     const { deps, events, rows } = dependencies([row(1, { description })]);
@@ -494,7 +494,7 @@ describe("local summary generation/import boundary", () => {
       modelCalls: 0, modelResidents: 0, deterministic: 1 });
     expect(events).toEqual(["archive-pre", "apply", "archive-post"]);
     expect(deps.generate).not.toHaveBeenCalled();
-    expect(rows()[0]).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 2,000円分から1点選択", estimatedValue: null, estimateValueSource: null });
+    expect(rows()[0]).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 2,000円分から1点選択", estimatedValue: 1000, estimateValueSource: "company" });
     expect(await runLocalSummary(options, deps)).toMatchObject({ selected: 0, modelCalls: 0 });
     expect(events).toEqual(["archive-pre", "apply", "archive-post"]);
   });

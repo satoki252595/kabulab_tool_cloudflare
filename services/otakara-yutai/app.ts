@@ -29,7 +29,7 @@ import {
 } from "../../src/shared/db/public-columns.js";
 import { activeEquityCondition, yutaiExistsCondition } from "../../src/shared/db/active-equity.js";
 import { trustedEstimateValue } from "../../src/shared/trusted-value.js";
-import { parsePublicBenefitFacts, VALUE_REASON_LABELS, type DisclosureBenefitFacts, type PublicBenefitFacts } from "./src/public-facts.js";
+import { parsePublicBenefitFacts, VALUE_REASON_LABELS, type DisclosureBenefitFacts, type PublicBenefitFacts, type ValueBasis } from "./src/public-facts.js";
 
 /**
  * 002 お宝優待 — kabulab portal 配下の /otakara-yutai サブアプリ
@@ -592,12 +592,14 @@ export const TIPS = {
   fundamental: "企業の財務データから割安さを評価するスコア。PER・PBR・配当利回り・ROE・優待利回りを総合評価。",
   technical: "株価チャートの動きから割安タイミングを評価するスコア。RSI・移動平均乖離率・MACDを総合評価。",
   yutai: "株主優待。一定株数を保有すると企業から商品券や食事券などがもらえる制度。企業が定める基準日の株主名簿に記載されることが条件です。",
-  yutai_yield: "優待利回り。1年分の株主優待の推定価値が、投資額（株価×最低必要株数）の何%にあたるかを示します。例: 株価1,000円×100株=10万円の投資で年3,000円相当の優待なら3%。長く持つ人だけの上乗せや一回限りの優待は含めません。優待の金額を推定できない銘柄では「-」になります。",
+  yutai_yield: "優待利回り。1年分の株主優待の推定価値が、投資額（株価×最低必要株数）の何%にあたるかを示します。例: 株価1,000円×100株=10万円の投資で年3,000円相当の優待なら3%。長く持つ人だけの上乗せや一回限りの優待は含めません。保有期間や選ぶ物で額が変わる優待は、いちばん短い期間・いちばん低い額で計算します。優待の金額を推定できない銘柄では「-」になります。",
   recorddate: "単発基準日。この日の株主だけが受け取れる優待です。一回限りの優待と、廃止が決まっていてこの日が最後になる優待があります。翌年以降は続かないため、年間の優待利回りには含めません。",
   disclosure: "適時開示。上場会社が、株主や投資家の判断に関わる決定をすぐに公表する資料です。優待の新設・変更・廃止もここで発表されます。",
   anytime: "決まった権利確定月がない優待です。受取条件は会社の発表で確認してください。受取回数が未確定なため、年間優待利回りには加算しません。",
   recordmonth: "権利確定月。この月末時点で株を保有していると株主優待がもらえます。権利付最終日（月末2営業日前）までに購入が必要。",
   minshares: "最低必要株数。優待をもらうために最低限保有しなければならない株の数。通常100株単位です。",
+  value_start: "株を買って最初の権利日に受け取れる額です。この優待は、株を長く持つと額や内容が変わります（例: 3年未満は1,000円、3年以上は2,000円）。長く持ったときの額は、優待の内容で確かめてください。",
+  value_choice: "いくつかの中から1つを選ぶ優待です。選ぶ物で額が変わるため、額の書かれた物のうち、いちばん低い額を出しています。",
   value_unknown: "この優待は商品名から金額を機械的に推定できません。自社製品・体験型・割引券・カタログギフトの一部などが該当します。「分からない=ダメ」ではなく、金額換算が難しいので投資判断はご自身で行ってください。",
 } as const;
 
@@ -819,12 +821,30 @@ function renderFinGrid(fin: FinForGrid): string {
  * 「推定 0円」と出すと価値ゼロの断定になるので、null と同じ推定不能表示に
  * する (値は修復計画で null 化する)。
  */
-export function renderValueNote(estimatedValue: number | null): string {
+export function renderValueNote(estimatedValue: number | null, valueBasis: readonly ValueBasis[] | undefined): string {
   if (estimatedValue == null || estimatedValue === 0) {
     return `<span class="product-value product-value-unknown">${tip("value_unknown", "金額換算が難しい優待")}</span>`;
   }
-  return `<span class="product-value">推定 ${estimatedValue.toLocaleString()}円</span>`;
+  const basis = valueBasis === undefined ? [] : valueBasis, about = basis.some((b) => b.kind === "approximate") ? "約" : "";
+  return `<span class="product-value">推定 ${about}${estimatedValue.toLocaleString()}円</span>${basis.map(renderBasisNote).join("")}`;
 }
+
+/** 保有月数の書き方。6 は「半年」、12 の倍数は年、ほかは月。 */
+const holdingPeriodText = (months: number): string => months === 6 ? "半年" : months % 12 === 0 ? `${months / 12}年` : `${months}か月`;
+
+/** 人によって額が違う優待で、どの額を出しているかを額の横に添える。「約」は額そのものに付ける。 */
+function renderBasisNote(basis: ValueBasis): string {
+  if (basis.kind === "approximate") return "";
+  const period = basis.kind === "shortest_holding" ? holdingPeriodText(basis.months) : "";
+  const label = basis.kind === "lowest_choice" ? tip("value_choice", "選ぶ物で変わる")
+    : basis.months === 0 ? tip("value_start", "持ち始めの額")
+    : termTip(`${period}以上保有の額`, `株を${period}以上持ち続けた人が受け取れる額です。買ってすぐの権利日には受け取れません。もっと長く持つと額や内容が変わる優待なので、いちばん短い期間の額を出しています。`);
+  return `<span class="product-months">${label}</span>`;
+}
+
+/** 金額の根拠の行に添える、選んだ額の説明。 */
+const valueBasisText = (valueBasis: readonly ValueBasis[] | undefined): string => valueBasis === undefined ? "" : `（${valueBasis.map((basis) =>
+  basis.kind === "shortest_holding" ? "保有期間で変わる額のうち、いちばん短い期間の額" : basis.kind === "lowest_choice" ? "選ぶ物で変わる額のうち、いちばん低い額" : "「約」と書かれた額").join("・")}）`;
 
 function renderBenefitGroups(groups: GenreGroup[]): string {
   if (groups.length === 0) return `<p style="color:var(--text-muted);margin:16px 0">優待情報がありません</p>`;
@@ -849,7 +869,7 @@ function renderBenefitGroups(groups: GenreGroup[]): string {
               // "company")。楽天由来の "WEB推定" 表示・出典リンクは
               // enrich-from-web を作り直さない決定 (U5-(A)、2026-09-25) で
               // 廃止し、出典 URL 列 `estimate_source_url` も DROP した (X-01)。
-              const valueNote = renderValueNote(p.estimatedValue);
+              const valueNote = renderValueNote(p.estimatedValue, p.facts === null ? undefined : p.facts.valueBasis);
               // 公開してよいのは short_summary 由来の要約だけ (publicSummary 参照)。
               // 要約が無い場合は出典掲載文で埋めず、一次情報へ誘導する。
               const descHtml = p.summary
@@ -896,7 +916,7 @@ function renderDisclosureFacts(facts: DisclosureBenefitFacts, amount: number | n
     <p>${termTip("期間・保有の記載", "株を持ち続ける期間などの条件です。長く持つ人だけが対象の優待もあります。")}: ${h(holding)}</p>
     <p>選択: ${facts.choice ? "選ぶ優待の記載あり（選択肢の金額は足せません）" : "記載なし"} / 抽選: ${facts.lottery ? "記載あり" : "記載なし"} / 申込・応募: ${facts.application ? "記載あり（会社の発表で確認してください）" : "記載なし"}</p>
     <p>${termTip("併用", "何を組み合わせて使えるかの条件です。")}: ${h(combination)}</p>
-    <p>金額: ${h(reasons)}</p>
+    <p>金額: ${h(reasons + valueBasisText(facts.valueBasis))}</p>
   </details>`;
 }
 
@@ -921,13 +941,13 @@ export function renderBenefitFacts(facts: PublicBenefitFacts | null, amount: num
   const structure = facts.version === 7 ? "掲載の制度移行日と前後の保有期間表記を確認。名簿の連続記録や取得時期の遡及、贈呈内容・発送時期は要約と公式掲載元でご確認ください。本人への適用・掲載額の合算や評価額への換算は行いません"
     : facts.version === 6 ? "掲載初回の基準日・名簿と保有期間の定めなしを確認。贈答・預金などの追加条件は要約と公式掲載元でご確認ください。本人への適用・掲載額の合算や評価額への換算は行いません"
     : facts.version === 5
-    ? `${[facts.conditionStructure.ast.tiers.length > 0 ? `掲載行の対応: ${facts.conditionStructure.ast.tiers.map(tier => `${tier.holdingPeriod}は${tier.listedYen.toLocaleString("ja-JP")}円${tier.notation}`).join("、")}` : "", facts.conditionStructure.ast.combinationClauses.map(clause => `券の利用時に${clause.counterpart === "other_coupon" ? "他の券" : "他の割引"}との併用${clause.allowed ? "可" : "不可"}の記載`).join("、")].filter(text => text.length > 0).join("。")}。追加条件は${facts.conditionStructure.ast.remainingConditionLines}行が未解析です。期間の重なり・株数・名義・名簿・本人への適用は未確認です。掲載額は合算せず、年間額や評価額には換算しません`
+    ? `${[facts.conditionStructure.ast.tiers.length > 0 ? `掲載行の対応: ${facts.conditionStructure.ast.tiers.map(tier => `${tier.holdingPeriod}は${tier.listedYen.toLocaleString("ja-JP")}円${tier.notation}`).join("、")}` : "", facts.conditionStructure.ast.combinationClauses.map(clause => `券の利用時に${clause.counterpart === "other_coupon" ? "他の券" : "他の割引"}との併用${clause.allowed ? "可" : "不可"}の記載`).join("、")].filter(text => text.length > 0).join("。")}。追加条件は${facts.conditionStructure.ast.remainingConditionLines}行が未解析です。期間の重なり・株数・名義・名簿・本人への適用は未確認です。${facts.qualifiedAmount === null ? "掲載額は合算せず、年間額や評価額には換算しません" : "掲載額は合算していません"}`
     : facts.version === 4
-    ? `掲載${facts.conditionStructure.ast.tiers.map(tier => `${tier.holdingPeriod}はQUOカード${tier.listedYen.toLocaleString("ja-JP")}円${tier.notation}`).join("、")}。${facts.conditionStructure.ast.registryDefinition.continuousHoldingPeriod}継続保有の定義は株主名簿への記載または記録${facts.conditionStructure.ast.registryDefinition.minimumEntries}回以上。毎年${facts.conditionStructure.ast.shipment.month}月${facts.conditionStructure.ast.shipment.part}発送予定（本人・株数・同じ名義や連続記録の条件は未確認。掲載額は評価額・合計額ではありません）`
+    ? `掲載${facts.conditionStructure.ast.tiers.map(tier => `${tier.holdingPeriod}はQUOカード${tier.listedYen.toLocaleString("ja-JP")}円${tier.notation}`).join("、")}。${facts.conditionStructure.ast.registryDefinition.continuousHoldingPeriod}継続保有の定義は株主名簿への記載または記録${facts.conditionStructure.ast.registryDefinition.minimumEntries}回以上。毎年${facts.conditionStructure.ast.shipment.month}月${facts.conditionStructure.ast.shipment.part}発送予定（本人・株数・同じ名義や連続記録の条件は未確認。${facts.qualifiedAmount === null ? "掲載額は評価額・合計額ではありません" : "金額には短い期間の掲載額を使っています"}）`
     : facts.version === 3
     ? `掲載期間${facts.conditionStructure.ast.holdingPeriod}と${facts.conditionStructure.ast.benefit.kind === "coupon" ? `掲載額${facts.conditionStructure.ast.benefit.listedYen.toLocaleString("ja-JP")}円相当` : `施設入場招待券${facts.conditionStructure.ast.benefit.quantity}枚`}の対応（本人・株数・同じ株主番号での継続条件は未確認）`
     : facts.version === 2 && facts.conditionStructure.status === "literal_parsed"
-    ? `掲載一覧の${facts.conditionStructure.ast.options.length}選択肢から${facts.conditionStructure.ast.take}点を選択（${facts.qualifiedAmount === null ? "選択肢の掲載額は評価額・合計額ではありません" : "どれを選んでも掲載額は同じです"}）`
+    ? `掲載一覧の${facts.conditionStructure.ast.options.length}選択肢から${facts.conditionStructure.ast.take}点を選択（${facts.qualifiedAmount === null ? "選択肢の掲載額は評価額・合計額ではありません" : facts.valueBasis === undefined ? "どれを選んでも掲載額は同じです" : "掲載額は選ぶ物で変わります"}）`
     : "構造は未解析です（記載がないと確認したものではありません）";
   return `<details><summary>適用条件・金額の根拠・出典</summary>
     <p>${termTip("掲載条件の対応", "掲載文から確実に対応づけた期間と特典、名簿の記載回数や選択点数を表示します。本人への適用・会社の公式確認・掲載額の合算を認めるものではありません。株主名簿は会社が株主の氏名や保有株数等を登録する名簿で、名義は登録された名前、連続記録は記録が途切れないことです。対応済み以外の複数の保有期間・株数段階・併用の構造は未解析です。")}: ${h(structure)}</p>
@@ -935,7 +955,7 @@ export function renderBenefitFacts(facts: PublicBenefitFacts | null, amount: num
     <p>${termTip("期間・保有の記載", "掲載中の期間や保有条件の表記です。預金などの利用期間と、株を持ち続ける期間は異なります。対象は掲載元で確認してください。")}: ${h(holding)}</p>
     <p>選択: ${facts.choice ? "選択に関する記載あり（選択肢を合算しないでください）" : "掲載に記載なし"} / 抽選: ${facts.lottery ? "記載あり（対象は掲載元で確認）" : "掲載に記載なし"} / 申込・応募: ${facts.application ? "記載あり（必要性・対象は掲載元で確認）" : "掲載に記載なし"}</p>
     <p>${termTip("併用", "何を組み合わせられるかに関する条件です。券の利用時の併用と、複数の優待を同時に受け取ることは異なります。対象は掲載元で確認してください。")}: ${h(combination)}。銘柄全体の合計額は未確認です。</p>
-    <p>金額: ${h(reasons)}</p>
+    <p>金額: ${h(reasons + valueBasisText(facts.valueBasis))}</p>
     <p><a href="${h(facts.source.listingUrl)}" target="_blank" rel="noopener noreferrer">掲載情報（みんかぶ）</a> / 個別受信日時: ${facts.source.fetchedAt === null ? "未記録" : h(facts.source.fetchedAt)} / バッチ受信日時: ${facts.source.batchFetchedAt === null ? "未記録" : h(facts.source.batchFetchedAt)}</p>
     <p>${facts.source.officialStatus === "verified" ? `<a href="${h(facts.source.officialUrl!)}" target="_blank" rel="noopener noreferrer">会社の公式情報と照合済み</a>（${h(facts.source.verifiedAt!)}）` : "会社の公式情報との照合は未実施です"}</p>
   </details>`;
