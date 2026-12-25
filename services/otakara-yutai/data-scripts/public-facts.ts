@@ -4,6 +4,7 @@ import { extractBenefitTierLiterals, parseBenefitRecordTierStructure } from "./r
 import { benefitKey } from "./benefit-key.js";
 import { qualifyCompanyValue, readingCandidates } from "./amount-reading.js";
 import { grantAmountCandidates } from "./estimated-value-guard.js";
+import { joinSplitDelivery } from "./grant-amount.js";
 import { sourceSummaryConditions } from "./summary-contract.js";
 import { parsePublicBenefitFacts, type DisclosureBenefitFacts, type DisclosureBenefitSource, type ListingBenefitFacts } from "../src/public-facts.js";
 import { compileMusashinoOfficialLiteral } from "./musashino-source.js";
@@ -11,8 +12,8 @@ import { compileKawasakiOfficialLiteral, KAWASAKI_OFFICIAL_URL } from "./kawasak
 import { compileArclandsOfficialLiteral, ARCLANDS_OFFICIAL_URL } from "./arclands-source.js";
 
 /** モデルを起動せず既存の厳密額面判定を共用する。候補の最大値・合計を採らない。 */
-export function evaluateCompanyValue(description: string, context: { minShares: readonly number[]; recordMonths: readonly number[] }) {
-  const candidates = grantAmountCandidates(description);
+export function evaluateCompanyValue(source: string, context: { minShares: readonly number[]; recordMonths: readonly number[] }) {
+  const description = joinSplitDelivery(source, context.recordMonths), candidates = grantAmountCandidates(description);
   const judge = (value: number) => ({ value, verdict: qualifyCompanyValue(description, value, context) });
   const verdicts = candidates.map(judge);
   const accepted = [...verdicts, ...readingCandidates(description).map(judge)].filter(v => v.verdict.qualified);

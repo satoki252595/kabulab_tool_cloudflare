@@ -12,7 +12,7 @@
  * 書かれていない額は作らない。読み替えても1つに決まらなければ未確定のまま。人によって違う額になる
  * 読み方 (保有期間・選ぶ物・「約」) は `ValueBasis` に分け、まだ採らない。
  */
-import { canonicalGrantText, normalizeNumeric } from "./grant-amount.js";
+import { canonicalGrantText, joinSplitDelivery, normalizeNumeric } from "./grant-amount.js";
 import {
   faceAmounts, grantAmountCandidates, headedDescription, isLotteryPrizeAmount, qualifyCompanyPerGrantValue, splitHeadedDescription,
   unavailableHold, type CompanyNominalVerdict, type PerGrantContext,
@@ -317,7 +317,8 @@ function basisOf(description: string, value: number, reading: AmountReading): Va
  * 厳密判定を先に見て、落ちたときだけ読み替えた文を同じ厳密判定に通す。人によって違う額になる
  * 読み方しか無ければ、未確定のまま厳密判定の理由を返す。
  */
-export function qualifyCompanyValue(description: string, value: number | null, context: PerGrantContext): CompanyNominalVerdict {
+export function qualifyCompanyValue(source: string, value: number | null, context: PerGrantContext): CompanyNominalVerdict {
+  const description = joinSplitDelivery(source, context.recordMonths);
   const exact = qualifyCompanyPerGrantValue(description, value, context);
   if (exact.qualified || value === null) return exact;
   const reading = readShareholderAmount(description);

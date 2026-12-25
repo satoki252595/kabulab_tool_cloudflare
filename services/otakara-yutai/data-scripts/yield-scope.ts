@@ -16,28 +16,47 @@ import { minimumHoldingMonths, trustedCompanyYieldValue } from "./amount-reading
 import { splitHeadedDescription } from "./estimated-value-guard.js";
 
 const DATE = String.raw`(?:([0-9]{4})\s*年\s*)?([0-9]{1,2})\s*月\s*(末日?|([0-9]{1,2})\s*日)`;
+const DATES = String.raw`(${DATE}(?:\s*[・、]\s*${DATE})*)`;
 /** 「※2026年9月末日・2027年3月末日限定」「※2026年12月末限り」「※2026年10月末のみの特別優待」。 */
-const LIMITED = new RegExp(String.raw`※\s*(${DATE}(?:\s*[・、]\s*${DATE})*)\s*(?:限定|限り|のみの特別優待)`);
+const LIMITED = new RegExp(String.raw`※\s*${DATES}\s*(?:限定|限り|のみの特別優待)`);
+/** 「※対象となる基準日（2026年3月末、2026年9月末、2027年3月末）」。並んだ基準日で終わる優待。 */
+const SERIES = new RegExp(String.raw`対象となる基準日\s*[(（]\s*${DATES}\s*[)）]`);
+/** 見出しの「※2026年9月末実施」。「より実施」(始まりの日付) とは違い、次の回があるとは限らない。 */
+const HELD = new RegExp(String.raw`※\s*${DATES}\s*実施\s*$`);
+/** 「※2027年以降は、…継続的な株主優待制度の実施を検討」。次の回は決まっていない。 */
+const UNDECIDED = /年以降は[^。\n]*検討/;
+
+/** 一回限りの基準日が並ぶ部分。`last` は、同じ月が2回並ぶときに後の日付を採るか。 */
+function limitedDates(description: string): { listed: string; last: boolean } | null {
+  const { heading, body } = splitHeadedDescription(description), title = normalizeNumeric(heading ?? ""), text = normalizeNumeric(body);
+  const limited = LIMITED.exec(title) ?? LIMITED.exec(text);
+  if (limited !== null) return { listed: limited[1], last: false };
+  const series = SERIES.exec(text);
+  if (series !== null) return { listed: series[1], last: true };
+  const held = UNDECIDED.test(text) ? HELD.exec(title) : null;
+  return held === null ? null : { listed: held[1], last: false };
+}
 
 /**
  * 一回限りと書かれた優待の実基準日 (YYYY-MM-DD)。書かれていなければ null。
  *
  * 日付が、その優待のすべての権利月に1つずつ書かれているときだけ採る。「2027年8月末限りで
  * 終了」のような、それまで毎回続く優待 (権利月が2月と8月) を一回限りにしない。
+ * 対象の基準日が全部並べて書かれた期間限定の優待は、その月の最後の日付を採る。
  */
 export function limitedRecordDate(description: string, recordMonth: number, recordMonths: readonly number[]): string | null {
-  const { heading, body } = splitHeadedDescription(description);
-  const found = LIMITED.exec(normalizeNumeric(heading ?? "")) ?? LIMITED.exec(normalizeNumeric(body));
+  const found = limitedDates(description);
   if (found === null) return null;
   const dates = new Map<number, string>();
-  for (const m of found[1].matchAll(new RegExp(DATE, "g"))) {
+  for (const m of found.listed.matchAll(new RegExp(DATE, "g"))) {
     if (m[1] === undefined) return null;
-    const year = Number(m[1]), month = Number(m[2]);
-    if (month < 1 || month > 12 || dates.has(month)) return null;
+    const year = Number(m[1]), month = Number(m[2]), earlier = dates.get(month);
+    if (month < 1 || month > 12 || (earlier !== undefined && !found.last)) return null;
     const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
     const day = m[4] === undefined ? last : Number(m[4]);
     if (day < 1 || day > last) return null;
-    dates.set(month, `${m[1]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
+    const date = `${m[1]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    if (earlier === undefined || date > earlier) dates.set(month, date);
   }
   if (recordMonths.some((month) => !dates.has(month))) return null;
   const date = dates.get(recordMonth);

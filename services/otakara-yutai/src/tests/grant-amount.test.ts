@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
-import { canonicalGrantText, normalizeNumeric } from "../../data-scripts/grant-amount.js";
+import { canonicalGrantText, joinSplitDelivery, normalizeNumeric } from "../../data-scripts/grant-amount.js";
 import { evaluateCompanyValue } from "../../data-scripts/public-facts.js";
 
 const amount = (description: string, minShares = 100, recordMonths: readonly number[] = [3]) =>
@@ -63,6 +63,8 @@ describe("evaluateCompanyValue (額の候補から1つを決める)", () => {
     ["総額と内訳", "お買物券 3,000円分（500円券×6枚）", 3000],
     ["見出しの券×本文の枚数", headedDescription("500円割引券", "4枚"), 2000],
     ["ポイント×明示の換算率", "1,500ポイント（1ポイント1円相当）", 1500],
+    ["1回の権利を分けて届ける優待の合計", "2,000円相当を年4回（年8,000円相当）\n■発送時期：5月～翌年2月", 8000],
+    ["通常の額と、初回登録の特典", "架空ギフト 1,000円相当\n※初回登録の方に500円相当のポイントを進呈", null],
   ])("%s を読む", (_name, description, expected) => {
     expect(amount(description).value).toBe(expected);
   });
@@ -74,6 +76,7 @@ describe("evaluateCompanyValue (額の候補から1つを決める)", () => {
     ["実施しない", "架空ギフト 1,000円相当\n※2026年は実施いたしません。", "not_offered"],
     ["最初の権利がまだ先", "架空ギフト 1,000円相当\n※2028年3月末に初回権利発生", "future_first_grant"],
     ["申込みをした人だけ", "10,000円相当\n※期間中にお申込みいただいた株主様が対象", "purchase_condition"],
+    ["初めて登録したときだけの額", "会員サービスの利用\n※初回登録ポイントとして、500円相当のポイントを進呈。", "purchase_condition"],
     ["別々の品が同じ額", "・お米 2,500円相当\n・お茶 2,500円相当", "multi_face_components"],
     ["上限としての額", "お食事券 1,000円分\n年間最大2,500円相当", "multi_face_components"],
     ["年間の合計だけ", "年間 4枚/2,000円相当", "annual"],
@@ -81,6 +84,11 @@ describe("evaluateCompanyValue (額の候補から1つを決める)", () => {
     const result = amount(description);
     expect(result.value).toBeNull();
     expect(result.reason.split(",")).toContain(reason);
+  });
+
+  it("権利月と同じ回数だけ届く優待は、1回分の額を1回の額とする", () => {
+    expect(amount("2,000円相当を年2回（年4,000円相当）", 100, [3, 9]).value).toBe(2000);
+    expect(joinSplitDelivery("2,000円相当を年4回（年6,000円相当）", [3])).toBe("2,000円相当を年4回（年6,000円相当）");
   });
 
   it("「100株ごとに1枚」の額は、100株の行だけで読む", () => {
