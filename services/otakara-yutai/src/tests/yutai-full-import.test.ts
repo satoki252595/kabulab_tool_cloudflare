@@ -51,8 +51,8 @@ import { scoreStock } from "../../../../src/shared/scoring.js";
 import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
 import type { AtomicBatchSender } from "../../data-scripts/atomic-apply.js";
 import { RAW34TEXT } from "./raw34-excerpts.js";
-import { buildPublicBenefitFacts } from "../../data-scripts/public-facts.js";
-import { parsePublicBenefitFacts } from "../public-facts.js";
+import { buildDisclosureBenefitFacts, buildPublicBenefitFacts } from "../../data-scripts/public-facts.js";
+import { parseListingBenefitFacts, parsePublicBenefitFacts } from "../public-facts.js";
 import { benefitKey } from "../../data-scripts/benefit-key.js";
 import { SUMMARY_CONTRACT_VERSION, SUMMARY_MAX_CHARS } from "../../data-scripts/summary-contract.js";
 import { assertMusashinoInitialPost, planMusashinoInitialEvent, planMusashinoSourceAdoption } from "../../data-scripts/musashino-repair.js";
@@ -363,7 +363,7 @@ describe("importYutaiFull は母集団の銘柄の優待だけを作り直す", 
     await importYutaiFull(db, [...HELD.map(stock => fetched(stock.code)), data], makeRecordingSender().sender, batchAt);
     const next = await loadMonthScopePreimage(db, data.code);
     expect(next.benefits.map(row => row.shortSummary)).toEqual(post.benefits.map(row => row.shortSummary)); expect(next.benefits.map(row => row.estimatedValue)).toEqual(post.benefits.map(row => row.estimatedValue));
-    expect(next.benefits.every(row => (row.recordMonth === 2 || row.recordMonth === 8) && row.recordDate === null && parsePublicBenefitFacts(row.publicFacts, data.code)?.source.officialStatus === "verified")).toBe(true);
+    expect(next.benefits.every(row => (row.recordMonth === 2 || row.recordMonth === 8) && row.recordDate === null && parseListingBenefitFacts(row.publicFacts, data.code)?.source.officialStatus === "verified")).toBe(true);
     expect(post.benefits.every(row => parsePublicBenefitFacts(row.publicFacts, data.code)?.choice === false)).toBe(true);
     expect(next.benefits.every(row => parsePublicBenefitFacts(row.publicFacts, data.code)?.choice === false)).toBe(true);
   }, 20000);
@@ -445,7 +445,7 @@ describe("importYutaiFull は母集団の銘柄の優待だけを作り直す", 
     expect(nextMonth.benefits.every(row => (code === "3045" ? row.recordMonth === 2 || row.recordMonth === 8 : row.recordMonth === month) && row.recordDate === null)).toBe(true);
     expect(nextMonth.benefits).toHaveLength(original.length);
     expect(nextMonth.benefits.map(row => row.shortSummary)).toEqual(post.benefits.map(row => row.shortSummary));
-    expect(nextMonth.benefits.every(row => parsePublicBenefitFacts(row.publicFacts, data.code)?.source.officialStatus === "verified")).toBe(true);
+    expect(nextMonth.benefits.every(row => parseListingBenefitFacts(row.publicFacts, data.code)?.source.officialStatus === "verified")).toBe(true);
     if (code === "3045") expect(nextMonth.benefits.every(row => parsePublicBenefitFacts(row.publicFacts, data.code)?.version === 7)).toBe(true);
   });
 
@@ -473,7 +473,7 @@ describe("importYutaiFull は母集団の銘柄の優待だけを作り直す", 
       fetchedAt: null, batchFetchedAt: null, official: { url: "https://example.com/verified-source", verifiedAt: "2026-10-13T15:00:00.000Z" } });
     sqlite.prepare("UPDATE yutai_benefits SET description=?,public_facts=? WHERE stock_id=?").run(description, JSON.stringify(oldFacts), holder.id);
     await importYutaiFull(db, HELD.map(s => fetched(s.code)), makeRecordingSender().sender);
-    const read = () => parsePublicBenefitFacts((sqlite.prepare("SELECT public_facts FROM yutai_benefits WHERE stock_id=?").get(holder.id) as { public_facts: string }).public_facts);
+    const read = () => parseListingBenefitFacts((sqlite.prepare("SELECT public_facts FROM yutai_benefits WHERE stock_id=?").get(holder.id) as { public_facts: string }).public_facts);
     expect(read()?.source.officialStatus).toBe("verified");
     expect(read()?.sourceGroup).toBe(benefitKey(holder.code, description));
     const changed = fetched(holder.code, "別の架空優待2,000円相当");
@@ -825,6 +825,22 @@ describe("単発権利日の全量取込", () => {
       .rejects.toThrow(/単発権利日.*削除前/);
     expect(snapshot()).toEqual(before);
     expect(calls).toEqual([]);
+  });
+
+  it("会社の適時開示から入れたこれからの単発は、新掲載に無くても原行のまま残す", async () => {
+    const [oneoff, ...rest] = HELD;
+    markPastOneoff(oneoff.id, "2026-12-31");
+    const [{ description, min_shares, record_month }] = fullRowsOf(oneoff.id) as { description: string; min_shares: number; record_month: number }[];
+    const facts = buildDisclosureBenefitFacts({ code: oneoff.code, description, context: { minShares: [min_shares], recordMonths: [record_month] },
+      disclosure: { tdnetId: "9000001", publishedAt: "2026-10-02T06:00:00.000Z", documentUrl: `https://www2.jpx.co.jp/disc/${oneoff.code}0/140120261002000001.pdf`, textSha256: "a".repeat(64) } });
+    sqlite.prepare("UPDATE yutai_benefits SET public_facts=? WHERE stock_id=?").run(JSON.stringify(facts), oneoff.id);
+    const before = fullRowsOf(oneoff.id);
+    captureConsole();
+    const { sender } = makeAtomicSender();
+    await importYutaiFull(db, [changedFourTiers(oneoff.code), ...rest.map(s => fetched(s.code))], sender, actualSourceClock);
+    const after = fullRowsOf(oneoff.id);
+    expect(after.filter(r => r.record_date !== null)).toEqual(before);
+    expect(after).toHaveLength(5);
   });
 
   it.each(["", "2026-02-30T00:00:00.000Z", "2026-10-04"])("不正な実取得時計 %s は削除前STOP", async clock => {

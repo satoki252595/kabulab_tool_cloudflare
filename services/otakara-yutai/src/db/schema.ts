@@ -144,6 +144,29 @@ export const stockScores = sqliteTable(
   // stock_id の列宣言 (.unique()) が自動索引を作るので、named な重複は持たない (L-45)。
 );
 
+/**
+ * 優待の適時開示を読んだ記録 (1 開示 1 行)。
+ *
+ * 題名に「優待」を含む適時開示 (`ir_disclosures`) のうち、この表に行が無いものが
+ * 「まだ反映していない発表」。ops_check がその件数と最古の日を毎日数え、銘柄ページは
+ * 発表ごとに反映の有無を出す。writer は `data-scripts/update-from-disclosures.ts` だけ。
+ */
+export const yutaiDisclosureReviews = sqliteTable("yutai_disclosure_reviews", {
+  tdnetId: text("tdnet_id").primaryKey(),
+  stockId: integer("stock_id").notNull(),
+  /** 読んだ本文 (`ir_disclosure_texts.text`) の SHA-256。 */
+  textSha256: text("text_sha256").notNull(),
+  /** reflected=優待の行へ反映した / no_change=行は変わらない / held=適用日前・条件待ちで未反映。 */
+  outcome: text("outcome", { enum: ["reflected", "no_change", "held"] }).notNull(),
+  reason: text("reason").notNull(),
+  /** この日 (JST) 以後にもう一度読む。適用日が先の変更・最後の基準日・条件つきの廃止で使う。 */
+  recheckOn: text("recheck_on"),
+  contractVersion: text("contract_version").notNull(),
+  reviewedAt: integer("reviewed_at", { mode: "timestamp" })
+    .default(sql`(unixepoch())`)
+    .notNull(),
+});
+
 // --- Relations ---
 //
 // app.ts は db.query.stocks.findFirst({ with: { benefits, financials, scores } })

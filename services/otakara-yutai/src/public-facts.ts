@@ -83,13 +83,29 @@ export type BenefitRegistryStructure = {
   ast: { clauses: BenefitRegistryClause[]; remainingSectionLines: number; remainingDescriptionLines: number };
 };
 
-export type PublicBenefitFacts = ({ version: 1 } | { version: 2; conditionStructure: BenefitConditionStructure }
-  | { version: 3; conditionStructure: BenefitHoldingStructure } | { version: 4; conditionStructure: BenefitRecordTierStructure }
-  | { version: 5; conditionStructure: BenefitTierLiterals }
-  | { version: 6; conditionStructure: { status: "literal_extracted"; rule: "initial-event-no-holding-period-v1"; sourceSha256: string;
-      applicability: "unverified"; ast: { recordDate: "2026-09-30"; minimumRegistryShares: 200; holdingPeriod: "not_required" } } }
-  | { version: 7; conditionStructure: { status: "literal_extracted"; rule: "kawasaki-holding-period-transition-v1"; sourceSha256: string;
-      applicability: "unverified"; ast: { beforeHoldingPeriod: "not_stated"; fromRecordDate: "2027-02-28"; afterHoldingPeriods: ["半年以上", "3年以上"] } } }) & {
+/** 掲載サイトの情報を読んだ行の出典。 */
+export type ListingBenefitSource = {
+  listingUrl: string;
+  fetchedAt: string | null;
+  batchFetchedAt: string | null;
+  officialStatus: "not_verified" | "verified";
+  officialUrl: string | null;
+  verifiedAt: string | null;
+};
+
+/** 会社の適時開示を読んだ行の出典。掲載サイトの情報ではないので、受信日時などは持たない。 */
+export type DisclosureBenefitSource = {
+  kind: "tdnet_disclosure";
+  tdnetId: string;
+  /** 会社が公表した日時 (UTC ISO)。 */
+  publishedAt: string;
+  /** JPX が公開している原本 PDF。 */
+  documentUrl: string;
+  /** 読んだ本文 (`ir_disclosure_texts.text`) の全文 SHA。 */
+  textSha256: string;
+};
+
+type BenefitConditionFacts = {
   sourceGroup: string;
   /** 掲載表記の検出。必要条件・適用対象を確認済みという意味ではない。 */
   holding: boolean;
@@ -105,15 +121,23 @@ export type PublicBenefitFacts = ({ version: 1 } | { version: 2; conditionStruct
   valueStatus: "source_amount_qualified" | "unresolved";
   qualifiedAmount: number | null;
   valueReasons: (keyof typeof VALUE_REASON_LABELS)[];
-  source: {
-    listingUrl: string;
-    fetchedAt: string | null;
-    batchFetchedAt: string | null;
-    officialStatus: "not_verified" | "verified";
-    officialUrl: string | null;
-    verifiedAt: string | null;
-  };
 };
+
+/** 掲載サイトの情報から作った行 (v1〜v7)。 */
+export type ListingBenefitFacts = BenefitConditionFacts & ({ version: 1 } | { version: 2; conditionStructure: BenefitConditionStructure }
+  | { version: 3; conditionStructure: BenefitHoldingStructure } | { version: 4; conditionStructure: BenefitRecordTierStructure }
+  | { version: 5; conditionStructure: BenefitTierLiterals }
+  | { version: 6; conditionStructure: { status: "literal_extracted"; rule: "initial-event-no-holding-period-v1"; sourceSha256: string;
+      applicability: "unverified"; ast: { recordDate: "2026-09-30"; minimumRegistryShares: 200; holdingPeriod: "not_required" } } }
+  | { version: 7; conditionStructure: { status: "literal_extracted"; rule: "kawasaki-holding-period-transition-v1"; sourceSha256: string;
+      applicability: "unverified"; ast: { beforeHoldingPeriod: "not_stated"; fromRecordDate: "2027-02-28"; afterHoldingPeriods: ["半年以上", "3年以上"] } } }) & {
+  source: ListingBenefitSource;
+};
+
+/** 会社の適時開示から作った行 (v8)。 */
+export type DisclosureBenefitFacts = BenefitConditionFacts & { version: 8; source: DisclosureBenefitSource };
+
+export type PublicBenefitFacts = ListingBenefitFacts | DisclosureBenefitFacts;
 
 function record(value: unknown, keys: string[]): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value) ||
@@ -171,26 +195,45 @@ const https = (v: unknown): boolean => {
   } catch { return false; }
 };
 
+/** 出典に依らない条件・金額の項目を検証する。 */
+function hasValidConditionFacts(facts: Record<string, unknown>): facts is Record<string, unknown> & { holdingPeriods: string[] } {
+  return typeof facts.sourceGroup === "string" && /^[0-9a-f]{16}$/.test(facts.sourceGroup) &&
+    [facts.holding, facts.choice, facts.lottery, facts.application].every(v => typeof v === "boolean") &&
+    Array.isArray(facts.holdingPeriods) && facts.holdingPeriods.every(v => typeof v === "string" && /^(?:[0-9]+|半)(?:年|か月)(?:以上|未満|以下|超)$/.test(v)) &&
+    !(facts.holding === false && facts.holdingPeriods.length > 0) &&
+    ["allowed", "not_allowed", "unverified"].includes(facts.combination as string) &&
+    ["source_amount_qualified", "unresolved"].includes(facts.valueStatus as string) &&
+    (facts.qualifiedAmount === null || positiveInteger(facts.qualifiedAmount)) &&
+    (facts.valueStatus === "unresolved") === (facts.qualifiedAmount === null) &&
+    Array.isArray(facts.valueReasons) && facts.valueReasons.length > 0 && facts.valueReasons.every(v => typeof v === "string" && Object.hasOwn(VALUE_REASON_LABELS, v)) &&
+    (facts.valueStatus === "source_amount_qualified" ? facts.valueReasons.length === 1 && facts.valueReasons[0] === "qualified_company_per_grant"
+      : !facts.valueReasons.includes("qualified_company_per_grant"));
+}
+
+const CONDITION_KEYS = ["version", "sourceGroup", "holding", "holdingPeriods", "choice", "lottery", "application", "combination", "valueStatus", "qualifiedAmount", "valueReasons", "source"];
+
+/** 会社の適時開示が出典の行。原本の番号・会社・本文SHAが揃わなければ出典不明として止める。 */
+function parseDisclosureFacts(raw: unknown, code: string | undefined): DisclosureBenefitFacts {
+  const facts = record(raw, CONDITION_KEYS);
+  const source = record(facts.source, ["kind", "tdnetId", "publishedAt", "documentUrl", "textSha256"]);
+  const document = typeof source.documentUrl === "string" ? /^https:\/\/www2\.jpx\.co\.jp\/disc\/([0-9]{3}[0-9A-Z])0\/[0-9]{18}\.pdf$/.exec(source.documentUrl) : null;
+  if (!hasValidConditionFacts(facts) || source.kind !== "tdnet_disclosure" || typeof source.tdnetId !== "string" || !/^[0-9]+$/.test(source.tdnetId) ||
+      source.publishedAt === null || !iso(source.publishedAt) || typeof source.textSha256 !== "string" || !/^[0-9a-f]{64}$/.test(source.textSha256) ||
+      document === null || (code !== undefined && document[1] !== code)) throw new Error("適時開示を出典とする公開条件DTOの値が不正です");
+  return facts as unknown as DisclosureBenefitFacts;
+}
+
 /** strict DTOだけを返し、未知キーや壊れたJSONを公開しない。掲載文は一切含めない。 */
 export function parsePublicBenefitFacts(value: unknown, code?: string): PublicBenefitFacts | null {
   if (value === null) return null;
   const raw: unknown = typeof value === "string" ? JSON.parse(value) : value;
   const version = typeof raw === "object" && raw !== null && "version" in raw ? raw.version : undefined;
+  if (version === 8) return parseDisclosureFacts(raw, code);
   const facts = record(raw,
-    ["version", "sourceGroup", "holding", "holdingPeriods", "choice", "lottery", "application", "combination", "valueStatus", "qualifiedAmount", "valueReasons", "source", ...(version === 2 || version === 3 || version === 4 || version === 5 || version === 6 || version === 7 ? ["conditionStructure"] : [])]);
+    [...CONDITION_KEYS, ...(version === 2 || version === 3 || version === 4 || version === 5 || version === 6 || version === 7 ? ["conditionStructure"] : [])]);
   const source = record(facts.source, ["listingUrl", "fetchedAt", "batchFetchedAt", "officialStatus", "officialUrl", "verifiedAt"]);
-  if ((facts.version !== 1 && facts.version !== 2 && facts.version !== 3 && facts.version !== 4 && facts.version !== 5 && facts.version !== 6 && facts.version !== 7) || typeof facts.sourceGroup !== "string" || !/^[0-9a-f]{16}$/.test(facts.sourceGroup) ||
-      [facts.holding, facts.choice, facts.lottery, facts.application].some(v => typeof v !== "boolean") ||
-      !Array.isArray(facts.holdingPeriods) || facts.holdingPeriods.some(v => typeof v !== "string" || !/^(?:[0-9]+|半)(?:年|か月)(?:以上|未満|以下|超)$/.test(v)) ||
-      (facts.holding === false && facts.holdingPeriods.length > 0) ||
-      !["allowed", "not_allowed", "unverified"].includes(facts.combination as string) ||
-      !["source_amount_qualified", "unresolved"].includes(facts.valueStatus as string) ||
-      (facts.qualifiedAmount !== null && (typeof facts.qualifiedAmount !== "number" || !Number.isSafeInteger(facts.qualifiedAmount) || facts.qualifiedAmount <= 0)) ||
-      (facts.valueStatus === "unresolved" && facts.qualifiedAmount !== null) ||
-      (facts.valueStatus === "source_amount_qualified" && facts.qualifiedAmount === null) ||
-      !Array.isArray(facts.valueReasons) || facts.valueReasons.length === 0 || facts.valueReasons.some(v => typeof v !== "string" || !Object.hasOwn(VALUE_REASON_LABELS, v)) ||
-      (facts.valueStatus === "source_amount_qualified" ? facts.valueReasons.length !== 1 || facts.valueReasons[0] !== "qualified_company_per_grant"
-        : facts.valueReasons.includes("qualified_company_per_grant")) ||
+  if ((facts.version !== 1 && facts.version !== 2 && facts.version !== 3 && facts.version !== 4 && facts.version !== 5 && facts.version !== 6 && facts.version !== 7) ||
+      !hasValidConditionFacts(facts) ||
       typeof source.listingUrl !== "string" || !/^https:\/\/minkabu\.jp\/stock\/[0-9]{3}[0-9A-Z]\/yutai$/.test(source.listingUrl) ||
       !iso(source.fetchedAt) || !iso(source.batchFetchedAt) || !iso(source.verifiedAt) ||
       (source.officialStatus === "verified" ? !https(source.officialUrl) || source.verifiedAt === null
@@ -306,5 +349,12 @@ export function parsePublicBenefitFacts(value: unknown, code?: string): PublicBe
   if (code !== undefined && source.listingUrl !== `https://minkabu.jp/stock/${code}/yutai`) {
     throw new Error("公開条件の銘柄と掲載出典が一致しません");
   }
-  return facts as PublicBenefitFacts;
+  return facts as unknown as ListingBenefitFacts;
+}
+
+/** 掲載サイトの行だけを扱う経路用。適時開示を出典とする行が混ざっていたら止める。 */
+export function parseListingBenefitFacts(value: unknown, code?: string): ListingBenefitFacts | null {
+  const facts = parsePublicBenefitFacts(value, code);
+  if (facts !== null && facts.version === 8) throw new Error("掲載サイトの行が必要ですが、適時開示を出典とする行です");
+  return facts;
 }

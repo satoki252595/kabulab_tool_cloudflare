@@ -86,6 +86,19 @@ CREATE TABLE otakara_stock_scores (
   yutai_genre_ids text,
   scored_at integer NOT NULL DEFAULT (unixepoch())
 );
+CREATE TABLE ir_disclosures (
+  tdnet_id text NOT NULL UNIQUE,
+  stock_id integer NOT NULL,
+  company_code text NOT NULL,
+  title text NOT NULL,
+  pubdate integer NOT NULL,
+  document_url text NOT NULL
+);
+CREATE TABLE yutai_disclosure_reviews (
+  tdnet_id text PRIMARY KEY NOT NULL,
+  outcome text NOT NULL,
+  recheck_on text
+);
 `;
 
 function createD1(sqlite: DatabaseSync): unknown {

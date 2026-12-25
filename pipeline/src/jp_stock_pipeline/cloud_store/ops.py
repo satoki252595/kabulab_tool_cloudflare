@@ -93,8 +93,9 @@ def record_freshness(
     （`slo.judge_observation` の (d)）。`updated_at` は基準日の列が無い表の
     フォールバックにしか使わない。
 
-    基準日の列が無い表はwriterの実時刻を渡す。`core_stocks`は自身のupdated_at、
-    `yutai_benefits`はactive普通株の非単発行のMIN(created_at)で、要約だけの更新を数えない。
+    基準日の列が無い表は実表の時刻を渡す。`core_stocks`は自身のupdated_at、
+    `yutai_benefits`はまだ読んでいない優待の開示のうち最も古いものの公表時刻
+    （読み残しが無ければ最後に取り込んだ開示の時刻）。
     観測ジョブの `now` ではないので「記録のたびに進む」
     ことは無いが、writer が同じ値を書き直すだけでも進むため「取得はできたが中身が
     更新されていない」は検知できない。日付列が埋まったらそちらへ寄せる。

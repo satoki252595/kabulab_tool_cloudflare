@@ -254,17 +254,25 @@ DATASET_SOURCES: tuple[DatasetSource, ...] = (
         # claim は `governance.WRITER_CLAIMS` の `yutai_benefits/base`。
         writer="kabulab-cf",
         sql=(
-            "SELECT NULL AS latest_date,"
-            " MIN(CASE WHEN y.record_date IS NULL THEN y.created_at END) AS source_epoch,"
+            "SELECT NULL AS latest_date, COALESCE("
+            "(SELECT MIN(CASE WHEN r.tdnet_id IS NULL THEN d.pubdate"
+            " ELSE unixepoch(r.recheck_on, '-9 hours') END)"
+            " FROM ir_disclosures d JOIN core_stocks c ON c.id = d.stock_id"
+            " LEFT JOIN yutai_disclosure_reviews r ON r.tdnet_id = d.tdnet_id"
+            " WHERE d.pubdate >= unixepoch('2026-10-01', '-9 hours') AND d.title LIKE '%優待%'"
+            " AND c.is_active = 1 AND c.instrument_type = 'equity'"
+            " AND (r.tdnet_id IS NULL OR r.recheck_on <= date('now', '+9 hours'))),"
+            " (SELECT MAX(pubdate) FROM ir_disclosures)) AS source_epoch,"
             " COUNT(*) AS n FROM yutai_benefits y JOIN core_stocks s ON s.id = y.stock_id"
             " WHERE s.is_active = 1 AND s.instrument_type = 'equity'"
         ),
         license_tag=_uniform_tag("yutai_benefits"),
         note=(
-            "月次全量取込は対象銘柄の行を原子的に再作成するためcreated_atを使う。"
-            "active普通株の非単発行の最古時刻で部分取込を検知する。"
-            "保持する単発行と母集団外の旧行は月次取得時刻に含めない。件数は対象全行。"
-            "要約だけでも進むupdated_atは使わない。みんかぶ由来でpersonal-only"
+            "まだ読んでいない優待の開示（と、確認し直す日が来た開示）のうち最も古いものの時刻。"
+            "読み残しが無ければ最後に取り込んだ開示の時刻なので、開示の取込が止まれば一緒に古くなる。"
+            "掲載一覧の取得日では測らない: 掲載サイトは2026-11から自動取得を拒み、直せない赤になる。"
+            "2026-10-01より前の開示は掲載一覧に反映済み（TSのDISCLOSURE_BASELINE_DATEと同じ日）。"
+            "読むのは pnpm yutai:disclosure。件数はactive普通株の全行。みんかぶ由来の行を含みpersonal-only"
         ),
     ),
 )

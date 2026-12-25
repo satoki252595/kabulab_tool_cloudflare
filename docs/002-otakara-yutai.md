@@ -32,8 +32,11 @@ services/otakara-yutai/
 │   ├── estimated-value-guard.ts / private-path.ts / benefit-rows.ts  # 金額ガード / 置き場所ガード / D1 読み取り
 │   ├── benefit-key.ts / summary-contract.ts  # 上記が共有するキー生成・要約契約
 │   ├── yutai-full-import.ts            # fetch-yutai-full の取り込み本体 (純ロジック分離)
+│   ├── disclosure-update.ts            # 適時開示からの直近化: 読み手の結果の検証と計画 (純関数)
+│   ├── update-from-disclosures.ts      # 同 CLI (tasks / check / apply)
 │   └── data/                  # (gitignore) 掲載文を含む作業ファイル: 抽出 JSONL・要約タスク・結果
 ├── docs/llm-summary-task.md   # クラウド LLM 向けの要約作業仕様書
+├── docs/disclosure-update-task.md  # 適時開示から直近化する読み手の作業仕様書
 ├── CLAUDE.md
 └── README.md
 ```
@@ -187,6 +190,44 @@ GitHub Actions 月次
 自動実行: GitHub Actions の [.github/workflows/stock-sync.yml](../.github/workflows/stock-sync.yml) の月次 cron (**毎月10日 01:30 UTC = JST 10:30**) で universe seed → 優待取得・取込 → monthly rebuild が走る。JPXの旧版を翌月分として扱わず、原本未公表・取得失敗では後続を停止する。NodeからD1 RESTで書き込む。
 
 > ※ 日次の Yahoo データ取得は統一 daily sync ([src/cron/daily.ts](../src/cron/daily.ts)) が `core_stock_financials` / `swing_stock_indicators` を更新することで間接的に本サービスにも反映される。本サービス独自の Yahoo 呼び出しはゼロ。
+
+## 適時開示からの直近化 (2026-12-25)
+
+掲載一覧サイトは 2026-11 から自動取得を断っている (HTTP 405)。断られた取得を別の経路で続けることは
+しない。以後の新設・変更・廃止は、**会社の適時開示**から反映する。取得元は、毎日保存している
+IRカタログの一覧 (`ir_disclosures`) と本文 (`ir_disclosure_texts`) で、新しい通信は増えない。
+
+```
+pnpm yutai:disclosure tasks --dir <非公開の作業場所>   # まだ読んでいない開示 + 確認日が来た開示 (D1は読むだけ)
+  → 読み手 (外部のエージェント) が read/<コード>.md を読み、results/<コード>.json を書く
+  → 別の読み手がもう一度読み、食い違いを本文と原本PDFで決める
+pnpm yutai:disclosure check --dir <同じ場所>           # 引用・株数・月・金額・日付の検証 (通信しない)
+pnpm yutai:disclosure apply --dir <同じ場所> --execute # 原本と更新前をNotionへ保管 → 1社ずつ原子的に反映
+pnpm sync:monthly:core                                  # 利回り・権利月・分野・点数を作り直す
+```
+
+- 対象は、題名に「優待」を含む 2026-10-01 以後の開示 (`DISCLOSURE_BASELINE_DATE`)。それより前は
+  2026-10-21 の掲載一覧の取得に入っている。
+- 読んだ開示は台帳 `yutai_disclosure_reviews` に 1 件 1 行で残す: 扱い (反映した / 変わらない /
+  まだ始まっていない)、理由、次に確認する日。本文の SHA も持ち、本文が後から変われば別の作業になる。
+- **行は「作業日のあと最初に来る基準日に受け取れる内容」を表す**。始まるのが先の変更、株式分割の後の
+  株数で書かれた変更、公開買付けの成立を条件にした廃止は、行を変えずに確認日だけを入れる。
+- 1 回限りの優待と、次の基準日で終わる優待は `record_date` に日付を入れる。その日を過ぎると
+  定例の優待として数えない。
+- 行の由来は `public_facts` の版で分かる。適時開示を読んだ行は v8 で、出典に開示の番号・公表日時・
+  原本の場所・本文の SHA を持つ。画面は v8 の行を「会社の適時開示」、それ以外を掲載サイトの情報として
+  示し、銘柄詳細の「優待についての会社の発表」に、反映済みかどうかと原本への入口を並べる。
+- 金額は掲載サイトの行と同じ厳密判定 (`qualifyCompanyPerGrantValue`) だけで決める。保有期間で額が
+  分かれる優待・ポイント・割引券は `null` のまま (利回りに入れない)。
+- 反映は共有の書き込み担当 (R2 の owner) を取り、開始の予約を残してから 1 社ずつ原子的に行う。
+  途中で応答が分からなくなったら予約を残して止まる。**自動で送り直さない**。
+- 新しさの点検 (`ops_check` の `yutai_benefits`) は、「まだ読んでいない優待の開示」か「確認日を過ぎた
+  開示」のうち最も古いものの日数を見る。14 日で注意、30 日で異常。
+- 掲載一覧の取得が再び動いたときは、これまでどおり掲載の内容で作り直す。適時開示から入れた 1 回限りの
+  行だけは、掲載に無くてもそのまま残す。
+
+手順は [skill `yutai-disclosure-update`](../.claude/skills/yutai-disclosure-update/SKILL.md)、
+読み方は [作業仕様書](../services/otakara-yutai/docs/disclosure-update-task.md)。
 
 ## 優待データの短縮サマリー (`shortSummary`)
 

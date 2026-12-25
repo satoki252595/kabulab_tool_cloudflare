@@ -125,9 +125,9 @@ SLOS: tuple[FreshnessSlo, ...] = (
         business_days=True,
     ),
     FreshnessSlo(
-        "yutai_benefits", 40 * _DAY, 50 * _DAY,
-        "月次全量取込を再開したため鮮度判定へ戻す。active普通株の非単発行の最古created_atを測り、"
-        "日次の要約更新を原本再取得として数えない。未取得・部分取込は警告する",
+        "yutai_benefits", 14 * _DAY, 30 * _DAY,
+        "読んでいない優待の開示が最長で何日残っているか。2週間で警告、30日で赤。"
+        "pnpm yutai:disclosure で読めば戻る（手順は .claude/skills/yutai-disclosure-update）",
     ),
 )
 
@@ -138,7 +138,7 @@ SLO_BY_DATASET: dict[str, FreshnessSlo] = {s.dataset: s for s in SLOS}
 # 既知の赤を毎日 exit 1 にすると Issue にコメントが積まれ、(1) 通知を見なくなる
 # (2) 新しい赤が埋もれる の二重の害がある。だから「宣言済み」として警告に落とす。
 #
-# 現在の受容宣言は空。月次優待も取得writerの再開に合わせて通常判定する。
+# 現在の受容宣言は空。優待も、読んでいない開示の古さで通常判定する。
 #
 # **`financials` は 2026-09-13 に外した。** writer（`cloud_store/financials.py`）が
 # 出来たので、`jss_financials` が 0 行のままなら**それは本物の赤**である
@@ -304,7 +304,7 @@ def observation_age_hours(
         lag_days, business_days, market = 0, False, None
     else:
         return None
-    # 日付列が無い2表だけは明示した原本取得時刻で測る。日次の欠損日付はunknown。
+    # 日付列が無い2表だけは観測SQLが返す時刻で測る。日次の欠損日付はunknown。
     if latest_data_date in (None, "") and dataset not in ("core_stocks", "yutai_benefits"):
         return None
     base = _base_datetime(lag_days, latest_data_date, source_epoch, market)
