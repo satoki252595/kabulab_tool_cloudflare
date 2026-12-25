@@ -177,6 +177,8 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "CashFlowsFromUsedInOperatingActivitiesUSGAAPSummaryOfBusinessResults",
         "CashFlowsFromOperatingActivitiesIFRS",
         "CashFlowsFromOperatingActivitiesUS",
+        # 国際基準の計算書の本表 (jpigp_cor)。第1・第3四半期の短信は、CF がここにしか無い。
+        "NetCashProvidedByUsedInOperatingActivitiesIFRS",
     ),
     "cf_investing": (
         "CashFlowsFromInvestingActivities",
@@ -191,6 +193,7 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "CashFlowsFromUsedInInvestingActivitiesUSGAAPSummaryOfBusinessResults",
         "CashFlowsFromInvestingActivitiesIFRS",
         "CashFlowsFromInvestingActivitiesUS",
+        "NetCashProvidedByUsedInInvestingActivitiesIFRS",
     ),
     "cf_financing": (
         "CashFlowsFromFinancingActivities",
@@ -200,6 +203,7 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         "CashFlowsFromUsedInFinancingActivitiesUSGAAPSummaryOfBusinessResults",
         "CashFlowsFromFinancingActivitiesIFRS",
         "CashFlowsFromFinancingActivitiesUS",
+        "NetCashProvidedByUsedInFinancingActivitiesIFRS",
     ),
     "dps": (
         "DividendPerShare",
@@ -208,6 +212,25 @@ ELEMENT_CANDIDATES: dict[str, tuple[str, ...]] = {
         # REIT の1口当たり分配金。利益超過分配金があれば、それを含む額を使う。
         "DistributionsPerUnitIncludingDistributionsInExcessOfProfitREIT",
         "DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT",
+    ),
+}
+
+# 連結財務諸表を作らない国際基準の会社だけが使う名前。利益も持分もすべて株主のものなので、
+# 全体の額をそのまま読む。連結の書類の ProfitLossIFRS は非支配株主の分を含むので使わない。
+_NON_CONSOLIDATED_IFRS_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "net_income": ("ProfitLossIFRS", "ProfitLossIFRSSummaryOfBusinessResults"),
+    # 以下は共通の名前が無く、会社ごとの項目 (2026-12-26 時点の4社の原本で確認)。
+    "bps": (
+        "TotalEquityPerShareIFRSSummaryOfBusinessResults",
+        "TotalEquityPerShareIFRSKeyFinancialData",
+    ),
+    "equity_ratio_pct": (
+        "EquityToAssetRatioIFRSSummaryOfBusinessResults2",
+        "EquityToAssetRatioIFRSKeyFinancialData",
+    ),
+    "roe_pct": (
+        "RateOfReturnOnEquityIFRSSummaryOfBusinessResults2",
+        "RateOfReturnOnEquity2IFRSKeyFinancialData",
     ),
 }
 
@@ -311,6 +334,16 @@ def _local_name(element: str) -> str:
     return element.rsplit(":", 1)[-1]
 
 
+def _element_standard(element: str) -> str:
+    """要素名が示す会計基準。基準名の無い要素は、日本基準か、基準によらない項目。"""
+    name = _local_name(element)
+    if "IFRS" in name:
+        return "IFRS"
+    if "USGAAP" in name or name.endswith("US"):
+        return "US-GAAP"
+    return "日本基準"
+
+
 def _is_forecast(context_ref: str) -> bool:
     return "Forecast" in context_ref
 
@@ -361,9 +394,14 @@ def _unit_allowed(unit: str, field: str) -> bool:
 def _pick_value(
     df: pd.DataFrame, candidates: tuple[str, ...], *, field: str,
     forecast: bool, next_year: bool = False, disclosure_type: str | None = None,
+    standard: str | None = None, both_standards: bool = False,
     diagnostic: dict | None = None,
 ) -> float | None:
-    """会社全体・円建て・適切な単位だけを選ぶ。多義的な数値は欠損にする。"""
+    """会社全体・円建て・適切な単位だけを選ぶ。多義的な数値は欠損にする。
+
+    standard は書類の会計基準。その基準の名前の値があれば、ほかの基準の値は使わない。
+    both_standards は、ほかの基準の業績も並んでいる書類。書類の基準の値が無ければ欠損にする。
+    """
     def finish(value, reason, status="null"):
         if diagnostic is not None:
             diagnostic.update(status="value" if value is not None else status, reason=reason)
@@ -378,12 +416,19 @@ def _pick_value(
         diagnostic["allowlisted_rows"] = len(df)
     if df.empty:
         return finish(None, "no_allowlisted_element_in_selected_scope")
+    company = df.apply(lambda row: _company_wide(row, field), axis=1)
+    unit = df["unit"].map(lambda unit: _unit_allowed(unit, field))
+    if standard is not None:
+        own = df["element"].map(_element_standard) == standard
+        current = df["context_ref"].map(_is_actual_current)
+        if both_standards or (own & company & unit & current).any():
+            df, company, unit = df[own], company[own], unit[own]
+        if df.empty:
+            return finish(None, "only_other_accounting_standard")
     interim_instant_present = (
         not forecast and disclosure_type == "中間" and field in ("bps", "equity_ratio_pct")
         and df["context_ref"].str.startswith("InterimInstant").any()
     )
-    company = df.apply(lambda row: _company_wide(row, field), axis=1)
-    unit = df["unit"].map(lambda unit: _unit_allowed(unit, field))
     if diagnostic is not None:
         diagnostic.update(company_wide_rows=int(company.sum()), allowed_unit_rows=int(unit.sum()))
     df = df[company & unit]
@@ -698,11 +743,26 @@ def tidy_to_financial_record(
                          fiscal_period_end=period, disclosure_type=dtype, consolidated=consolidated,
                          source_rows=len(tidy), consolidated_rows=len(scoped), actual_rows=len(actual))
 
+    # 国際基準へ移った年の有報には、同じ期の業績が国際基準と日本基準の両方で並ぶ。連結財務諸表を
+    # 作らない国際基準の会社は毎期そうなる。書類の会計基準の値だけを使い、1行に混ぜない。
+    # 経常利益は日本基準にしか無いので、あれば日本基準の業績も並んでいると分かる。
+    accounting_standard = derive_accounting_standard(tidy)
+    standard = (
+        accounting_standard if accounting_standard in ACCOUNTING_STANDARD_MAP.values() else None
+    )
+    both_standards = standard in ("IFRS", "US-GAAP") and _pick_value(
+        actual, ELEMENT_CANDIDATES["ordinary_income"], field="ordinary_income", forecast=False,
+        disclosure_type=dtype,
+    ) is not None
+
     values: dict[str, float | None] = {}
     for field, candidates in ELEMENT_CANDIDATES.items():
         if field == "dps":
             continue
+        if standard == "IFRS" and consolidated == "単体":
+            candidates += _NON_CONSOLIDATED_IFRS_CANDIDATES.get(field, ())
         num = _pick_value(actual, candidates, field=field, forecast=False, disclosure_type=dtype,
+                          standard=standard, both_standards=both_standards,
                           diagnostic=trace(field))
         if num is not None and field in _RATIO_FIELDS:
             num *= 100.0  # pure比率だけを%へ確定変換。perShare等の誤unitを採らない。
@@ -739,7 +799,7 @@ def tidy_to_financial_record(
         disclosure_type=dtype,
         provenance=provenance,
         consolidated=consolidated,
-        accounting_standard=derive_accounting_standard(tidy),
+        accounting_standard=accounting_standard,
         net_sales=values["net_sales"],
         operating_income=values["operating_income"],
         ordinary_income=values["ordinary_income"],
