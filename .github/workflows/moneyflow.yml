@@ -138,8 +138,10 @@ env:
   SOURCE_SELECTION: ${{ inputs.only }}
   DRY_RUN: ${{ inputs.dry_run }}
   TRADE_DATE: ${{ inputs.trade_date }}
-  SCHEDULED_DATE: ${{ inputs.scheduled_date }}
-  SCHEDULED_AT: ${{ inputs.scheduled_at }}
+  # 予定日時は独立起動 (only=independent) 専用。株価取込から連鎖したときは、親 (stock-sync) を起動した
+  # 予定日時が、ここで宣言していなくても inputs に混ざる。渡すとCLIが対象違いで止めるので外す。
+  SCHEDULED_DATE: ${{ inputs.only != 'sector-turnover' && inputs.scheduled_date || '' }}
+  SCHEDULED_AT: ${{ inputs.only != 'sector-turnover' && inputs.scheduled_at || '' }}
 
 jobs:
   # ponytail: shared cross-job budget未成立; 取得は直列。初回DB/schemaは単一CLIで準備する。
