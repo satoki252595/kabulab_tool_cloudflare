@@ -337,11 +337,13 @@ export function planSummaryImport(input: {
       reject("summary_item", itemIssues.join(","));
       continue;
     }
-    const plannedSource = result.estimatedValue !== null ? "company" : null;
+    // 額は共有判定が決める。書き手が空欄 (決められない) と答えても、判定が1つに決めた額は消さない。
+    const plannedValue = result.estimatedValue === null ? evaluated : result.estimatedValue;
+    const plannedSource = plannedValue !== null ? "company" : null;
     const alreadyApplied = row.ids.every(
       (_, i) =>
         row.summaries[i] === summary &&
-        row.values[i] === result.estimatedValue &&
+        row.values[i] === plannedValue &&
         row.sources[i] === plannedSource
     );
     if (alreadyApplied) {
@@ -349,8 +351,8 @@ export function planSummaryImport(input: {
       continue;
     }
     for (const prev of row.values) {
-      if (prev === result.estimatedValue) continue;
-      if (result.estimatedValue === null) valueChanges.toNull++;
+      if (prev === plannedValue) continue;
+      if (plannedValue === null) valueChanges.toNull++;
       else if (prev === null) valueChanges.fromNull++;
       else valueChanges.changed++;
     }
@@ -358,7 +360,7 @@ export function planSummaryImport(input: {
       taskId: result.taskId,
       ids: [...row.ids].sort((a, b) => a - b),
       shortSummary: summary,
-      estimatedValue: result.estimatedValue,
+      estimatedValue: plannedValue,
       estimateValueSource: plannedSource,
     });
   }
