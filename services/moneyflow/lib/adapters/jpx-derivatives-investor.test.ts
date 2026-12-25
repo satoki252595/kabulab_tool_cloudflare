@@ -528,6 +528,69 @@ describe("resolve()/fetch() (fetch スタブ・合成テストデータ)", () =>
     });
   });
 
+  describe("weekly: 一覧から消えた週を年のページから取り直す (合成ページ)", () => {
+    const DIR = "/markets/statistics-derivatives/sector";
+    const YEAR_URL = `https://www.jpx.co.jp${DIR}/00-archives-00.html`;
+    const PREVIOUS_YEAR_URL = `https://www.jpx.co.jp${DIR}/00-archives-01.html`;
+    const listing = (weeks: readonly string[], options: ReadonlyArray<readonly [string, string]>): string =>
+      `<select size="1" class="backnumber">${options.map(([file, label]) => `<option value="${DIR}/${file}">${label}</option>`).join("")}</select>` +
+      `<table class="overtable fixedhead"><tr><td>${weeks.map((w) => `<a href="${DIR}/t-att/Tousi_DV_W_${w}.csv" rel="external"><img alt="icon-csv" /></a>`).join("")}</td></tr></table>`;
+    const key = (week: string): string => `jpx-derivatives-investor-weekly-${week}`;
+    const THIS_YEAR = [["index.html", "最新"], ["00-archives-00.html", "2026年"], ["00-archives-01.html", "2025年"]] as const;
+    const LISTED = ["20260907_20260911", "20260831_20260904"]; // W37, W36
+    // 年のページ: 一覧と同じ2週 + W35〜W32
+    const YEAR = [...LISTED, "20260824_20260828", "20260817_20260821", "20260810_20260814", "20260803_20260807"];
+
+    it("手動実行は、保管済みの最も古い週より新しい欠けだけを足す (収集を始める前の週は足さない)", async () => {
+      const calls = stubFetch({ [SECTOR_INDEX_URL]: listing(LISTED, THIS_YEAR), [YEAR_URL]: listing(YEAR, THIS_YEAR) });
+      archivedKeys = [key("2026-W36"), key("2026-W34")];
+      const resolved = await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT);
+      expect(resolved.key).toBe(key("2026-W37"));
+      expect((resolved.rest ?? []).map((b) => b.key)).toEqual([key("2026-W35")]);
+      expect(calls).toEqual([SECTOR_INDEX_URL, YEAR_URL]);
+    });
+
+    it("保管が1件も無ければ、足すのは一覧に載る週だけ (年のページの古い週を取り損ねとみなさない)", async () => {
+      stubFetch({ [SECTOR_INDEX_URL]: listing(LISTED, THIS_YEAR), [YEAR_URL]: listing(YEAR, THIS_YEAR) });
+      const resolved = await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT);
+      expect((resolved.rest ?? []).map((b) => b.key)).toEqual([key("2026-W36")]);
+    });
+
+    it("定時実行と dry-run は年のページを読まない", async () => {
+      const calls = stubFetch({ [SECTOR_INDEX_URL]: listing(LISTED, THIS_YEAR) });
+      await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT, false, Date.now() + 60_000);
+      await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT, true);
+      expect(calls).toEqual([SECTOR_INDEX_URL, SECTOR_INDEX_URL]);
+    });
+
+    it("年初は前の年のページも読み、今年のページがまだ無ければその旨を残して続ける", async () => {
+      const january = [["index.html", "最新"], ["00-archives-01.html", "2026年"]] as const;
+      const calls = stubFetch({
+        [SECTOR_INDEX_URL]: listing(["20270104_20270108", "20261221_20261225"], january),
+        [PREVIOUS_YEAR_URL]: listing(["20261221_20261225", "20261214_20261218", "20261207_20261211"], january),
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      archivedKeys = [key("2026-W52"), key("2026-W50")];
+      const resolved = await jpxDerivativesInvestorWeeklySpec.resolve(new Date("2027-01-14T07:00:00Z"));
+      expect(resolved.key).toBe(key("2027-W01"));
+      expect((resolved.rest ?? []).map((b) => b.key)).toEqual([key("2026-W51")]);
+      expect(calls).toEqual([SECTOR_INDEX_URL, PREVIOUS_YEAR_URL]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("2027年のページが無く"));
+      warn.mockRestore();
+    });
+
+    it("保管の照会は40件ずつに分ける", async () => {
+      const start = Date.UTC(2026, 8, 7);
+      const weeks = Array.from({ length: 45 }, (_, i) => {
+        const day = (offset: number): string => new Date(start - (i * 7 - offset) * 86_400_000).toISOString().slice(0, 10).replaceAll("-", "");
+        return `${day(0)}_${day(4)}`;
+      });
+      stubFetch({ [SECTOR_INDEX_URL]: listing(weeks.slice(0, 2), THIS_YEAR), [YEAR_URL]: listing(weeks, THIS_YEAR) });
+      await jpxDerivativesInvestorWeeklySpec.resolve(FETCHED_AT);
+      expect(backupRows.mock.calls.map(([, keys]) => keys.length)).toEqual([40, 4]);
+    });
+  });
+
   it("dry-run は Notion を読まず、最新の週だけを対象にする", async () => {
     stubFetch({ [SECTOR_INDEX_URL]: SYNTH_INDEX_HTML, ...oiIndexRoutes(synthOiXlsx(OI_PRODUCTS)) });
     for (const spec of JPX_DERIVATIVES_INVESTOR_SPECS) {
