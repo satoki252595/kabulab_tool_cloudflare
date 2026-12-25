@@ -531,7 +531,7 @@ def test_verified_repair_clears_wrong_values_and_protects_newer_disclosure():
         conn.execute(reparse._repair_sql(), [json.dumps([{"new": correct_row, "old": before}])])
     assert conn.execute("SELECT net_sales,dps_actual,doc_id,license_tag,raw_sha256 "
                         "FROM jss_financials").fetchone() == (
-        547_779_000_000, None, "S100YNQJ", "factual-cite", "a" * 64,
+        547_779_000_000, None, "S100YNQJ", "commercial-ok", "a" * 64,
     )
     newer = replace(original, disclosed_at=original.disclosed_at + timedelta(days=1),
                     net_sales=original.net_sales + 1)

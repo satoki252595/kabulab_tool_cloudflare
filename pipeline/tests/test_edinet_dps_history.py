@@ -27,7 +27,6 @@ TARGET = {
     "fiscal_period_end": "2026-03-31",
     "consolidated": "単体",
     "disclosed_at": 1796000000,
-    "license_tag": "commercial-ok",
     "stock_id": 42,
     "data_date": "2026-06-25",
 }

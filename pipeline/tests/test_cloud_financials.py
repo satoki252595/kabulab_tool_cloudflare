@@ -8,7 +8,7 @@
 守るべき不変条件:
 - 連結行と単体行が**共存する**（旧 PK の後勝ちの回帰テスト）
 - 訂正の未取得項目もNULLとしてNotion正本へ一致する
-- 緩いライセンスタグが厳しいタグを洗わない
+- 公開区分は、行の値を持ってきた書類のものになる
 - 古い開示が新しい開示を巻き戻さない
 - `fin is None` のとき writer を呼ばない / dry-run で 1 文も書かない
 """
@@ -122,15 +122,8 @@ class TestColumns:
 
     def test_every_column_is_classified_exactly_once(self) -> None:
         """分類漏れの列は SET 句から落ちて「永久に更新されない列」になる。"""
-        classified = (
-            set(S.FINANCIALS_PK)
-            | set(F.OVERWRITE_COLUMNS)
-            | {F.LICENSE_COLUMN}
-        )
-        assert classified == set(F.COLUMNS)
-        assert len(S.FINANCIALS_PK) + len(
-            F.OVERWRITE_COLUMNS
-        ) + 1 == len(F.COLUMNS)
+        assert set(S.FINANCIALS_PK) | set(F.OVERWRITE_COLUMNS) == set(F.COLUMNS)
+        assert len(S.FINANCIALS_PK) + len(F.OVERWRITE_COLUMNS) == len(F.COLUMNS)
 
     def test_roe_and_roa_are_carried_as_columns_even_though_always_none(self) -> None:
         assert "roe_pct" in F.COLUMNS
@@ -155,25 +148,6 @@ class TestSql:
         assert "net_sales = excluded.net_sales" in sql
         assert "eps = excluded.eps" in sql
         assert "COALESCE" not in sql
-
-    def test_guard_prevents_an_older_disclosure_from_winning(self) -> None:
-        sql = F.build_upsert_sql(1)
-        assert (
-            "WHERE excluded.disclosed_at >= jss_financials.disclosed_at"
-            " OR jss_financials.disclosed_at IS NULL" in sql
-        )
-
-    def test_license_tag_is_not_a_plain_overwrite(self) -> None:
-        sql = F.build_upsert_sql(1)
-        assert "license_tag = excluded.license_tag," not in sql
-        assert "CASE excluded.license_tag" in sql
-
-    def test_unknown_license_tag_ranks_as_the_strictest(self) -> None:
-        """未知のタグを緩い側へ倒すと公開フィルタを素通りする。"""
-        from jp_stock_pipeline.licensing import strictness_rank_sql
-
-        expression = strictness_rank_sql("x")
-        assert "ELSE 3 END" in expression
 
     def test_zero_rows_is_rejected(self) -> None:
         with pytest.raises(D1Error):
@@ -366,7 +340,7 @@ def _dividend_from_next_annual_report(store: FakeStore, value: float) -> None:
     _apply_history(
         store,
         {
-            "code": "7203", "stock_id": 11, "doc_id": "S100NEXT", "license_tag": "commercial-ok",
+            "code": "7203", "stock_id": 11, "doc_id": "S100NEXT",
             "disclosed_at": int(NEXT_YEAR.timestamp()), "data_date": "2027-06-25",
         },
         [{"fiscal_period_end": date(2026, 3, 31), "consolidated": "単体", "value": value}],
@@ -403,45 +377,6 @@ class TestDividendOnlyRow:
         _write(store, _record(net_sales=1000.0, dps_actual=50.0))
         (row,) = store.fin_rows()
         assert (row["net_sales"], row["dps_actual"], row["doc_id"]) == (None, 60.0, "S100BBBB")
-
-
-class TestLicenseTag:
-    def test_a_tdnet_correction_makes_the_row_stricter(self) -> None:
-        store = FakeStore()
-        _write(store, _record(net_sales=1000.0))
-        _write(
-            store,
-            _record(
-                net_sales=1100.0,
-                source=Source.TDNET,
-                license_tag=LicenseTag.FACTUAL_CITE,
-                disclosed_at=datetime(2026, 7, 10, tzinfo=JST),
-            ),
-        )
-        assert store.fin_rows()[0]["license_tag"] == LicenseTag.FACTUAL_CITE.value
-
-    def test_an_edinet_write_does_not_launder_a_factual_cite_row(self) -> None:
-        """混在した行を commercial-ok に戻すと、公開面へ全量が出てしまう。"""
-        store = FakeStore()
-        _write(
-            store,
-            _record(
-                net_sales=1000.0,
-                source=Source.TDNET,
-                license_tag=LicenseTag.FACTUAL_CITE,
-            ),
-        )
-        _write(
-            store,
-            _record(
-                net_sales=1100.0,
-                disclosed_at=datetime(2026, 7, 10, tzinfo=JST),
-            ),
-        )
-        row = store.fin_rows()[0]
-        assert row["net_sales"] == 1100.0
-        assert row["license_tag"] == LicenseTag.FACTUAL_CITE.value
-        assert row["source"] == Source.EDINET.value  # 来歴は最後に書いた側
 
 
 class TestRowShape:

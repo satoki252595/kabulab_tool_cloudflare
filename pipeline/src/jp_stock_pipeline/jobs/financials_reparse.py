@@ -14,8 +14,10 @@
   行は書かず、内容を出して失敗で知らせる。確かめたあと `--allow-replace` で書く。読み取りの
   不具合で、正しい値を一斉に消さないため。
 - 決算期・開示種別・連結単体が行と違う、読めない、信託の書類だった行も、書かずに知らせる。
-- 出典・公開区分・取得日時は行のものをそのまま使う。書き込みは開示日時を比べるので、
-  読み直しの間に新しい訂正が入っても巻き戻さない。
+- 出典と取得日時は行のものをそのまま使う。書き込みは開示日時を比べるので、読み直しの間に
+  新しい訂正が入っても巻き戻さない。
+- 公開区分は出典から決まる。行の印が違えば、値がすべて原本と同じだと確かめたうえで直す。
+  有報の値に替わった行に短信の印が残り、画面に出ない行があった（2026-12-26）。
 - 値が同じ行には書かない。何度動かしてもよい。
 """
 
@@ -42,7 +44,7 @@ from ..cloud_store.d1 import D1Store
 from ..cloud_store.pcloud import PCloudError, PCloudStore
 from ..cloud_store.r2 import R2Store
 from ..convert.xbrl_to_csv import edinet_csv_zip_to_tidy, xbrl_zip_to_tidy
-from ..licensing import LicenseTag
+from ..licensing import source_license
 from ..models import JST, ConvertStatus, FinancialSummaryRecord, Provenance, Source
 from ..notion import schema as S
 from ..notion import upsert
@@ -151,16 +153,21 @@ class Verdict:
 
     statement: dict[str, tuple] = field(default_factory=dict)
     forecast: dict[str, tuple] = field(default_factory=dict)
+    license_tag: dict[str, tuple] = field(default_factory=dict)
     problem: str | None = None
 
     @property
-    def changes(self) -> dict[str, tuple]:
+    def values(self) -> dict[str, tuple]:
         return {**self.statement, **{f"会社予想:{c}": v for c, v in self.forecast.items()}}
+
+    @property
+    def changes(self) -> dict[str, tuple]:
+        return {**self.values, **self.license_tag}
 
     @property
     def replaced(self) -> dict[str, tuple]:
         """空欄ではない値が、別の値か空欄になる列。"""
-        return {c: v for c, v in self.changes.items() if v[0] not in _BLANKS}
+        return {c: v for c, v in self.values.items() if v[0] not in _BLANKS}
 
 
 def load_items(store: D1Store) -> list[Item]:
@@ -211,7 +218,7 @@ def read_original(item: Item, original: Original | Exception) -> Reading:
             tidy, item.code,
             Provenance(
                 source=Source(row["source"]),
-                license_tag=LicenseTag(row["license_tag"]),
+                license_tag=source_license(Source(row["source"])),
                 data_date=date.fromisoformat(row["data_date"]) if row.get("data_date") else None,
                 fetched_at=datetime.fromtimestamp(row["fetched_at"], tz=JST),
                 raw_page_id=row.get("raw_page_id"),
@@ -244,6 +251,7 @@ def judge(item: Item, reading: Reading) -> Verdict:
     if reading.record is None:
         return Verdict(problem=reading.problem)
     statement: dict[str, tuple] = {}
+    license_tag: dict[str, tuple] = {}
     if item.statement is not None:
         read = dict(zip(financials.COLUMNS, financials.record_to_row(
             reading.record, stock_id=None, doc_id=item.doc_id, raw_sha256=item.raw_sha256,
@@ -251,6 +259,7 @@ def judge(item: Item, reading: Reading) -> Verdict:
         if key := _differences(item.statement, read, KEY_COLUMNS):
             return Verdict(problem=f"決算期・開示種別・連結単体が行と違う: {_describe(key)}")
         statement = _differences(item.statement, read, STATEMENT_COLUMNS)
+        license_tag = _differences(item.statement, read, ("license_tag",))
         if keeps_history_dividend(item, reading.record):
             statement.pop("dps_actual", None)
 
@@ -267,7 +276,7 @@ def judge(item: Item, reading: Reading) -> Verdict:
             )
         elif item.forecast is not None:
             return Verdict(problem="会社予想の行があるが、今の読み取りでは予想の項目が無い")
-    return Verdict(statement=statement, forecast=forecast)
+    return Verdict(statement=statement, forecast=forecast, license_tag=license_tag)
 
 
 def keeps_history_dividend(item: Item, record: FinancialSummaryRecord) -> bool:
@@ -347,7 +356,7 @@ def read_from_notion(ctx: JobContext, item: Item) -> Original:
             artifact = save_raw(
                 content, source=Source(row["source"]), datatype=datatype, scope=item.code,
                 data_date=date.fromisoformat(row["data_date"]), url=props[S.RAW_PROP_URL]["url"],
-                ext=name.rpartition(".")[2], license_tag=LicenseTag(row["license_tag"]),
+                ext=name.rpartition(".")[2], license_tag=source_license(Source(row["source"])),
                 base_dir=Path(folder), doc_id=item.doc_id,
             )
             artifact.fetched_at = datetime.fromtimestamp(row["fetched_at"], tz=JST)
@@ -397,7 +406,10 @@ class Run:
             self.counts["値が変わる"] += 1
             self.ctx.add_failure(item.label, f"既にある値が変わる: {_describe(verdict.changes)}")
             return
-        kind = "値を替えた" if verdict.replaced else "空欄を埋めた"
+        kind = (
+            "値を替えた" if verdict.replaced
+            else "空欄を埋めた" if verdict.values else "公開区分を直した"
+        )
         if verdict.replaced or self.ctx.settings.dry_run:
             logger.info("%s: %s: %s", kind, item.label, _describe(verdict.changes))
         self.columns.update(verdict.changes.keys())
@@ -418,7 +430,7 @@ class Run:
         ctx, record = self.ctx, reading.record
         assert record is not None
         document = {"doc_id": item.doc_id, "raw_sha256": item.raw_sha256}
-        if verdict.statement:
+        if verdict.statement or verdict.license_tag:
             if not ctx.persist(
                 record,
                 lambda: upsert.upsert_financial_summary(

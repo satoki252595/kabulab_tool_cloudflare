@@ -5,23 +5,26 @@
 Notion③と同じ完全置換で、NoneもNULLとして反映する。旧COALESCEは、正本で
 消えた値をD1に残し、現在の原本に無い数値を新しいsourceで表示する原因だった。
 疎な訂正原本でも未取得は未取得とし、以前の値で補わない。
-専用SQLは、開示日時ガードとlicense_tagの厳しい側を維持するために使う。
-未知のタグは最も厳しい扱いにする（fail-safe）。
+専用SQLは、どちらの書類の値を残すかの条件と、配当だけの行の扱いのために使う。
 
-## `disclosed_at` ガード
+公開区分 `license_tag` も、届いた書類のものに替える。行の値はすべてその書類のものなので、
+有報に替わった行に短信の印を残すと、公開してよい値が公開面から消える。2026-12-26 までは
+厳しい側の印を残しており、有報の値が入った本決算 563 行・中間 1,545 行が短信扱いのままで、
+335 社の最新の年度売上が画面に出ていなかった。
 
-`local_store/mappers.py` の `guard_column="disclosed_at"` と同じ条件
-（`excluded >= 既存` または既存が NULL）を `DO UPDATE ... WHERE` に付ける。
-古い開示の再取得が新しい訂正を巻き戻さないため。
+## どちらの書類の値を残すか
+
+`financial_precedence.replaces_sql` を `DO UPDATE ... WHERE` に付ける。EDINET の書類を短信より
+優先し、同じ出典どうしは新しい開示を残す。古い開示の再取得が新しい訂正を巻き戻さないため。
 
 例外は、後年の有報の「主要な経営指標等の推移」から作った1株配当だけの行
-（`jobs/edinet_dps_history.py`）。開示日時が後年の有報のものなので、日時だけで
+（`jobs/edinet_dps_history.py`）。開示日時が後年の有報のものなので、日時で
 比べると、後から届いたその期の有報を「古い開示」として退け、決算の値が永久に
-入らない。この行は日時に関係なく置き換え、届いた書類に配当が無いときだけ配当を残す。
+入らない。この行は出典と日時に関係なく置き換え、届いた書類に配当が無いときだけ配当を残す。
 同ジョブが既存の行に対して「空欄の配当だけを埋める」のと同じ結果になり、
 どちらが先に入っても行は変わらない。
 
-**ガードが効いて 1 行も更新されなくても SQLite はエラーを返さない。**
+**条件に合わず 1 行も更新されなくても SQLite はエラーを返さない。**
 したがって `write()` の戻り値は「投げたチャンクの行数」であり、実際に反映
 された行数ではない。鮮度の `row_or_object_count` へこの値を流してはいけない
 （実表を測る `jobs/freshness_probe.py` が唯一の観測者。writer の自己申告を
@@ -74,7 +77,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from ..licensing import stricter_tag_sql
+from ..financial_precedence import replaces_sql
 from ..notion.upsert import real_page_id
 from .d1 import MAX_BOUND_PARAMS, D1Error
 from .schema import FINANCIALS_PK
@@ -136,12 +139,6 @@ COLUMNS: tuple[str, ...] = (
     "raw_page_id",
 )
 
-# 厳しい側を残す列。
-LICENSE_COLUMN = "license_tag"
-
-# 巻き戻し防止に使う列。
-GUARD_COLUMN = "disclosed_at"
-
 # 後年の有報から作った、1株配当だけの行。その期の決算の値は 1 つも無い。
 DIVIDEND_ONLY_SQL = " AND ".join((
     f"{TABLE}.source = 'EDINET'",
@@ -149,18 +146,13 @@ DIVIDEND_ONLY_SQL = " AND ".join((
     f"{TABLE}.dps_actual IS NOT NULL",
     *(
         f"{TABLE}.{c} IS NULL"
-        for c in COLUMNS[COLUMNS.index("accounting_standard"):COLUMNS.index(GUARD_COLUMN)]
+        for c in COLUMNS[COLUMNS.index("accounting_standard"):COLUMNS.index("disclosed_at")]
         if c != "dps_actual"
     ),
 ))
 
-# 正本と同じ完全置換。PKと厳格license以外のNULLもそのまま反映する。
-OVERWRITE_COLUMNS: tuple[str, ...] = tuple(
-    c
-    for c in COLUMNS
-    if c not in FINANCIALS_PK
-    and c != LICENSE_COLUMN
-)
+# 正本と同じ完全置換。PK 以外は NULL もそのまま反映する。
+OVERWRITE_COLUMNS: tuple[str, ...] = tuple(c for c in COLUMNS if c not in FINANCIALS_PK)
 
 # `core_stocks.code` は UNIQUE 索引 (`core_stocks_code_unique`) があるので
 # 索引 1 エントリで解決でき、走査行は 1 行で済む。
@@ -195,18 +187,12 @@ def build_upsert_sql(row_count: int) -> str:
         f"AND {TABLE}.fetched_at > excluded.fetched_at THEN {TABLE}.fetched_at "
         "ELSE excluded.fetched_at END"
     )
-    assignments.append(
-        f"{LICENSE_COLUMN} = "
-        + stricter_tag_sql(f"excluded.{LICENSE_COLUMN}", f"{TABLE}.{LICENSE_COLUMN}")
-    )
     return (
         f"INSERT INTO {TABLE} ({', '.join(COLUMNS)})"
         f" VALUES {', '.join(placeholders for _ in range(row_count))}"
         f" ON CONFLICT ({', '.join(FINANCIALS_PK)}) DO UPDATE SET"
         f" {', '.join(assignments)}"
-        f" WHERE excluded.{GUARD_COLUMN} >= {TABLE}.{GUARD_COLUMN}"
-        f" OR {TABLE}.{GUARD_COLUMN} IS NULL"
-        f" OR ({DIVIDEND_ONLY_SQL})"
+        f" WHERE {replaces_sql(TABLE)} OR ({DIVIDEND_ONLY_SQL})"
     )
 
 
@@ -393,8 +379,6 @@ def count_rows(store: "D1Store") -> int | None:
 __all__ = [
     "COLUMNS",
     "DIVIDEND_ONLY_SQL",
-    "GUARD_COLUMN",
-    "LICENSE_COLUMN",
     "OVERWRITE_COLUMNS",
     "STOCK_ID_BATCH",
     "STOCK_ID_SQL",

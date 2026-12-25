@@ -2162,7 +2162,7 @@ read-merge-write（既存 JSON を GET → `date`/`ts`/`d` をキーにした Ma
 
 - `core_stocks` → `ON CONFLICT(code)`。**`id` を SET 句に絶対に入れない**。`TRUNCATE` / `DELETE` / `DROP` を発行しない（**14個**の子テーブル、うち cascade 11 本が消える）
 - `core_stock_financials` → `ON CONFLICT(stock_id)`
-- `jss_financials` → `ON CONFLICT(code, fiscal_period_end, disclosure_type, consolidated)`。Notion③と同じ完全置換で、値・来歴の `None` も `NULL` にする。疎な訂正原本でも以前の値を補わない。旧 `COALESCE` は原本で消えた値を新しいsourceへ混ぜるため廃止。`license_tag` は厳しい側を残す `CASE`、上書き可否は `WHERE excluded.disclosed_at >= jss_financials.disclosed_at OR jss_financials.disclosed_at IS NULL` のガードを維持する。ローカルfinancialsも同じ契約（実装は `cloud_store/financials.py` / `local_store/mappers.py`）。
+- `jss_financials` → `ON CONFLICT(code, fiscal_period_end, disclosure_type, consolidated)`。Notion③と同じ完全置換で、値・来歴の `None` も `NULL` にする。疎な訂正原本でも以前の値を補わない。旧 `COALESCE` は原本で消えた値を新しいsourceへ混ぜるため廃止。行の値は1つの書類だけから来るので、`license_tag` もその書類のものに替える（2026-12-26 までは厳しい側を残していて、有報の値が入った行に短信の印が残り、公開面に出なかった）。どちらの書類の値を残すかは、EDINETの書類を短信より優先し、同じ出典どうしは `disclosed_at` の新しい方（`financial_precedence.py`）。Notion③とローカルfinancialsも同じ契約（実装は `cloud_store/financials.py` / `local_store/mappers.py` / `notion/upsert.py`）。
 - `jss_raw_files` → `ON CONFLICT(sha256)`
 - `jss_supply_latest` → `ON CONFLICT(code, data_type)`
 - `yutai_benefits` → `ON CONFLICT(stock_id, item_name, record_month)`。保護4列を SET 句から除外

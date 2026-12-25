@@ -33,7 +33,8 @@ from ..cloud_store.d1 import D1Error, D1Store
 from ..collectors import edinet
 from ..convert import xbrl_to_csv
 from ..http import FetchError
-from ..models import JST, ConvertStatus, now_jst
+from ..licensing import source_license
+from ..models import JST, ConvertStatus, Source, now_jst
 from ..notion import file_upload
 from ..transform.normalize import extract_dps_history
 from .runner import JobContext, build_parser, main_exit, run_job
@@ -44,10 +45,11 @@ logger = logging.getLogger(__name__)
 JOB_NAME = "edinet_dps_history"
 MARKER_REASON = "dps_history_backfill"
 DEFAULT_LIMIT = 300
+_LICENSE_TAG = source_license(Source.EDINET).value
 
 _TARGETS_SQL = (
     "SELECT doc_id, code, fiscal_period_end, consolidated, disclosed_at,"
-    " license_tag, stock_id, data_date, raw_page_id"
+    " stock_id, data_date, raw_page_id"
     " FROM jss_financials"
     " WHERE source = 'EDINET' AND disclosure_type = '本決算'"
     " AND doc_id IS NOT NULL AND doc_id <> ''"
@@ -168,7 +170,7 @@ def _fact_rows(target: dict, history: list[dict], *, raw_sha256: str, fetched_at
         "disclosed_at": target["disclosed_at"],
         "raw_sha256": raw_sha256,
         "source": "EDINET",
-        "license_tag": target["license_tag"],
+        "license_tag": _LICENSE_TAG,
         "fetched_at": fetched_at,
     }
     rows = []
@@ -216,7 +218,7 @@ def _apply_history(store: D1Store, target: dict, history: list[dict], *,
         store.query(_INSERT_SQL, [
             target["code"], period, target["stock_id"], item["consolidated"],
             item["value"], target["disclosed_at"], target["doc_id"], raw_sha256,
-            target["license_tag"], target["data_date"], fetched_at, raw_page_id,
+            _LICENSE_TAG, target["data_date"], fetched_at, raw_page_id,
         ])
         inserted += 1
     return filled, inserted

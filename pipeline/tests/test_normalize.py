@@ -271,6 +271,27 @@ def test_損益計算書が独自の項目名でも経常利益を指標の表�
     assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).ordinary_income == 50.0
 
 
+@pytest.mark.parametrize("element", [
+    "BasicEarningsPerShareSummaryOfBusinessResults",
+    "BasicEarningsLossPerShareKeyFinancialData",
+    "BasicInterimFullYearEarningsOrInterimLossPerShare",
+])
+def test_会社独自の項目名の1株利益を読む(element) -> None:
+    now = {"context_ref": "CurrentYearDuration", "consolidated": "連結"}
+    before = {"context_ref": "Prior1YearDuration", "consolidated": "連結"}
+    own = f"jpcrp030000-asr_E00001-000:{element}"
+    rows = [
+        {"element": "NetIncome", "value": "7"} | now,
+        {"element": "CurrentPeriodEndDateDEI", "value": "2026-03-31"},
+        {"element": own, "value": "40.5"} | before,
+        {"element": own, "value": "-50.5"} | now,
+    ]
+    assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).eps == -50.5
+    # 公式の項目名があれば、そちらを使う。
+    rows.append({"element": "BasicEarningsLossPerShareSummaryOfBusinessResults", "value": "9"} | now)
+    assert tidy_to_financial_record(tidy_frame(rows), "1001", prov()).eps == 9.0
+
+
 class TestRevenueUnderOtherNames:
     """損益計算書のいちばん上を「売上高」と呼ばない会社 (鉄道・証券・建設・REIT など)。"""
 
