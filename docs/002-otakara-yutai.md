@@ -385,6 +385,20 @@ fetch (`fetch-yutai-full.ts`) は掲載文・株数・権利月が一致する�
 `inArray` 副問合せだったが、現行は月次 rebuild が集計した `otakara_stock_scores` の
 `yutai_months` / `yutai_genre_ids` (昇順 JSON 配列) を `json_each` で引く
 (`hasYutaiMonth` / `hasYutaiGenre`。バインド変数 1 個)。
+
+**ジャンルと権利月を同時に絞るときだけは、優待の行を引く** (`hasYutaiGenreInMonth`。2026-12-26)。
+集計列は銘柄ごとの「月の集合」と「ジャンルの集合」なので、重ねるだけだと、3月がカタログギフトで
+9月が通販クーポンの会社が「カタログギフト × 9月」にも出る (2,929 組中 193 組)。副問合せはそのジャンルの
+行を 1 回だけ引き、実測は 1 クエリ 4,853〜5,399 rows_read で、集計列 2 つを引く形 (7,554〜9,072) より
+少ない。銘柄ごとに優待を引く相関 `EXISTS` にしてはいけない (160 万 rows_read になり、D1 全体が
+数秒間 429 を返した)。
+
+集計列は、優待が終わった銘柄の行にも前の値のまま残る (月次は優待のある銘柄だけを作り直す)。
+一覧は必ず `yutaiExistsCondition()` と組で使う。
+
+カードの一行サマリは 80 字で切るので、絞り込んだジャンル・権利月に当てはまる優待から書く
+(`matchingFirst`)。登録の順のままだと、2,128 組のうち 270 組で、そのジャンルの優待が見えなかった。
+
 実害は別のところにあった:
 
 - `limit` は既定 50・**上限 100 にクランプ**され、`offset` / `page` が無かった。
@@ -419,7 +433,7 @@ OFFSET にした。一方 COUNT を毎リクエスト打つと権利月フィル
 2. **参照しない JOIN は COUNT から落とす。** LEFT JOIN は行を減らさず、
    `otakara_stock_financials` / `otakara_stock_scores` の `stock_id` は UNIQUE なので
    行も増えない → 落とした `count(*)` と同値。財務列フィルタがあるときは financials を、
-   月・ジャンル条件があるときは (集計列が scores 上にあるため L-51 以降) scores を
+   月かジャンルの片方だけの条件があるときは (集計列が scores 上にあるため L-51 以降) scores を
    join し、その場合だけ `count(distinct stocks.id)` で数える。
 
 採らなかった案: 「先頭 N 件で打ち切って `N+` と表示」。母集団 1,616 / 権利月3月 848 件

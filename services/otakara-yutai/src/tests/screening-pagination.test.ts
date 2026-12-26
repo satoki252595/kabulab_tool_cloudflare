@@ -176,8 +176,12 @@ beforeAll(() => {
   }
 
   // 優待非対象 / 上場廃止 / 非普通株 / 未分類は母集団に入らない
-  insStock.run(900, "9000", "優待なし銘柄", "プライム", "小売業", 1, 0, "equity");
+  insStock.run(900, "9000", "優待が終わった銘柄", "プライム", "小売業", 1, 0, "equity");
   insStock.run(901, "9001", "上場廃止銘柄", "プライム", "小売業", 0, 1, "equity");
+  // 優待が終わった銘柄は優待の行だけが無くなり、スコアの行 (集計列) と利回りは前の値の
+  // まま残る (月次は優待のある銘柄だけを作り直す)。集計列だけで拾うと一覧に出る。
+  insScore.run(900, 99, 99, 99, "[9]", "[1]");
+  insFin.run(900, 1000, 15, 2.5, 3.5, 40, 1.2, "2026-09-01");
   // active かつ優待ありの非普通株と、instrument_type が NULL の行 (日次取込の対象外)。
   // 優待・財務・スコアを持たせ、しかもスコアを最高にしてある。絞り込みが外れたら
   // SSR の 1 ページ目とジャンルの 1 ページ目の先頭に並ぶので、「出ない」を検査できる。
@@ -275,10 +279,11 @@ describe("/api/screening の絞り込みと総件数", () => {
   });
 
   it("ジャンル ∩ 権利月を重ねても件数が合う", async () => {
-    // 集計のある偶数 i のうち food (id 2) かつ 3 月なのは 5 件 (L-51)。
+    // 両方を指定したときは優待の行を直接見るので、集計の無い奇数 i も数える。
+    // food (id 2) を 3 月にもらえるのは先頭の 10 件。
     const page = await screening("genre=food&month=3&limit=100&withTotal=1");
-    expect(page.total).toBe(MARCH_DOUBLE / 2);
-    expect(page.items).toHaveLength(MARCH_DOUBLE / 2);
+    expect(page.total).toBe(MARCH_DOUBLE);
+    expect(page.items).toHaveLength(MARCH_DOUBLE);
   });
 
   it("存在しないジャンルは空ページ + 総件数 0", async () => {
@@ -306,8 +311,8 @@ describe("/api/screening の絞り込みと総件数", () => {
 
     // /genres/:slug: 件数と 1 ページ目の行。quo の優待は 120 銘柄 + 非普通株 2 件に
     // あるが、ジャンル該当は scores の集計列を引く (L-51) ので、スコア行のある
-    // 偶数 i の 60 件だけが載る (本番は全件スコア行あり)。非普通株 2 件は集計列を
-    // 持っていても母集団で落ちる。
+    // 偶数 i の 60 件だけが載る (本番は全件スコア行あり)。非普通株 2 件と、優待が
+    // 終わった 1 件は、集計列を持っていても母集団で落ちる。
     const genre = await (await otakaraYutaiApp.request("/genres/quo", {}, { DB: d1 })).text();
     expect(genre).toContain(`(${TOTAL_STOCKS / 2}銘柄)`);
     for (const code of excluded) {
