@@ -26,6 +26,11 @@ const SERIES = new RegExp(String.raw`対象となる基準日\s*[(（]\s*${DATES
  * 「より実施」(始まりの日付) とは違い、次の回があるとは限らない。
  */
 const HELD = new RegExp(String.raw`※\s*(?:${DATES}\s*(?:実施)?|(?<month>[0-9]{4}\s*年\s*[0-9]{1,2}\s*月)実績)\s*[)）]?\s*$`);
+/**
+ * 受け取れる株主を、年つきの1つの日付だけで書いた行。「※2026年8月末現在、株主名簿に1,000株以上の保有がある株主。」
+ * 「・対象:2026年3月31日現在、1単元(100株)以上を所有の株主様本人」。毎年の優待なら「毎年8月末」のように年を付けずに書く。
+ */
+const HOLDERS = new RegExp(String.raw`^\s*[※・■]\s*(?:対象\s*[:：]\s*)?(${DATE})\s*現在、[^。\n]*株主(?:様|さま)?(?:本人)?。?\s*$`, "m");
 /** 次の回が決まっていない。「※2027年以降は、…実施を検討」「次回以降の…は内容や時期が未定」「今後の実施は未定」。 */
 const UNDECIDED = /年以降は[^。\n]*検討|次回以降[^。\n]*未定|今後の実施は未定/;
 
@@ -36,6 +41,8 @@ function limitedDates(description: string): { listed: string; last: boolean } | 
   if (limited !== null) return { listed: limited[1], last: false };
   const series = SERIES.exec(text);
   if (series !== null) return { listed: series[1], last: true };
+  const holders = HOLDERS.exec(text);
+  if (holders !== null) return { listed: holders[1], last: false };
   // 抽選は回ごとに行う日と賞品が決まるので、書かれた回だけの優待として扱う。
   const held = UNDECIDED.test(text) || title.includes("抽選") ? HELD.exec(title) : null;
   if (held === null) return null;
