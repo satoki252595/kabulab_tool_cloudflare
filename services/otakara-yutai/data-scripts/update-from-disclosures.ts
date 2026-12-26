@@ -238,6 +238,9 @@ export function buildDisclosureBatch(
     builders.push(db.update(yutaiBenefits).set({ recordDate: f.recordDate, updatedAt: now })
       .where(and(eq(yutaiBenefits.stockId, plan.stockId), eq(yutaiBenefits.id, f.id))));
   }
+  for (const { id, minShares } of plan.rescale) {
+    builders.push(db.update(yutaiBenefits).set({ minShares, updatedAt: now }).where(and(eq(yutaiBenefits.stockId, plan.stockId), eq(yutaiBenefits.id, id))));
+  }
   for (const row of plan.inserts) {
     builders.push(db.insert(yutaiBenefits).values({ stockId: plan.stockId, genreId: genreIdOf(genreIds, row.genre), description: row.description, shortSummary: row.shortSummary,
       publicFacts: row.publicFacts, minShares: row.minShares, recordMonth: row.recordMonth, recordDate: row.recordDate,
@@ -257,12 +260,13 @@ export function buildDisclosureBatch(
 /** 反映後の行が計画どおりか。残した行は 1 列も変わらず、足した行以外は増えていないことを確かめる。 */
 export function assertDisclosurePost(plans: readonly DisclosurePlan[], before: readonly BenefitRecord[], after: readonly BenefitRecord[]): void {
   for (const plan of plans) {
-    const removed = new Set(plan.removeIds), finish = new Map(plan.finish.map((f) => [f.id, f.recordDate]));
+    const removed = new Set(plan.removeIds);
+    const changed = new Map<number, Partial<BenefitRecord>>([...plan.finish.map((f) => [f.id, { recordDate: f.recordDate }] as const), ...plan.rescale.map((r) => [r.id, { minShares: r.minShares }] as const)]);
     const kept = before.filter((r) => r.stockId === plan.stockId && !removed.has(r.id));
     const current = after.filter((r) => r.stockId === plan.stockId);
     for (const row of kept) {
       const now = current.find((r) => r.id === row.id);
-      const expected = finish.has(row.id) ? { ...row, recordDate: finish.get(row.id)!, updatedAt: now?.updatedAt } : row;
+      const expected = changed.has(row.id) ? { ...row, ...changed.get(row.id), updatedAt: now?.updatedAt } : row;
       if (now === undefined || !isDeepStrictEqual(now, expected)) throw new Error(`${plan.stockCode}: 残すはずの行 ${row.id} が変わっています`);
     }
     const keptIds = new Set(kept.map((r) => r.id));
@@ -296,12 +300,12 @@ export function planAll(dir: string, asOf: string, codes?: readonly string[]) {
 function report({ plans, rejected, unanswered }: ReturnType<typeof planAll>): void {
   for (const { plan } of plans) {
     const outcomes = plan.reviews.map((r) => `${r.outcome}${r.recheckOn === null ? "" : `(${r.recheckOn}に再確認)`}`).join(", ");
-    console.info(`OK ${plan.stockCode} 追加${plan.inserts.length} 終了${plan.finish.length} 削除${plan.removeIds.length} [${outcomes}]`);
+    console.info(`OK ${plan.stockCode} 追加${plan.inserts.length} 終了${plan.finish.length} 削除${plan.removeIds.length} 株数の読み替え${plan.rescale.length} [${outcomes}]`);
     for (const note of plan.notes) console.info(`   要確認: ${note}`);
   }
   for (const r of rejected) console.info(`NG ${r.stockCode}\n${r.errors.map((e) => `   ${e}`).join("\n")}`);
   const sum = (pick: (plan: DisclosurePlan) => number) => plans.reduce((n, { plan }) => n + pick(plan), 0);
-  console.info(`合格 ${plans.length}社 / 不合格 ${rejected.length}社 / 結果なし ${unanswered.length}社 | 追加 ${sum((p) => p.inserts.length)}行 終了 ${sum((p) => p.finish.length)}行 削除 ${sum((p) => p.removeIds.length)}行`);
+  console.info(`合格 ${plans.length}社 / 不合格 ${rejected.length}社 / 結果なし ${unanswered.length}社 | 追加 ${sum((p) => p.inserts.length)}行 終了 ${sum((p) => p.finish.length)}行 削除 ${sum((p) => p.removeIds.length)}行 株数の読み替え ${sum((p) => p.rescale.length)}行`);
 }
 
 /** 作業場所に写しておく有価証券報告書。反映の直前に、同じ資料から作業を作り直して比べる。 */
@@ -332,7 +336,7 @@ async function execute(dir: string, planned: ReturnType<typeof planAll>, asOf: s
       return plans.map((plan) => ({ stockId: plan.stockId, statements: buildDisclosureBatch(db, plan, preimages.get(plan.stockId)!, genreIds) }));
     },
     assertPost: (after) => assertDisclosurePost(plans, before, after),
-    counts: { inserted: plans.reduce((n, p) => n + p.inserts.length, 0), removed: plans.reduce((n, p) => n + p.removeIds.length, 0) },
+    counts: { inserted: plans.reduce((n, p) => n + p.inserts.length, 0), removed: plans.reduce((n, p) => n + p.removeIds.length, 0), rescaled: plans.reduce((n, p) => n + p.rescale.length, 0) },
   });
 }
 
