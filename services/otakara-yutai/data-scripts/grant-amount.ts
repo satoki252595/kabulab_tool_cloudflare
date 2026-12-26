@@ -4,7 +4,7 @@
  * 会社の表は、同じ1つの優待を「3,000円相当(500円券×6枚)」「2枚 ※1枚500円相当」のように
  * 単価・枚数・総額で書き分ける。単価だけを全体額として拾うと少なく、総額と単価を
  * 別々の優待と数えると「額が複数ある」として落ちる。ここでは次の2つだけを行う:
- *   - 書かれた総額と「単価×枚数」がぴったり一致するときに、総額1つへまとめる
+ *   - 書かれた総額と「単価×枚数」か「品ごとの額の合計」がぴったり一致するときに、総額1つへまとめる
  *   - 総額が書かれていないときに、同じ優待の単価と枚数を掛けた額へ置き換える
  *     (「3,500円相当の品の中から2商品を選択」の、品の額と選べる数も同じ)
  * 推定・端数・概算は扱わない。一致しない表記は触らず、後段の判定 (額が複数・単価のみ) に
@@ -23,6 +23,10 @@ const COUNT = String.raw`([0-9][0-9,]*)\s*(${COUNTER})(?:分(?!割))?`;
 const PRODUCT = String.raw`(?<!(?:当たり|あたり|当り|につき)\s*)${YEN}(?:(?:${TICKET}|相当|分)?${TAX}\s*${TIMES}\s*|${TICKET}\s*|相当\s?(?=[0-9][0-9,]*\s*点))${COUNT}(?!\s*(?:当たり|あたり|当り|につき|ごと|毎|綴|入|組))`;
 const PRODUCTS = String.raw`${PRODUCT}(?:[\s、,+＋]+${PRODUCT})*`;
 const TOTAL = String.raw`(?:(?:合計|計)\s*)?${YEN}\s*(?:相当分|相当|分)`;
+
+const ITEM_WORTH = String.raw`${YEN}\s*(?:相当分|相当|分)`;
+/** 「A 2,500円相当とB 2,500円相当 合計5,000円相当」。品は別でも、会社が合計を書いていればその額を受け取る。 */
+const JOINED_ITEMS = String.raw`${ITEM_WORTH}(?:\s*(?:と|及び|および|並びに|ならびに|[+＋])[^\n。、0-9]{0,30}?${ITEM_WORTH})+`;
 
 /** 全角の数字と桁区切りだけを半角にする (文字数は変えない)。 */
 export function normalizeNumeric(s: string): string {
@@ -63,7 +67,12 @@ function mergeRestatedTotals(text: string): string {
       (whole: string, ...groups: (string | undefined)[]) => {
         const inner = groups[0]!, tail = whole.slice(inner.length), total = new RegExp(TOTAL).exec(tail)!;
         return merge(whole, inner, yen(total[1], total[2]));
-      });
+      })
+    .replace(new RegExp(String.raw`(${JOINED_ITEMS})\s*${OPEN}?\s*(?:合計|計)\s*(${ITEM_WORTH})\s*${CLOSE}?`, "g"), (whole: string, items: string, ...groups: (string | undefined)[]) => {
+      const amounts = (part: string): number[] => [...part.matchAll(new RegExp(ITEM_WORTH, "g"))].map((m) => yen(m[1], m[2]));
+      const total = amounts(groups[4]!)[0];
+      return amounts(items).reduce((sum, value) => sum + value, 0) === total ? worth(total) : whole;
+    });
   // 内訳として説明の済んだ券種の名前 (600円相当:3,000円以上の購入で1枚利用) は、別の優待ではない。
   return units.size === 0 ? merged : merged.replace(new RegExp(String.raw`${YEN}(?:相当|分|券)(?=\s*[:：])`, "g"),
     (whole: string, u: string, us: string | undefined) => units.has(yen(u, us)) ? "" : whole);
