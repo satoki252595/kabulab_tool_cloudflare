@@ -5,7 +5,7 @@
 タスクファイルがあれば作業できるように書いてあります。
 
 - 要約生成・書出し・取込は正常母集団（active かつ equity）の優待行を対象とする。母集団外の既存優待は全行退避に保持し、再生成・更新しない。
-- 契約の版: **`2026-12-26.18`**（`services/otakara-yutai/data-scripts/summary-contract.ts` の `SUMMARY_CONTRACT_VERSION`）
+- 契約の版: **`2026-12-26.19`**（`services/otakara-yutai/data-scripts/summary-contract.ts` の `SUMMARY_CONTRACT_VERSION`）
 
 武蔵野銀行8336の初回2026年9月30日は、通常3月とは別の実日付付き単発3段階です。固定公式全文3型・単一株数・9月・実日付`2026-09-30`だけを機械要約し、保有期間の定めなし・名簿条件、贈答/選択と共通預金/国内配送/分割条件を保持します。毎年9月へ変換せず、預金金利を換金せず全package額はNULL。現存3月訂正の受入後、専用の`--add-musashino-initial-event`で実日付付き3行を追加します。
 - 書き出し: `pnpm yutai:summary:export`（`--violations-only` で契約違反の既存要約だけ）
@@ -251,6 +251,8 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 
 **見出しの「A、またはB」は、株主が選べるという意味とは限りません。** 会社の優待には1つの見出しが付き、株数ごとの欄に実際にもらえる品が書かれます。見出しが「QUOカードまたは自社製品」でも、その株数の本文に `QUOカード 1,000円相当` としか無ければ、もらえるのはQUOカードだけです（`itemFixedByShares`）。この行では選択を求めず、「選択」「または」と書いた要約は `choice_condition_unfounded` ではじきます。通常の機械処理も、本文の品だけで `QUOカード 1,000円相当` と書きます。本文が量だけの行・品が2つ以上出る行・注記に選ぶ話やほかの品がある行・引き換えの行は、選べるかを決められないので、これまでどおり選択と読みます。
 
+**「選択」と書かれていなくても、株主が品を選ぶ優待は、選べることを書きます。** `お好みの品を1品` `好きな商品と交換` `対象商品より1点` `3種類から1点` `4,000点以上の商品の中から交換` `ギフトカードもしくは詰め合わせに引き換え` は、どれも選ぶ話です（2026-12-26 に、この言い方だけの23社・88組が画面で「選択の記載なし」になっていたのを直した）。会社が品を決める `自社ブランドの中から商品を進呈`、使える場所や枚数の `店頭もしくは電話` `1枚もしくは2枚`、見出しだけの `食事無料券、もしくはお米`（株数で品が変わる意味のことがある）は数えません。
+
 **掲載文に無い選択・抽選・応募を足しません。** 掲載文に選ぶ・抽選・申込にあたる言い方（`お好みの品` `抽せん` `専用サイトで登録` なども含む）が無いのに書いた要約は、`choice_condition_unfounded` / `lottery_condition_unfounded` / `application_condition_unfounded` ではじきます（2026-12-26 に、それまで照合していなかった1,944組を掲載文と1件ずつ照らし、選べない品を「選択」、抽選でない優待を「抽選」と書くなどの誤りが130組見つかった。数字の照合では見つからない）。「(おこめ券との選択は不可)」「(カタログを選べるのは、より多い株数から)」のように、この株数では選べないと分かる言い方は書けます。
 
 ## 6. `estimatedValue` の規則（円・正の整数・優待 1 単位あたり）
@@ -308,7 +310,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力（1 行、読みやすく改行しています）:
 
 ```json
-{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.18","reason":"missing","violations":[],
+{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.19","reason":"missing","violations":[],
  "stockCode":"9990","stockName":"架空ホールディングス",
  "description":"【1年未満】架空ギフトカタログ 2,000円相当\n【1年以上】架空ギフトカタログ 5,000円相当\n■贈呈時期\n毎年7月下旬に発送予定\n※保有株式数の確認は3月末時点","rowCount":2,"recipients":[{"minShares":100,"recordMonth":3,"recordDate":null},{"minShares":100,"recordMonth":9,"recordDate":null}]}
 ```
@@ -316,7 +318,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 出力:
 
 ```json
-{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.18","shortSummary":"保有期間に応じたカタログギフト","estimatedValue":null}
+{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.19","shortSummary":"保有期間に応じたカタログギフト","estimatedValue":null}
 ```
 
 ### 例 2: 割引券（金額は null）
@@ -324,7 +326,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力の `description`: `架空レストラン全店で使えるお食事代20%割引券を2枚\n※1回の会計につき1枚まで`
 
 ```json
-{"taskId":"fedcba9876543210","contractVersion":"2026-12-26.18","shortSummary":"食事代 20%割引券 2枚","estimatedValue":null}
+{"taskId":"fedcba9876543210","contractVersion":"2026-12-26.19","shortSummary":"食事代 20%割引券 2枚","estimatedValue":null}
 ```
 
 ### 例 3: 複数の選択肢から 1 つ
@@ -332,7 +334,7 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力の `description`: `次のいずれか1点\n①架空農園のお米 5kg\n②架空製菓の焼き菓子セット\n③寄付（架空財団へ1,000円）`
 
 ```json
-{"taskId":"00ff00ff00ff00ff","contractVersion":"2026-12-26.18","shortSummary":"お米 5kg (3点から選択)","estimatedValue":null}
+{"taskId":"00ff00ff00ff00ff","contractVersion":"2026-12-26.19","shortSummary":"お米 5kg (3点から選択)","estimatedValue":null}
 ```
 
 （お米 5kg は掲載文に金額が無いので `null`。相場を見積もって入れると取り込みではじかれる。）
@@ -342,16 +344,16 @@ nix develop --command pnpm yutai:summary:local --state-dir <私有state> --limit
 入力の `violations`: `["annotation","prose"]`、`description`: `架空トラベルの宿泊優待券 10,000円券×2枚\n■有効期限\n翌年6月末まで`
 
 ```json
-{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.18","shortSummary":"宿泊優待券 10,000円×2枚","estimatedValue":20000}
+{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.19","shortSummary":"宿泊優待券 10,000円×2枚","estimatedValue":20000}
 ```
 
 ### はじかれる出力の例
 
 ```json
-{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.18","shortSummary":"宿泊券をご利用いただけます。","estimatedValue":20000}
-{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.18","shortSummary":"宿泊優待券 ※有効期限あり","estimatedValue":20000}
-{"taskId":"fedcba9876543210","contractVersion":"2026-12-26.18","shortSummary":"食事代 20%割引券 2枚","estimatedValue":2000}
-{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.18","shortSummary":"カタログギフト 5,000円相当","estimatedValue":5000,"description":"…"}
+{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.19","shortSummary":"宿泊券をご利用いただけます。","estimatedValue":20000}
+{"taskId":"a1b2c3d4e5f60718","contractVersion":"2026-12-26.19","shortSummary":"宿泊優待券 ※有効期限あり","estimatedValue":20000}
+{"taskId":"fedcba9876543210","contractVersion":"2026-12-26.19","shortSummary":"食事代 20%割引券 2枚","estimatedValue":2000}
+{"taskId":"0123456789abcdef","contractVersion":"2026-12-26.19","shortSummary":"カタログギフト 5,000円相当","estimatedValue":5000,"description":"…"}
 ```
 
 1 行目は `prose`、2 行目は `annotation`、3 行目は割引を金額にしたので金額ガード、4 行目は余計なキーでスキーマ違反です。
