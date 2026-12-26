@@ -154,6 +154,14 @@ describe("normalizeTdnetItem — 符号化揺れ吸収・異常は null (ルー�
     expect(r).not.toBeNull();
     expect(r!.markets_string).toBeNull();
   });
+  it("表題と会社名の HTML エスケープは、元の文字に一度だけ戻す", () => {
+    const r = normalizeTdnetItem(
+      { ...flat, company_name: "A&amp;B", title: "決算説明会 Q&amp;A と &quot;補足&quot; &#039;一部&#39; &lt;訂正&gt; &amp;lt; R&D &copy;" },
+      "t"
+    );
+    expect(r!.company_name).toBe("A&B");
+    expect(r!.title).toBe(`決算説明会 Q&A と "補足" '一部' <訂正> &lt; R&D &copy;`);
+  });
   it("本質フィールド欠落は null を返す (バッチ全体を落とさない)", () => {
     const { title: _t, ...noTitle } = flat;
     expect(normalizeTdnetItem(noTitle, "t")).toBeNull();

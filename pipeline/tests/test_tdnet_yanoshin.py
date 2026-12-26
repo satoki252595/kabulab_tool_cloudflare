@@ -167,6 +167,19 @@ def test_parse_recent先頭レコードの具体値():
     assert len(rec.code) == 4
 
 
+def test_parse_題名のHTMLエスケープは元の文字に一度だけ戻す():
+    item = {
+        "id": "1",
+        "pubdate": "2026-10-01 10:00:00",
+        "company_code": "10010",
+        "title": " 説明会 Q&amp;A &quot;補足&quot; &#039;一部&#39; &lt;訂正&gt; &amp;lt; R&D &copy; ",
+        "document_url": "https://example.test/140120261001500001.pdf",
+        "url_xbrl": None,
+    }
+    [rec] = ty.parse_list_payload({"items": [item]}, fetched_at=now_jst())
+    assert rec.title == "説明会 Q&A \"補足\" '一部' <訂正> &lt; R&D &copy;"
+
+
 def test_parse_書類種別はclassify_titleと一致():
     payload = _load("tdnet/yanoshin_list_20260610.json")
     records = ty.parse_list_payload(payload, fetched_at=now_jst())
