@@ -1612,7 +1612,8 @@ const YUTAI_DISCLOSURE_LIMIT = 5;
 
 /**
  * 題名に「優待」を含む適時開示と、上の優待内容へ反映したかどうか。銘柄×公表日の索引で引く。
- * 起点より前の開示は掲載一覧に反映済みなので、読んだ記録があるものだけを出す。
+ * 起点より前の開示は掲載一覧に反映済みなので、読んだ記録があるものだけを出す。題名に「優待」が
+ * 無い開示は、読んで優待に関わると分かったものだけを出す。
  */
 async function loadYutaiDisclosures(db: Database, stockId: number) {
   return db.select({
@@ -1624,8 +1625,10 @@ async function loadYutaiDisclosures(db: Database, stockId: number) {
     recheckOn: yutaiDisclosureReviews.recheckOn,
   }).from(disclosures)
     .leftJoin(yutaiDisclosureReviews, eq(yutaiDisclosureReviews.tdnetId, disclosures.tdnetId))
-    .where(and(eq(disclosures.stockId, stockId), like(disclosures.title, "%優待%"),
-      or(gte(disclosures.pubdate, disclosureBaseline()), isNotNull(yutaiDisclosureReviews.tdnetId))))
+    .where(and(eq(disclosures.stockId, stockId), or(
+      and(like(disclosures.title, "%優待%"), or(gte(disclosures.pubdate, disclosureBaseline()), isNotNull(yutaiDisclosureReviews.tdnetId))),
+      inArray(yutaiDisclosureReviews.outcome, ["reflected", "held"]),
+    )))
     .orderBy(desc(disclosures.pubdate))
     .limit(YUTAI_DISCLOSURE_LIMIT);
 }
