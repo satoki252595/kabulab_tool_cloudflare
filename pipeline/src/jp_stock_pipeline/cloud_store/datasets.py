@@ -258,7 +258,9 @@ DATASET_SOURCES: tuple[DatasetSource, ...] = (
             " ELSE unixepoch(r.recheck_on, '-9 hours') END)"
             " FROM ir_disclosures d JOIN core_stocks c ON c.id = d.stock_id"
             " LEFT JOIN yutai_disclosure_reviews r ON r.tdnet_id = d.tdnet_id"
-            " WHERE d.title LIKE '%優待%' AND c.is_active = 1 AND c.instrument_type = 'equity'"
+            " WHERE (d.title LIKE '%優待%' OR d.tdnet_id IN"
+            " (SELECT tdnet_id FROM yutai_disclosure_reviews WHERE recheck_on IS NOT NULL))"
+            " AND c.is_active = 1 AND c.instrument_type = 'equity'"
             " AND ((r.tdnet_id IS NULL AND d.pubdate >= unixepoch('2026-10-01', '-9 hours'))"
             " OR r.recheck_on <= date('now', '+9 hours'))),"
             " (SELECT MAX(pubdate) FROM ir_disclosures)) AS source_epoch,"
@@ -272,6 +274,7 @@ DATASET_SOURCES: tuple[DatasetSource, ...] = (
             "掲載一覧の取得日では測らない: 掲載サイトは2026-11から自動取得を拒み、直せない赤になる。"
             "2026-10-01より前の開示は掲載一覧に反映済み（TSのDISCLOSURE_BASELINE_DATEと同じ日）なので、"
             "読んだ記録に確認し直す日があるものだけを見る。"
+            "題名に「優待」が無い開示は、本文を探す pnpm yutai:disclosure が見つけて読んだ後だけ、確認し直す日を見る。"
             "読むのは pnpm yutai:disclosure。件数はactive普通株の全行。みんかぶ由来の行を含みpersonal-only"
         ),
     ),

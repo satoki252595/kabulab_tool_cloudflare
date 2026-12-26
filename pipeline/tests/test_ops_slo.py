@@ -801,13 +801,15 @@ class TestFreshnessProbe:
         store.query("INSERT INTO yutai_disclosure_reviews VALUES ('unread', '2999-01-01'), ('newer', NULL)")
         assert self._yutai(store)["source_epoch"] == latest, "読み残しが無ければ最後に取り込んだ開示の時刻"
 
-    def test_確認し直す日が来た優待の開示は読み残しに戻る(self) -> None:
+    @pytest.mark.parametrize("title", ["株主優待制度の変更", "剰余金の配当に関するお知らせ"])
+    def test_確認し直す日が来た優待の開示は読み残しに戻る(self, title) -> None:
+        """題名に「優待」が無い開示も、本文を読んで確認し直す日を残してあれば戻す。"""
         store = _FakeStore()
         latest = int(datetime.now(UTC).timestamp()) - 3600
         self._seed_all(store, prices_fetched_at=latest)
         store.query(
-            "INSERT INTO ir_disclosures (tdnet_id, stock_id, title, pubdate) VALUES ('held', 1, '株主優待制度の変更', ?)",
-            [latest - 60],
+            "INSERT INTO ir_disclosures (tdnet_id, stock_id, title, pubdate) VALUES ('held', 1, ?, ?)",
+            [title, latest - 60],
         )
         due = _jst_today() - timedelta(days=3)
         store.query("INSERT INTO yutai_disclosure_reviews VALUES ('held', ?)", [due.isoformat()])
