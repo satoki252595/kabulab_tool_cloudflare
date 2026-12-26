@@ -46,6 +46,16 @@ IFRSの主要経営指標に掲載された営業CF・財務CF・ROEも、当期
 
 同じ決算の有報・半期報告書（EDINET）と短信（TDnet）は、同じ1行へ書く。EDINETの書類の値を優先し、短信の訂正版があとから出ても置き換えない。同じ出典どうしは新しい開示を残す（`financial_precedence.py`）。公開区分（`license_tag`）は、その行の値を持ってきた書類のものになる。
 
+### 有価証券報告書から「株主に対する特典」を取り出す
+
+002 お宝優待が、適時開示に出ない優待の変更を拾うために使う。上場中の会社の最新と1期前の報告書を
+保管先から読み、SHA-256が台帳と一致したものだけを1社1行のJSONで書き出す。D1と保管先は読むだけで、
+EDINETへの通信は無い。続きの手順は skill `yutai-disclosure-update`。
+
+```bash
+nix develop -c uv run --env-file .env --project pipeline python pipeline/scripts/export_yutai_annual_reports.py --out /tmp/yutai/reports.jsonl
+```
+
 ### 原本から財務の期末・連結区分・中間期を再検証
 
 2026-09-28 に、年度末 DEI を四半期末として使う経路、配当/メタ情報の既定連結が

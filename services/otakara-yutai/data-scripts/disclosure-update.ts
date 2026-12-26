@@ -1,9 +1,10 @@
 /**
- * 会社の適時開示から株主優待の行を直すときの、検証と計画 (純関数だけ。D1・Notion・ファイルに
- * 触らない)。
+ * 会社の適時開示と有価証券報告書から株主優待の行を直すときの、検証と計画 (純関数だけ。D1・
+ * Notion・ファイルに触らない)。
  *
  * 背景: 掲載一覧サイトは 2026-11 から自動取得を拒む (HTTP 405)。それ以後の新設・変更・廃止は、
- * 毎日保存している適時開示の本文 (`ir_disclosure_texts`) を読んで反映する。
+ * 毎日保存している適時開示の本文 (`ir_disclosure_texts`) を読んで反映する。適時開示に出ない
+ * 小さな変更は、有価証券報告書の「株主に対する特典」(`annual-reports.ts`) で拾う。
  *
  * 役割の分け方:
  * - 読む: 外部の読み手 (LLM) が、開示ごとに「何を・何株で・いつから」を JSON に書く。
@@ -18,7 +19,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { isRecordDate } from "../src/record-date.js";
 import type { DisclosureOutcome } from "../src/disclosure-review.js";
-import type { DisclosureBenefitFacts } from "../src/public-facts.js";
+import { EDINET_DOC_ID, type DisclosureBenefitFacts, type DisclosureBenefitSource } from "../src/public-facts.js";
 import { disclosureGenre } from "./benefit-genre.js";
 import { headedDescription } from "./estimated-value-guard.js";
 import { YUTAI_GENRES, type GenreSlug } from "./genres.js";
@@ -27,7 +28,7 @@ import { checkSummary, formatViolations, isSummaryNumbersGrounded, isSummaryPerc
 import { summaryItemIssues } from "./summary-items.js";
 
 /** 読み方の仕様と検証の版。結果ファイルの版が違えばはじく。 */
-export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.4";
+export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.5";
 
 /** 1 行の中で離れた箇所を並べるときの区切り。 */
 export const FRAGMENT_SEPARATOR = "｜";
@@ -40,19 +41,23 @@ export const DisclosureTask = z.strictObject({
   taskId: z.string().regex(/^[0-9a-f]{16}$/),
   contractVersion: z.literal(DISCLOSURE_CONTRACT_VERSION),
   asOf: CalendarDate,
-  /** まだ読んでいない開示を探した起点。反映の直前に、同じ範囲で読み直すために持つ。 */
+  /** 開示を探した起点。適時開示の作業では、反映の直前に同じ範囲で読み直すために使う。 */
   since: z.iso.datetime(),
   stockId: z.number().int().positive(),
   stockCode: z.string(),
   stockName: z.string(),
+  /** 読む資料。適時開示は会社の全件、有価証券報告書は 1 通だけ (混ぜない)。 */
   disclosures: z.array(z.strictObject({
-    tdnetId: z.string().regex(/^\d+$/),
+    /** 適時開示の番号。有価証券報告書は EDINET の書類管理番号。 */
+    tdnetId: z.string().regex(/^\d+$/).or(z.string().regex(EDINET_DOC_ID)),
     title: z.string(),
     publishedAt: z.string(),
     documentUrl: z.string(),
     textSha256: z.string().regex(/^[0-9a-f]{64}$/),
     text: z.string().min(1),
   })).min(1),
+  /** 1 期前の有価証券報告書の同じ欄。何が変わったかを見るためだけで、引用には使えない。 */
+  previousText: z.string().nullable(),
   rows: z.array(z.strictObject({
     id: z.number().int().positive(),
     genre: z.string(),
@@ -193,6 +198,15 @@ const withPointUnit = (text: string) => text.replace(/(?<=[0-9０-９])\s*(?:pt|
 const HEADER_UNIT = /([0-9０-９]|円)［([^［］\s]{1,8})］/g;
 const FACE_AMOUNT_LINE = /金額|贈呈額|枚\s*[（(][0-9０-９,，\s]+円［分］/;
 
+/** 番号の形で、有価証券報告書を適時開示と見分ける。 */
+export const isAnnualReportId = (id: string) => EDINET_DOC_ID.test(id);
+
+/** 行に残す出典。 */
+function sourceOf({ tdnetId, publishedAt, documentUrl, textSha256 }: DisclosureTask["disclosures"][number]): DisclosureBenefitSource {
+  return isAnnualReportId(tdnetId) ? { kind: "edinet_annual_report", docId: tdnetId, publishedAt, documentUrl, textSha256 }
+    : { kind: "tdnet_disclosure", tdnetId, publishedAt, documentUrl, textSha256 };
+}
+
 /** 本文に、その文字が数字の途中から切れずにあるか。 */
 const mentions = (folded: FoldedText, part: string) => folded.some((text) => includesWhole(text, part));
 
@@ -244,6 +258,7 @@ export function planDisclosureUpdate(
     if (review.outcome !== "reflected" && acted) errors.push(`${at}: ${review.outcome} なのに、この開示を根拠に行を変えています`);
     if (review.outcome === "held" && review.recheckOn === null) errors.push(`${at}: held には次に確認する日 (recheckOn) が必要です`);
     if (review.outcome === "no_change" && review.recheckOn !== null) errors.push(`${at}: no_change に recheckOn は付けません`);
+    if (isAnnualReportId(review.tdnetId) && (review.outcome === "held" || review.recheckOn !== null)) errors.push(`${at}: 有価証券報告書は held にできず、recheckOn も付けません。行を変えないなら no_change にしてください`);
     if (review.recheckOn !== null && review.recheckOn <= asOf) errors.push(`${at}: recheckOn が ${asOf} より後ではありません`);
     if (review.recheckOn !== null && Number(review.recheckOn.slice(0, 4)) > Number(asOf.slice(0, 4)) + 3) errors.push(`${at}: recheckOn が先すぎます`);
   }
@@ -256,6 +271,7 @@ export function planDisclosureUpdate(
   for (const f of result.finish) {
     const row = rows.get(f.id), source = byTdnet.get(f.tdnetId), at = `終了する行 ${f.id}`;
     if (row === undefined || source === undefined) { errors.push(`${at}: 行か開示がありません`); continue; }
+    if (isAnnualReportId(f.tdnetId)) { errors.push(`${at}: 有価証券報告書だけでは finish にできません。廃止の発表を読んでください`); continue; }
     if (!isQuoted(source.folded, f.quote)) errors.push(`${at}: 引用が開示の本文にありません`);
     if (!mentionsYearMonth(source.folded, f.lastRecordDate)) notes.push(`${at}: 最後の基準日 ${f.lastRecordDate} の年月が本文にそのままの形で見つかりません`);
     if (row.recordDate !== null) errors.push(`${at}: すでに 1 回限りの行です`);
@@ -269,6 +285,7 @@ export function planDisclosureUpdate(
     const source = byTdnet.get(r.tdnetId);
     if (source === undefined) errors.push(`消す行 ${r.id}: 根拠の開示がありません`);
     else if (!isQuoted(source.folded, r.quote)) errors.push(`消す行 ${r.id}: 引用が開示の本文にありません`);
+    if (isAnnualReportId(r.tdnetId) && result.add.length === 0) notes.push(`消す行 ${r.id}: 有価証券報告書だけを根拠に、代わりの行なしで消します`);
   }
 
   // --- 追加する行 ---
@@ -300,7 +317,7 @@ export function planDisclosureUpdate(
     for (const s of add.schedule) {
       const month = Number(s.from.slice(5, 7));
       if (!mentions(source.folded, `${month}月`)) errors.push(`${at}: ${month}月 が開示の本文にありません`);
-      if (!mentionsYearMonth(source.folded, s.from)) notes.push(`${at}: 最初の基準日 ${s.from} の年月が本文にそのままの形で見つかりません`);
+      if (!isAnnualReportId(add.tdnetId) && !mentionsYearMonth(source.folded, s.from)) notes.push(`${at}: 最初の基準日 ${s.from} の年月が本文にそのままの形で見つかりません`);
       if (s.once && s.from < asOf) errors.push(`${at}: 基準日 ${s.from} が過ぎた 1 回限りの優待は追加しません`);
       const next = nextRecordDate(s.from, asOf);
       if (!s.once && s.from > next) errors.push(`${at}: 次の基準日 ${next} ではまだ始まっていません。held にしてください`);
@@ -336,8 +353,7 @@ export function planDisclosureUpdate(
     inserts.push({ tdnetId: draft.tdnetId, genre, minShares: draft.minShares, recordMonth: draft.recordMonth,
       recordDate: draft.recordDate, description: draft.description, shortSummary: draft.summary,
       estimatedValue,
-      publicFacts: buildDisclosureBenefitFacts({ code: task.stockCode, description: draft.description, context,
-        disclosure: { tdnetId: source.tdnetId, publishedAt: source.publishedAt, documentUrl: source.documentUrl, textSha256: source.textSha256 } }) });
+      publicFacts: buildDisclosureBenefitFacts({ code: task.stockCode, description: draft.description, context, source: sourceOf(source) }) });
   }
 
   if (errors.length > 0) return { ok: false, errors: [...new Set(errors)] };

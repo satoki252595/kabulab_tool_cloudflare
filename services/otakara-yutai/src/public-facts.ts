@@ -100,7 +100,7 @@ export type ListingBenefitSource = {
 };
 
 /** 会社の適時開示を読んだ行の出典。掲載サイトの情報ではないので、受信日時などは持たない。 */
-export type DisclosureBenefitSource = {
+export type TdnetBenefitSource = {
   kind: "tdnet_disclosure";
   tdnetId: string;
   /** 会社が公表した日時 (UTC ISO)。 */
@@ -110,6 +110,31 @@ export type DisclosureBenefitSource = {
   /** 読んだ本文 (`ir_disclosure_texts.text`) の全文 SHA。 */
   textSha256: string;
 };
+
+/** 有価証券報告書の「株主に対する特典」を読んだ行の出典。適時開示に出ない小さな変更はここにだけ載る。 */
+export type AnnualReportBenefitSource = {
+  kind: "edinet_annual_report";
+  /** EDINET の書類管理番号。 */
+  docId: string;
+  /** 会社が提出した日時 (UTC ISO)。 */
+  publishedAt: string;
+  /** EDINET の書類閲覧ページ (`edinetDocumentUrl`)。 */
+  documentUrl: string;
+  /** 読んだ本文 (「株主に対する特典」から後ろ) の全文 SHA。 */
+  textSha256: string;
+};
+
+/** 会社が公表した資料を読んだ行の出典。 */
+export type DisclosureBenefitSource = TdnetBenefitSource | AnnualReportBenefitSource;
+
+/** EDINET の書類管理番号の形。適時開示の番号 (数字だけ) と混ざらない。 */
+export const EDINET_DOC_ID = /^S1[0-9A-Z]{6}$/;
+
+/** 有価証券報告書を、だれでも読める EDINET の閲覧ページ。 */
+export function edinetDocumentUrl(docId: string): string {
+  if (!EDINET_DOC_ID.test(docId)) throw new Error("EDINET の書類管理番号ではありません");
+  return `https://disclosure2.edinet-fsa.go.jp/WZEK0040.aspx?${docId},,`;
+}
 
 type BenefitConditionFacts = {
   sourceGroup: string;
@@ -140,7 +165,7 @@ export type ListingBenefitFacts = BenefitConditionFacts & ({ version: 1 } | { ve
   source: ListingBenefitSource;
 };
 
-/** 会社の適時開示から作った行 (v8)。 */
+/** 会社の適時開示か有価証券報告書から作った行 (v8)。 */
 export type DisclosureBenefitFacts = BenefitConditionFacts & { version: 8; source: DisclosureBenefitSource };
 
 export type PublicBenefitFacts = ListingBenefitFacts | DisclosureBenefitFacts;
@@ -218,14 +243,23 @@ function hasValidConditionFacts(facts: Record<string, unknown>): facts is Record
 
 const CONDITION_KEYS = ["version", "sourceGroup", "holding", "holdingPeriods", "choice", "lottery", "application", "combination", "valueStatus", "qualifiedAmount", "valueReasons", "source"];
 
-/** 会社の適時開示が出典の行。原本の番号・会社・本文SHAが揃わなければ出典不明として止める。 */
+/** 原本の番号・会社・置き場所の組が正しいか。有価証券報告書は番号だけでは会社が分からないので、呼び出し側が確かめる。 */
+function isDisclosureDocument(source: Record<string, unknown>, code: string | undefined): boolean {
+  if (source.kind === "edinet_annual_report") {
+    return typeof source.docId === "string" && EDINET_DOC_ID.test(source.docId) && source.documentUrl === edinetDocumentUrl(source.docId);
+  }
+  const document = typeof source.documentUrl === "string" ? /^https:\/\/www2\.jpx\.co\.jp\/disc\/([0-9]{3}[0-9A-Z])0\/[0-9]{18}\.pdf$/.exec(source.documentUrl) : null;
+  return source.kind === "tdnet_disclosure" && typeof source.tdnetId === "string" && /^[0-9]+$/.test(source.tdnetId) &&
+    document !== null && (code === undefined || document[1] === code);
+}
+
+/** 会社の適時開示か有価証券報告書が出典の行。原本の番号・置き場所・本文SHAが揃わなければ出典不明として止める。 */
 function parseDisclosureFacts(raw: unknown, code: string | undefined): DisclosureBenefitFacts {
   const facts = record(raw, CONDITION_KEYS);
-  const source = record(facts.source, ["kind", "tdnetId", "publishedAt", "documentUrl", "textSha256"]);
-  const document = typeof source.documentUrl === "string" ? /^https:\/\/www2\.jpx\.co\.jp\/disc\/([0-9]{3}[0-9A-Z])0\/[0-9]{18}\.pdf$/.exec(source.documentUrl) : null;
-  if (!hasValidConditionFacts(facts) || source.kind !== "tdnet_disclosure" || typeof source.tdnetId !== "string" || !/^[0-9]+$/.test(source.tdnetId) ||
-      source.publishedAt === null || !iso(source.publishedAt) || typeof source.textSha256 !== "string" || !/^[0-9a-f]{64}$/.test(source.textSha256) ||
-      document === null || (code !== undefined && document[1] !== code)) throw new Error("適時開示を出典とする公開条件DTOの値が不正です");
+  const isAnnualReport = typeof facts.source === "object" && facts.source !== null && "docId" in facts.source;
+  const source = record(facts.source, ["kind", isAnnualReport ? "docId" : "tdnetId", "publishedAt", "documentUrl", "textSha256"]);
+  if (!hasValidConditionFacts(facts) || !isDisclosureDocument(source, code) || source.publishedAt === null || !iso(source.publishedAt) ||
+      typeof source.textSha256 !== "string" || !/^[0-9a-f]{64}$/.test(source.textSha256)) throw new Error("適時開示を出典とする公開条件DTOの値が不正です");
   return facts as unknown as DisclosureBenefitFacts;
 }
 
@@ -360,9 +394,9 @@ export function parsePublicBenefitFacts(value: unknown, code?: string): PublicBe
   return facts as unknown as ListingBenefitFacts;
 }
 
-/** 掲載サイトの行だけを扱う経路用。適時開示を出典とする行が混ざっていたら止める。 */
+/** 掲載サイトの行だけを扱う経路用。会社の公表資料を出典とする行が混ざっていたら止める。 */
 export function parseListingBenefitFacts(value: unknown, code?: string): ListingBenefitFacts | null {
   const facts = parsePublicBenefitFacts(value, code);
-  if (facts !== null && facts.version === 8) throw new Error("掲載サイトの行が必要ですが、適時開示を出典とする行です");
+  if (facts !== null && facts.version === 8) throw new Error("掲載サイトの行が必要ですが、会社の公表資料を出典とする行です");
   return facts;
 }

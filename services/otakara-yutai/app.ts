@@ -674,6 +674,7 @@ export const TIPS = {
   yutai_yield: "優待利回り。1年分の株主優待の推定価値が、投資額（株価×最低必要株数）の何%にあたるかを示します。例: 株価1,000円×100株=10万円の投資で年3,000円相当の優待なら3%。長く持つ人だけの上乗せや一回限りの優待は含めません。優待の金額を推定できない銘柄では「-」になります。",
   recorddate: "単発基準日。この日の株主だけが受け取れる内容です。一回限りの優待のほか、この日が最後の優待と、初回だけ条件が違う優待があります。翌年以降も同じ内容とは限らないため、年間の優待利回りには含めません。",
   disclosure: "適時開示。上場会社が、株主や投資家の判断に関わる決定をすぐに公表する資料です。優待の新設・変更・廃止もここで発表されます。",
+  annualReport: "有価証券報告書。上場会社が年に1回、事業や財務の内容をまとめて国に提出する書類です。株主優待の内容も「株主に対する特典」という欄に書かれます。",
   anytime: "決まった権利確定月がない優待です。受取条件は会社の発表で確認してください。受取回数が未確定なため、年間優待利回りには加算しません。",
   recordmonth: "権利確定月。この月の決まった日（基準日）に株主名簿に載っていると、株主優待がもらえます。基準日は月末の会社がほとんどですが、20日などの会社もあります（分かるものは日付まで表示）。買うのは基準日の2営業日前（権利付最終日）まで。基準日が休みの日なら、その前の営業日から数えます。",
   minshares: "最低必要株数。優待をもらうために最低限保有しなければならない株の数。通常100株単位です。",
@@ -972,7 +973,7 @@ function renderBenefitGroups(groups: GenreGroup[], closing: ClosingDay | null): 
     .join("");
 }
 
-/** 会社の適時開示を読んで作った行。何を出典に、どこまで確かめたかを、掲載サイトの行と分けて示す。 */
+/** 会社の適時開示か有価証券報告書を読んで作った行。何を出典に、どこまで確かめたかを、掲載サイトの行と分けて示す。 */
 function renderDisclosureFacts(facts: DisclosureBenefitFacts, amount: number | null): string {
   const holding = !facts.holding ? "記載なし（不要と確認したものではありません）"
     : facts.holdingPeriods.length > 0 ? `${facts.holdingPeriods.join("・")}の記載あり（数え方は会社の発表で確認してください）`
@@ -980,8 +981,10 @@ function renderDisclosureFacts(facts: DisclosureBenefitFacts, amount: number | n
   const combination = { allowed: "併用可の記載あり（対象は会社の発表で確認）", not_allowed: "併用不可の記載あり（対象は会社の発表で確認）", unverified: "併用可否の記載は確認できていません" }[facts.combination];
   const reasons = facts.valueStatus === "source_amount_qualified" && amount === null ? "金額の反映は未確認"
     : facts.valueReasons.map(reason => VALUE_REASON_LABELS[reason].replace("掲載文", "発表").replace("掲載額", "発表の金額").replace("掲載条件", "発表の条件")).join("・");
+  const published = formatJapaneseDate(japanDate(new Date(facts.source.publishedAt)));
+  const document = facts.source.kind === "edinet_annual_report" ? `${tip("annualReport", "有価証券報告書")}（${published}提出）` : `${tip("disclosure", "適時開示")}（${published}公表）`;
   return `<details><summary>適用条件・金額の根拠・出典</summary>
-    <p>出典: <a href="${h(facts.source.documentUrl)}" target="_blank" rel="noopener noreferrer">会社の${tip("disclosure", "適時開示")}（${formatJapaneseDate(japanDate(new Date(facts.source.publishedAt)))}公表）</a>。この発表を読んで作成しました。受け取れる条件や使い方は、必ず発表の原文で確かめてください。</p>
+    <p>出典: <a href="${h(facts.source.documentUrl)}" target="_blank" rel="noopener noreferrer">会社の${document}</a>。この発表を読んで作成しました。受け取れる条件や使い方は、必ず発表の原文で確かめてください。</p>
     <p>${termTip("期間・保有の記載", "株を持ち続ける期間などの条件です。長く持つ人だけが対象の優待もあります。")}: ${h(holding)}</p>
     <p>選択: ${facts.choice ? "選ぶ優待の記載あり（選択肢の金額は足せません）" : "記載なし"} / 抽選: ${facts.lottery ? "記載あり" : "記載なし"} / 申込・応募: ${facts.application ? "記載あり（会社の発表で確認してください）" : "記載なし"}</p>
     <p>${termTip("併用", "何を組み合わせて使えるかの条件です。")}: ${h(combination)}</p>
