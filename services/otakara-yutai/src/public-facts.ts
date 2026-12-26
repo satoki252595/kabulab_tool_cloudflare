@@ -20,7 +20,7 @@ export const VALUE_REASON_LABELS = {
   no_per_grant_face: "1回の受取額を確認できない",
   not_offered: "実施しない・実施未定の記載があるため未評価",
   per_share_step: "株数ごとの単価のため全受取額が未確定",
-  purchase_condition: "申込み・契約をした人だけの優待のため未評価",
+  purchase_condition: "申込み・契約・利用をした人だけの優待のため未評価",
   resale: "売却相場を優待額に代用しない",
   unit_partial: "単価だけでは全受取額を確認できない",
   unlinked_quantity: "1枚分の額か全体の額かを確認できない",
