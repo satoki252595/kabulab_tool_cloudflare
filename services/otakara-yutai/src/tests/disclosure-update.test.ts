@@ -129,7 +129,7 @@ describe("結果の検証", () => {
     ["株数", { minShares: 300 }, "300株 が開示の本文にありません"],
     ["権利月", { schedule: [{ from: "2027-09-30", once: false }] }, "9月 が開示の本文にありません"],
     ["要約の数字", { shortSummary: "半年以上の継続保有でQUOカード3万円分" }, "要約の数字か単位が lines にありません"],
-    ["要約の条件", { shortSummary: "QUOカード3,000円分" }, "要約に条件が抜けています"],
+    ["要約の条件", { shortSummary: "QUOカード3,000円分" }, "要約の条件 (選択・保有・抽選・申込) が lines と合いません"],
     ["要約の文体", { shortSummary: "半年以上の継続保有でQUOカード3,000円分がもらえます。" }, "要約の書き方"],
     ["要約の品名の抜け", { shortSummary: "半年以上の継続保有で3,000円分" }, "要約の品名か量が見出し・lines と合いません: item_missing"],
     ["要約の品名の取り違え", { shortSummary: "半年以上の継続保有でカタログギフト3,000円分" }, "item_ungrounded"],
@@ -602,7 +602,7 @@ describe("画面", () => {
   });
 
   it("金額が決まらない理由と条件を、会社の発表の言葉で示す", async () => {
-    const task = makeTask(), result = makeResult(task, { add: [makeAdd({ lines: ["200株以上 QUOカード 3,000円分 1,000株以上 QUOカード 11,000円分"], shortSummary: "QUOカード3,000円分または11,000円分" })] });
+    const task = makeTask(), result = makeResult(task, { add: [makeAdd({ lines: ["200株以上 QUOカード 3,000円分 1,000株以上 QUOカード 11,000円分"], shortSummary: "QUOカード3,000円分、11,000円分" })] });
     const outcome = planDisclosureUpdate(task, result, AS_OF);
     if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
     const facts = outcome.plan.inserts[0].publicFacts;

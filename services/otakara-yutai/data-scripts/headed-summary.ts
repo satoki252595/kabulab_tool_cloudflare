@@ -12,7 +12,7 @@
  * 抽選・申込・保有期間の条件や、受け取れる人を限る言葉があって説明文に書けていないときも null。
  */
 import { splitHeadedDescription } from "./estimated-value-guard.js";
-import { checkSummary, isSummaryNumbersGrounded, isSummaryPercentGrounded, isVerbatimCopy, missingSummaryConditions } from "./summary-contract.js";
+import { checkSummary, isSummaryNumbersGrounded, isSummaryPercentGrounded, isVerbatimCopy, itemFixedByShares, missingSummaryConditions } from "./summary-contract.js";
 
 const NUM = "(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)(?:\\.[0-9]+)?";
 /** 額・数量の 1 語。`円相当` は `円相当分` とも書かれる。 */
@@ -109,17 +109,35 @@ export function compileHeadedSummary(description: string): HeadedSummary | null 
     missingSummaryConditions(description, text).length > 0 ? null : { text, quantity: headed.quantity };
 }
 
+/**
+ * 品が株数で決まる行 (`QUOカードまたは自社製品` の `QUOカード 1,000円相当`) から、本文に書かれた品名を取り出し、
+ * 残りを量だけの行にする。品名は本文の書き方 (`オリジナルQUOカード`) のまま使う。行ごとに違えば null。
+ */
+function splitFixedItem(lines: readonly string[], fixed: string): { item: string; lines: string[] } | null {
+  const items = new Set<string>(), rest: string[] = [];
+  for (const line of lines) {
+    const at = NOTE_LINE.test(line) || line.startsWith("【") ? -1 : line.indexOf(fixed);
+    if (at < 0) { rest.push(line); continue; }
+    const found = /^(?:・|[1-9]、)?\s*([^0-9()×]+?)\s*(?:×\s*)?((?:[0-9(].*)?)$/u.exec(line);
+    if (found === null || !found[1].includes(fixed)) return null;
+    items.add(found[1]);
+    if (found[2] !== "") rest.push(found[2]);
+  }
+  return items.size === 1 ? { item: [...items][0], lines: rest } : null;
+}
+
 function composeHeadedSummary(description: string): (HeadedSummary & { item: string }) | null {
   const source = splitHeadedDescription(description);
   if (source.malformed || source.heading === null) return null;
-  const item = headingItem(source.heading);
-  if (item === null) return null;
-  const lines = source.body.normalize("NFKC").replace(/[ヶカヵ]月/g, "か月").split(/\r?\n/)
+  const fixed = itemFixedByShares(description);
+  const read = source.body.normalize("NFKC").replace(/[ヶカヵ]月/g, "か月").split(/\r?\n/)
     .map((line) => line.replace(/\s+/g, " ").replace(/※[0-9]*$/, "").replace(/\[(税抜|税込)\]/g, "($1)").trim())
     // `■3,000円相当` のように、量の行そのものに記号が付くものがある。
     .map((line) => (/^[■・]\s*[0-9優年]/.test(line) && AMOUNT_LINE.test(line.slice(1).trim()) ? line.slice(1).trim() : line))
     .filter((line) => line !== "");
-  if (OTHER_CONDITION.test(lines.join("\n"))) return null;
+  const split = fixed === null ? null : splitFixedItem(read, fixed);
+  const item = split === null ? headingItem(source.heading) : split.item, lines = split === null ? read : split.lines;
+  if (item === null || (fixed !== null && split === null) || OTHER_CONDITION.test(lines.join("\n"))) return null;
   const end = lines.findIndex((line) => NOTE_LINE.test(line));
   // 注記の中に量だけの行があるのは、別の優待や段が続いているしるし。
   if (end >= 0 && lines.slice(end).some((line) => AMOUNT_LINE.test(line) || /^[×x]\s*[0-9]/.test(line))) return null;

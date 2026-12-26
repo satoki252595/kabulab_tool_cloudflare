@@ -341,7 +341,7 @@ export function planDisclosureUpdate(
     const violations = checkSummary(draft.summary);
     if (violations.length > 0) errors.push(`${at}: 要約の書き方: ${formatViolations(violations)}`);
     const missing = missingSummaryConditions(draft.description, draft.summary);
-    if (missing.length > 0) errors.push(`${at}: 要約に条件が抜けています: ${missing.join(", ")}`);
+    if (missing.length > 0) errors.push(`${at}: 要約の条件 (選択・保有・抽選・申込) が lines と合いません: ${missing.join(", ")}`);
     if (!isSummaryNumbersGrounded(draft.description, draft.summary, { ...context, recordDates: group.map((d) => d.recordDate) })) errors.push(`${at}: 要約の数字か単位が lines にありません`);
     if (!isSummaryPercentGrounded(draft.description, draft.summary)) errors.push(`${at}: 要約の % が lines にありません`);
     if (isVerbatimCopy(draft.summary, draft.description)) errors.push(`${at}: 要約が lines の丸写しです`);

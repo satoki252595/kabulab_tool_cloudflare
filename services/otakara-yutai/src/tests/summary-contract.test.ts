@@ -12,6 +12,7 @@ import {
   isSummaryPercentGrounded,
   isSummaryNumbersGrounded,
   isHoldingOnlyDefined,
+  itemFixedByShares,
   missingSummaryConditions,
   isVerbatimCopy,
   sourceSummaryConditions,
@@ -560,4 +561,80 @@ it("額や割合の幅と、株数ごとの増え方は、掲載文に同じ字�
     expect(isSummaryNumbersGrounded(source, text, context), text).toBe(true);
   for (const text of ["2,000〜3,000円相当", "2,500円相当", "10枚と、2,000株超過分200株ごとに1枚", "2,000株で10枚", "400株に1枚"])
     expect(isSummaryNumbersGrounded(source, text, context), text).toBe(false);
+});
+
+describe("見出しに「A、またはB」と並び、本文がその株数の品を1つだけ書いた掲載文", () => {
+  const source = (heading: string, body: string) => `【種別："${heading}"】\n${body}\n■贈呈時期\n毎年6月`;
+
+  it("品は株数で決まるので、選択を求めず、「選択」と書いた要約をはじく", () => {
+    const fixed = source("QUOカード、または自社製品", "QUOカード 1,000円相当");
+    expect(itemFixedByShares(fixed)).toBe("QUOカード");
+    expect(sourceSummaryConditions(fixed).choice).toBe(false);
+    expect(missingSummaryConditions(fixed, "QUOカード 1,000円相当")).toEqual([]);
+    expect(missingSummaryConditions(fixed, "QUOカード 1,000円相当(自社製品との選択は不可)")).toEqual([]);
+    expect(missingSummaryConditions(fixed, "QUOカード 1,000円相当(自社製品を選べるのは、より多い株数から)")).toEqual([]);
+    for (const text of ["QUOカードか自社製品を選択 1,000円相当", "QUOカードまたは自社製品 1,000円相当"])
+      expect(missingSummaryConditions(fixed, text), text).toEqual(["choice_condition_unfounded"]);
+    // 段があっても、どの段も同じ品なら株数で決まる。
+    expect(itemFixedByShares(source("QUOカードまたは自社製品", "【1年以上保有】\nQUOカード 1,000円相当\n(年間 2,000円相当)\n【3年以上保有】\nQUOカード 2,000円相当"))).toBe("QUOカード");
+  });
+
+  it("本文から決められないときは、これまでどおり選択と読む", () => {
+    for (const [heading, body] of [
+      ["QUOカードまたは自社製品", "1,000円相当"], // 量だけ
+      ["QUOカードまたは自社製品", "QUOカード 1,000円相当\n自社製品 1,000円相当"], // 両方の品
+      ["QUOカードまたは自社製品", "QUOカード 1,000円相当\n※自社製品に代えることもできる"], // 注記にほかの品
+      ["QUOカードまたは自社製品", "QUOカード 1,000円相当\n※どちらかを選択"],
+      ["QUOカードまたは自社製品(選択)", "QUOカード 1,000円相当"],
+      ["QUOカードまたは自社製品引換券", "QUOカード 1,000円相当"], // 引き換える先の品かもしれない
+      ["QUOカードまたは自社製品", "QUOカード 1,000円相当\n詰め合わせ"], // 何の行か分からない
+    ]) {
+      expect(itemFixedByShares(source(heading, body)), `${heading} / ${body}`).toBeNull();
+      expect(sourceSummaryConditions(source(heading, body)).choice, `${heading} / ${body}`).toBe(true);
+    }
+    expect(itemFixedByShares(source("QUOカード", "QUOカード 1,000円相当"))).toBeNull();
+    expect(itemFixedByShares("QUOカードまたは自社製品 1,000円相当")).toBeNull();
+  });
+});
+
+describe("掲載文に無い 選択・抽選・応募 を書いた要約", () => {
+  const source = "【種別：\"自社製品\"】\n1,000円相当\n■贈呈時期\n毎年6月";
+
+  it("どれも、無い条件としてはじく", () => {
+    expect(missingSummaryConditions(source, "自社製品 1,000円相当")).toEqual([]);
+    expect(missingSummaryConditions(source, "自社製品 1,000円相当から1点選択")).toEqual(["choice_condition_unfounded"]);
+    expect(missingSummaryConditions(source, "抽選で自社製品 1,000円相当")).toEqual(["lottery_condition_unfounded"]);
+    expect(missingSummaryConditions(source, "自社製品 1,000円相当(申込が必要)")).toEqual(["application_condition_unfounded"]);
+  });
+
+  it("別の言い方で書かれた選択・抽選・申込は、根拠として認める", () => {
+    expect(missingSummaryConditions(source.replace("1,000円相当", "1,000円相当\n※お好みの品を1品"), "自社製品 1,000円相当から1点選択")).toEqual([]);
+    expect(missingSummaryConditions(source.replace("自社製品", "カタログギフト"), "カタログギフト 1,000円相当(商品を選べる)")).toEqual([]);
+    expect(missingSummaryConditions(source.replace("1,000円相当", "1,000円相当\n※多数の場合は抽せん"), "自社製品 1,000円相当(多数の場合は抽選)")).toEqual([]);
+    expect(missingSummaryConditions(source.replace("1,000円相当", "1,000円相当\n※専用サイトで会員登録"), "自社製品 1,000円相当(専用サイトで申込)")).toEqual([]);
+  });
+
+  it("優待の選択肢ではない「または」「いずれか」と、「相当選択」の当選は数えない", () => {
+    const facts = (line: string) => sourceSummaryConditions(source.replace("■贈呈時期", `${line}\n■贈呈時期`));
+    for (const line of ["※招集通知に同封または別途郵送", "※6月末及び12月末のいずれかの当社株主名簿に記載", "※書籍『手段を選んでいられない架空の会社の物語』を進呈"])
+      expect(facts(line).choice, line).toBe(false);
+    expect(facts("※500円相当選択").lottery).toBe(false);
+    expect(facts("※500円相当選択").choice).toBe(true);
+    expect(facts("※お申し 込みが必要").application).toBe(true);
+  });
+});
+
+it("コイン・包・分の数量も、同じ数と単位で照合する", () => {
+  const context = { minShares: [], recordMonths: [] };
+  for (const [description, text, wrong] of [
+    ["会員コイン 1,000コイン", "会員コイン 1,000コイン", "会員コイン 2,000コイン"],
+    ["顆粒 14包", "顆粒 14包", "顆粒 7包"],
+    ["駐車場 60分無料券", "駐車場 60分無料券", "駐車場 30分無料券"],
+    ["缶詰め 3個", "缶詰め 3個", "缶詰め 5個"],
+  ]) {
+    expect(isSummaryNumbersGrounded(description, text, context), text).toBe(true);
+    expect(isSummaryNumbersGrounded(description, wrong, context), wrong).toBe(false);
+  }
+  // 「万年筆」の「万年」は数ではない。
+  expect(isSummaryNumbersGrounded("筆記具(万年筆) 1本", "万年筆 1本", context)).toBe(true);
 });

@@ -110,7 +110,7 @@ function explainsValue(summary: string, value: number): boolean {
   const money = [...text.matchAll(/([0-9]+(?:\.[0-9]+)?)(万|千)?(?:円|ポイント|マイル|pt)/g)]
     .map((m) => Number(m[1]) * (m[2] === "万" ? 10000 : m[2] === "千" ? 1000 : 1));
   if (money.length === 0) return true;
-  const counts = [1, ...[...text.matchAll(/([0-9]+)(?:枚|個|本|冊|セット|箱|袋|缶|食|回|点|口|つ|名|人|か月)/g)].map((m) => Number(m[1]))];
+  const counts = [1, ...[...text.matchAll(/([0-9]+)(?:枚|個|本|冊|セット|箱|袋|缶|食|回|点|商品|品(?!目|種)|口|つ|名|人|か月)/g)].map((m) => Number(m[1]))];
   // 「300円相当×4枚を2セット」のように、枚数と組数の両方を掛ける書き方まで見る。
   if (money.some((amount) => counts.some((a) => counts.some((b) => amount * a * b === value)))) return true;
   // 「300円相当×4枚(1,200円相当)」の 1,200円は言い直しなので、別の品の額として足さない。
