@@ -1,6 +1,6 @@
 ---
 name: yutai-disclosure-update
-description: kabulab-cfの002お宝優待を、保存済みの会社の適時開示から直近化する（新設・変更・廃止・1回限りの優待）。日次点検の「優待」が注意・異常になったとき、権利付最終日の前、公開買付けや株式分割で「次に確認する日」が来たときに使う。要約だけの作り直しや、検証規則の変更は通常の実装作業。
+description: kabulab-cfの002お宝優待を、保存済みの会社の適時開示から直近化する（新設・変更・廃止・1回限りの優待）。日次点検の「優待」が注意・異常になったとき、権利付最終日の前、公開買付けや株式分割で「次に確認する日」が来たとき、有価証券報告書が出そろった時期（1・4・7・10月の初め）に使う。要約だけの作り直しや、検証規則の変更は通常の実装作業。
 ---
 
 # yutai-disclosure-update — 適時開示から優待を直近化する
@@ -13,6 +13,7 @@ description: kabulab-cfの002お宝優待を、保存済みの会社の適時開
 
 - 検証と計画: `services/otakara-yutai/data-scripts/disclosure-update.ts`
 - CLI: `services/otakara-yutai/data-scripts/update-from-disclosures.ts`（`pnpm yutai:disclosure`）
+- 有価証券報告書の欄の書き出し: `pipeline/scripts/export_yutai_annual_reports.py`（読むだけ）
 - 読み手の仕様: `services/otakara-yutai/docs/disclosure-update-task.md`
 - 考え方と画面での見え方: `docs/002-otakara-yutai.md` の「適時開示からの直近化」
 - 台帳: D1 `yutai_disclosure_reviews`（読んだ開示・扱い・理由・次に確認する日）
@@ -22,6 +23,8 @@ description: kabulab-cfの002お宝優待を、保存済みの会社の適時開
 - 日次点検（`ops_check`）の `yutai_benefits` が注意（14日）になったとき。
 - 権利付最終日が多い日の前（3・6・9・12月の下旬）。
 - 確認日がまとまって来る日。株式分割の効力発生日（月初）と、公開買付けの期間の終わりの翌日。
+- 1・4・7・10月の初め。前の3か月に出た有価証券報告書から、適時開示に出ない小さな変更を拾う
+  （下の「有価証券報告書から拾う」）。いちばん多いのは6月で、読むのは7月の初め。
 
 次に確認する日の一覧（読むだけ）:
 
@@ -71,6 +74,26 @@ JOIN core_stocks s ON s.id = r.stock_id WHERE r.recheck_on IS NOT NULL ORDER BY 
 
 7. **画面で確かめる**。追加した銘柄・優待が無くなった銘柄・まだ反映していない銘柄を1つずつ、
    `/otakara-yutai/stocks/<コード>` で見る。
+
+## 有価証券報告書から拾う
+
+品物の値上げや配る月の違いは、適時開示に出ず、有価証券報告書にだけ載ることがある。先に適時開示を
+上の手順で読み終えてから行う（読み残しがある会社は書き出されない）。
+
+```bash
+uv run --frozen --env-file .env --project pipeline python \
+  pipeline/scripts/export_yutai_annual_reports.py --out <作業場所>/reports.jsonl   # 全社で約2分半
+pnpm yutai:disclosure tasks --dir <別の作業場所> --reports <作業場所>/reports.jsonl
+```
+
+以後の `check`・別の読み手・`apply` は適時開示と同じ。1年に文が変わる会社は約830社（優待の無い会社の
+言い回しの変更を含む）。大半は `no_change` か `already` になる。
+
+- 優待の行が無い会社も出てくる。新しく始めた優待なら `add` する。
+- **報告書だけを見て、今の行を古い内容へ戻さない**。期末より後の適時開示のほうが新しい。
+- 報告書と行が違い、どちらが新しいか決められない会社は直さずに、ユーザーへの報告に書く。
+
+2026-12-26に、優待のある1,725社の最新の報告書を今の行と突き合わせた。
 
 ## 起点（2026-10-01）より前の開示を読むとき
 

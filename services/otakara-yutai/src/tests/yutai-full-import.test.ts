@@ -832,7 +832,7 @@ describe("単発権利日の全量取込", () => {
     markPastOneoff(oneoff.id, "2026-12-31");
     const [{ description, min_shares, record_month }] = fullRowsOf(oneoff.id) as { description: string; min_shares: number; record_month: number }[];
     const facts = buildDisclosureBenefitFacts({ code: oneoff.code, description, context: { minShares: [min_shares], recordMonths: [record_month] },
-      disclosure: { tdnetId: "9000001", publishedAt: "2026-10-02T06:00:00.000Z", documentUrl: `https://www2.jpx.co.jp/disc/${oneoff.code}0/140120261002000001.pdf`, textSha256: "a".repeat(64) } });
+      source: { kind: "tdnet_disclosure", tdnetId: "9000001", publishedAt: "2026-10-02T06:00:00.000Z", documentUrl: `https://www2.jpx.co.jp/disc/${oneoff.code}0/140120261002000001.pdf`, textSha256: "a".repeat(64) } });
     sqlite.prepare("UPDATE yutai_benefits SET public_facts=? WHERE stock_id=?").run(JSON.stringify(facts), oneoff.id);
     const before = fullRowsOf(oneoff.id);
     captureConsole();

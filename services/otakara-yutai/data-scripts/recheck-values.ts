@@ -42,10 +42,7 @@ export type ValuePlan = { stockId: number; stockCode: string; changes: ValueChan
 
 /** 保存済みの出典を保ったまま、公開条件をいまの規則で作り直す。 */
 function rebuildFacts(code: string, description: string, stored: PublicBenefitFacts, context: { minShares: readonly number[]; recordMonths: readonly number[] }): PublicBenefitFacts {
-  if (stored.version === 8) {
-    const { kind: _kind, ...disclosure } = stored.source;
-    return buildDisclosureBenefitFacts({ code, description, context, disclosure });
-  }
+  if (stored.version === 8) return buildDisclosureBenefitFacts({ code, description, context, source: stored.source });
   const { fetchedAt, batchFetchedAt, officialUrl, verifiedAt } = stored.source;
   if ((officialUrl === null) !== (verifiedAt === null)) throw new Error(`${code}: 会社の資料を確かめた日時と場所が揃っていません`);
   return buildPublicBenefitFacts({ code, description, context, fetchedAt, batchFetchedAt,
