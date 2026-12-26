@@ -260,6 +260,7 @@ describe("main() の結果不明時の保全停止", () => {
 describe("main() の Phase1 原本保管失敗", () => {
   const originalArgv = [...process.argv];
   afterEach(() => {
+    vi.useRealTimers();
     process.argv = [...originalArgv];
     process.exitCode = undefined;
     for (const path of [
@@ -279,6 +280,8 @@ describe("main() の Phase1 原本保管失敗", () => {
     ["jpx-short-selling", "attachment_mismatch"],
   ])("%s の %s は観測値を書かず取込失敗を記録する", async (source, failure) => {
     vi.resetModules();
+    // 空売りは休場日なら取得せずに終わる。実行した日の曜日で結果が変わらないよう、営業日に固定する。
+    vi.useFakeTimers({ now: new Date("2026-09-25T09:15:00Z"), toFake: ["Date"] });
     process.argv = [...originalArgv, `--only=${source}`];
     const ensureObservationsDb = vi.fn(async () => ({ dbId: "obs-db" }));
     const upsertObservationBatch = vi.fn(async () => []);
