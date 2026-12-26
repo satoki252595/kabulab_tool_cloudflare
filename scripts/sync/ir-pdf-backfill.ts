@@ -10,7 +10,9 @@
 // 必要env(.env): CLOUDFLARE_API_TOKEN・CLOUDFLARE_ACCOUNT_ID・D1_DATABASE_ID /
 //                NOTION_TOKEN・NOTION_ARCHIVE_PAGE_ID (取得元は鍵不要)
 import "dotenv/config";
+import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { sharedEnv } from "../../src/shared/env.js";
 import { createD1HttpDb } from "../../src/shared/db/d1-http-client.js";
 import * as irSchema from "../../services/ir-catalog/src/db/schema.js";
 import { backfillUnsavedDisclosures, type DisclosureBackfillInput } from "../../services/ir-catalog/src/services/disclosure-backfill.js";
@@ -78,6 +80,27 @@ export function parseIrPdfBackfillArgs(args: readonly string[], nowMs = Date.now
   };
 }
 
+/**
+ * 書けなかった開示を成功扱いにする上限の割合。stock-sync の L-57 と同じ 1%。
+ * 1 件の照合不成立 (2026-12-25 の 1/1623 件など) で、残りを保存できた分担まで失敗と通知
+ * しないための線。書けなかった開示は D1 の状態が変わらず次回の対象に残り、件数は
+ * GITHUB_OUTPUT (tolerated_failures) へ出して workflow が Issue へコメントする。
+ */
+export const TOLERATED_FAILURE_RATE = 0.01;
+
+/**
+ * 補完 run の終了コードと、成功扱いにした失敗件数。分母はこの回に処理した開示数。
+ * 処理 0 件で失敗ありは許容しない。
+ */
+export function resolveBackfillExit(failures: number, processedDisclosures: number): { exitCode: 0 | 1; tolerated: number } {
+  if (!Number.isInteger(failures) || failures < 0 || !Number.isInteger(processedDisclosures) || processedDisclosures < 0) {
+    throw new Error(`補完の件数が不正です: failures=${failures} processed=${processedDisclosures}`);
+  }
+  if (failures === 0) return { exitCode: 0, tolerated: 0 };
+  if (failures / processedDisclosures <= TOLERATED_FAILURE_RATE) return { exitCode: 0, tolerated: failures };
+  return { exitCode: 1, tolerated: 0 };
+}
+
 async function main(): Promise<void> {
   const { recheckBefore, ...input } = parseIrPdfBackfillArgs(process.argv.slice(2));
   const db = createD1HttpDb(irSchema) as unknown as Database;
@@ -92,8 +115,15 @@ async function main(): Promise<void> {
   const { failures, ...summary } = result;
   console.info("[ir-pdf-backfill]", JSON.stringify({ ...summary, failures: failures.length,
     failedIds: failures.slice(0, 50).map(({ tdnetId }) => tdnetId) }));
-  // 時間切れの残りは次回が続ける。書けなかった開示だけを失敗として知らせる。
-  if (failures.length > 0) process.exitCode = 1;
+  // 時間切れの残りは次回が続ける。書けなかった開示が処理数の 1% を超えたら失敗として知らせる。
+  // 1% 以下は成功扱いだが、件数を GITHUB_OUTPUT へ出し、workflow が Issue へ残す。
+  const exit = resolveBackfillExit(failures.length, result.processed.disclosures);
+  if (exit.tolerated > 0) {
+    console.info(`[ir-pdf-backfill] 許容内失敗: ${exit.tolerated} 件 / 処理 ${result.processed.disclosures} 件 (1% 以下のため成功扱い。対象は次回に残る)`);
+    const out = sharedEnv.GITHUB_OUTPUT();
+    if (out !== undefined) appendFileSync(out, `tolerated_failures=${exit.tolerated}\n`);
+  }
+  process.exitCode = exit.exitCode;
 }
 
 if (process.argv[1] !== undefined && process.argv[1] === fileURLToPath(import.meta.url)) {

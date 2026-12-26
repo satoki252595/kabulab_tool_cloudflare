@@ -11,7 +11,7 @@ import { isIntraSourceStatus, type IntraSourceStatus } from "../../../src/shared
 import { createHash } from "node:crypto";
 import { NotionUnknownResultError } from "../../../src/shared/notion-archive/client.js";
 import { NotionConfigError } from "../../../src/shared/notion-archive/env.js";
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { Bar5m, DailyFetchProof, DailyResult, YahooRawCapture } from "../../../src/shared/yahoo/client.js";
 import { isDailyFetchProof, isRetainedHistory, isStrictIsoUtc, jstDateSec, type RetainedHistory } from "../../../src/shared/vwap/proof.js";
@@ -62,24 +62,67 @@ export function findInvalidBars(bars: readonly PricedBar[]): InvalidBar[] {
 }
 
 /**
- * 取込 run の終了コード。errors/invalid/rateLimited のいずれかがあれば
- * 非0 (当該銘柄 PUT0 は呼び出し側で確定済み)。aborted は 2 のまま。
- * 単発 rate-limit (MAX_RL 未達) も成功扱いしない。
- * fatalUnknown (R2 PUT unknown/rejected・R2 GET fault) は 2。
- * ワークフローは exit 2 で後続 intra を走らせない。
+ * 銘柄ごとの取得失敗 (errors) を成功扱いにする上限の割合。stock-sync の L-57 と同じ 1%。
+ * 上場廃止・取得元の欠損・新規上場直後の保留などで、全銘柄の run では毎晩数十件の
+ * 失敗が出る。それで run 全体を失敗にすると、保存できた残り 99% まで「失敗」と通知され、
+ * 本当に止まった夜と見分けがつかない。失敗した銘柄は summary の outcomes と保留台帳に
+ * 残し、workflow が件数を Issue へコメントする (成功扱いでも失敗の trace は消さない)。
  */
-export function resolveExitCode(counts: {
+export const TOLERATED_ERROR_RATE = 0.01;
+
+type ExitCounts = {
   aborted: boolean;
   fatalUnknown: boolean;
   errors: number;
   invalid: number;
   rateLimited: number;
-}): 0 | 1 | 2 {
-  if (counts.aborted || counts.fatalUnknown) return 2;
-  if (counts.errors > 0 || counts.invalid > 0 || counts.rateLimited > 0) {
-    return 1;
+  /** この run の対象銘柄数。割合の分母。 */
+  totalCodes: number;
+};
+
+/**
+ * 成功扱いにした取得失敗の件数。許容しない run (中断・R2 fault・不正 bar・rate-limit・
+ * 1% 超) と失敗 0 件は 0。
+ */
+export function toleratedErrorCount(counts: ExitCounts): number {
+  if (!Number.isInteger(counts.totalCodes) || counts.totalCodes < 0) {
+    throw new Error(`totalCodes が不正です: ${counts.totalCodes}`);
   }
+  if (counts.aborted || counts.fatalUnknown) return 0;
+  if (counts.invalid > 0 || counts.rateLimited > 0) return 0;
+  if (counts.errors <= 0) return 0;
+  return counts.errors / counts.totalCodes <= TOLERATED_ERROR_RATE ? counts.errors : 0;
+}
+
+/**
+ * 取込 run の終了コード。aborted / fatalUnknown (R2 PUT unknown/rejected・R2 GET
+ * fault) は 2。ワークフローは exit 2 で後続 intra を走らせない。
+ * invalid (不正 bar) と rateLimited (単発でも) は 1。
+ * errors は対象銘柄数の 1% 以下なら 0 (成功扱い、件数は toleratedErrorCount で別に出す)、
+ * 超えれば 1。対象が少ない手動の取り直し (例: 2 銘柄中 1 件) は 1% に届かないので 1 のまま。
+ */
+export function resolveExitCode(counts: ExitCounts): 0 | 1 | 2 {
+  if (counts.aborted || counts.fatalUnknown) return 2;
+  if (counts.invalid > 0 || counts.rateLimited > 0) return 1;
+  if (counts.errors > 0 && toleratedErrorCount(counts) === 0) return 1;
   return 0;
+}
+
+/**
+ * 成功扱いにした取得失敗があれば、件数をログと GITHUB_OUTPUT (`tolerated_<kind>`) へ出す。
+ * workflow はこの出力を見て Issue へコメントする。
+ */
+export function reportToleratedErrors(
+  kind: "daily" | "intra",
+  tolerated: number,
+  totalCodes: number,
+  githubOutput: () => string | undefined,
+): void {
+  if (tolerated === 0) return;
+  console.info(JSON.stringify({ toleratedErrors: { kind, count: tolerated, totalCodes, rate: TOLERATED_ERROR_RATE } }));
+  // 環境変数は件数があるときだけ読む (許容内失敗の無い run は GITHUB_OUTPUT に触れない)。
+  const out = githubOutput();
+  if (out !== undefined) appendFileSync(out, `tolerated_${kind}=${tolerated}\n`);
 }
 
 /** ログ文面の sanitizer。URL・secret 代入値を落とす。 */
