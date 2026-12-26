@@ -7,6 +7,7 @@
  *   3. いまの行と開示は、どれも必ず 1 回だけ扱いが決まる (黙って残さない・消さない)。
  *   4. 書き込みは 1 社ずつ原子的で、読んだ後に行が変わっていれば何も書かない。
  *   5. 画面は、適時開示を読んだ行を掲載サイトの情報と言わず、未反映の開示を反映済みと言わない。
+ *   6. 有価証券報告書は、読んでいない適時開示があれば使わず、次に確認する日や廃止の根拠にしない。
  *
  * 会社・開示・優待はすべて架空。1300 未満のコードは JPX に割り当てが無い。
  */
@@ -20,6 +21,7 @@ import { eq } from "drizzle-orm";
 import { ROOT } from "../../../../src/shared/db/tests/source-scan.js";
 import type { D1BatchStatement } from "../../../../src/shared/db/d1-http-client.js";
 import { otakaraYutaiApp, renderBenefitFacts, renderYutaiDisclosures } from "../../app.js";
+import type { AnnualReport } from "../../data-scripts/annual-reports.js";
 import { snapshotStockPreimages } from "../../data-scripts/atomic-apply.js";
 import {
   DISCLOSURE_CONTRACT_VERSION, disclosureTaskId, foldDocument, foldText, isQuoted, nextRecordDate, planDisclosureUpdate,
@@ -29,11 +31,11 @@ import { headedDescription } from "../../data-scripts/estimated-value-guard.js";
 import { YUTAI_GENRES } from "../../data-scripts/genres.js";
 import { fetchYieldInputs } from "../../data-scripts/recompute-yields.js";
 import { loadBenefits } from "../../data-scripts/benefit-publishing.js";
-import { assertDisclosurePost, buildDisclosureBatch, loadDisclosureTasks, parseSince, planAll, renderTaskForReading, tasksSince } from "../../data-scripts/update-from-disclosures.js";
+import { assertDisclosurePost, buildDisclosureBatch, loadAnnualReportTasks, loadDisclosureTasks, parseSince, planAll, reloadTasks, renderTaskForReading, tasksSince } from "../../data-scripts/update-from-disclosures.js";
 import type { YutaiFullImportDb } from "../../data-scripts/yutai-full-import.js";
 import { yutaiDisclosureReviews } from "../db/schema.js";
 import { disclosureBaseline, disclosureReviewLabel, formatJapaneseDate, japanDate } from "../disclosure-review.js";
-import { parseListingBenefitFacts, parsePublicBenefitFacts } from "../public-facts.js";
+import { edinetDocumentUrl, parseListingBenefitFacts, parsePublicBenefitFacts } from "../public-facts.js";
 
 const AS_OF = "2026-12-25";
 const TEXT = "2026 年 12 月 7 日 架空商事株式会社 株主優待制度の変更に関するお知らせ " +
@@ -50,7 +52,7 @@ function makeTask(over: Partial<DisclosureTask> = {}): DisclosureTask {
     rows: [{ id: 11, genre: "quo-card", minShares: 100, recordMonth: 3, recordDate: null, description: OLD_DESCRIPTION, shortSummary: "QUOカード1,000円相当", estimatedValue: 1000 }],
     ...over,
   };
-  return { taskId: disclosureTaskId(body), contractVersion: DISCLOSURE_CONTRACT_VERSION, asOf: AS_OF, since: disclosureBaseline().toISOString(), stockId: 1, stockName: "架空商事", related: [], ...body } as DisclosureTask;
+  return { taskId: disclosureTaskId(body), contractVersion: DISCLOSURE_CONTRACT_VERSION, asOf: AS_OF, since: disclosureBaseline().toISOString(), stockId: 1, stockName: "架空商事", previousText: null, related: [], ...body } as DisclosureTask;
 }
 
 type Add = DisclosureResult["add"][number];
@@ -127,7 +129,7 @@ describe("結果の検証", () => {
     ["株数", { minShares: 300 }, "300株 が開示の本文にありません"],
     ["権利月", { schedule: [{ from: "2027-09-30", once: false }] }, "9月 が開示の本文にありません"],
     ["要約の数字", { shortSummary: "半年以上の継続保有でQUOカード3万円分" }, "要約の数字か単位が lines にありません"],
-    ["要約の条件", { shortSummary: "QUOカード3,000円分" }, "要約に条件が抜けています"],
+    ["要約の条件", { shortSummary: "QUOカード3,000円分" }, "要約の条件 (選択・保有・抽選・申込) が lines と合いません"],
     ["要約の文体", { shortSummary: "半年以上の継続保有でQUOカード3,000円分がもらえます。" }, "要約の書き方"],
     ["要約の品名の抜け", { shortSummary: "半年以上の継続保有で3,000円分" }, "要約の品名か量が見出し・lines と合いません: item_missing"],
     ["要約の品名の取り違え", { shortSummary: "半年以上の継続保有でカタログギフト3,000円分" }, "item_ungrounded"],
@@ -235,6 +237,39 @@ describe("結果の検証", () => {
     expect(errorsOf(task, makeResult(task, { add: [makeAdd(), makeAdd()] }))).toContain("同じ行が 2 回あります");
     const same = makeTask({ rows: [{ ...task.rows[0], description: headedDescription("QUOカード", "QUOカード 3,000円分\n半年以上継続保有") }] });
     expect(errorsOf(same, makeResult(same, { keep: [11], remove: [] }))).toContain("残す行と同じ内容です");
+  });
+});
+
+const REPORT_ID = "S1000001";
+const REPORT_TEXT = "株主に対する特典 毎年３月31日現在の株主名簿に記載された株主に対し、次のとおり贈呈する。 200株以上 QUOカード 3,000円分 (注) 半年以上継続保有の株主を対象とする。";
+const REPORT_SOURCE = { tdnetId: REPORT_ID, title: "有価証券報告書（2026-03-31 期）の「株主に対する特典」", publishedAt: "2026-06-25T06:00:00.000Z",
+  documentUrl: "https://disclosure2.edinet-fsa.go.jp/WZEK0040.aspx?S1000001,,", textSha256: "b".repeat(64), text: REPORT_TEXT };
+/** 有価証券報告書を根拠に、100株の行を200株の行へ直す結果。 */
+const fromReport = (task: DisclosureTask, over: Partial<DisclosureResult> = {}) => makeResult(task, {
+  reviews: [{ tdnetId: REPORT_ID, outcome: "reflected", reason: "200株以上に3,000円分", recheckOn: null }],
+  remove: [{ id: 11, tdnetId: REPORT_ID, quote: "200株以上" }],
+  add: [makeAdd({ tdnetId: REPORT_ID, fromQuote: "毎年3月31日現在の株主名簿に記載" })], ...over });
+
+describe("有価証券報告書を根拠にした結果の検証", () => {
+  const task = makeTask({ disclosures: [REPORT_SOURCE] });
+
+  it("出典を有価証券報告書として行を作り、毎年の基準日には年の確認を求めない", () => {
+    const outcome = planDisclosureUpdate(task, fromReport(task), AS_OF);
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    expect(outcome.plan.inserts[0].publicFacts.source).toEqual({ kind: "edinet_annual_report", docId: REPORT_ID, publishedAt: REPORT_SOURCE.publishedAt,
+      documentUrl: REPORT_SOURCE.documentUrl, textSha256: "b".repeat(64) });
+    expect(outcome.plan.notes).toEqual([]);
+    expect(outcome.plan.reviews.map((r) => [r.tdnetId, r.outcome])).toEqual([[REPORT_ID, "reflected"]]);
+  });
+
+  it("保留・次の確認日・最後の基準日の根拠には使えず、代わりの行なしで消すときは知らせる", () => {
+    const review = (outcome: "held" | "already", recheckOn: string | null) => fromReport(task, { keep: [11], remove: [], add: [], reviews: [{ tdnetId: REPORT_ID, outcome, reason: "理由", recheckOn }] });
+    expect(errorsOf(task, review("already", null))).toBe("");
+    expect(errorsOf(task, review("already", "2027-04-01"))).toContain("held にできず、recheckOn も付けません");
+    expect(errorsOf(task, review("held", "2027-04-01"))).toContain("held にできず、recheckOn も付けません");
+    expect(errorsOf(task, fromReport(task, { remove: [], add: [], finish: [{ id: 11, lastRecordDate: "2027-03-31", tdnetId: REPORT_ID, quote: "200株以上" }] }))).toContain("廃止の発表を読んでください");
+    const removal = planDisclosureUpdate(task, fromReport(task, { add: [] }), AS_OF);
+    expect(removal.ok && removal.plan.notes).toEqual(["消す行 11: 有価証券報告書だけを根拠に、代わりの行なしで消します"]);
   });
 });
 
@@ -349,6 +384,60 @@ describe("読む対象の選び方", () => {
   });
 });
 
+describe("有価証券報告書を読む作業", () => {
+  const REPORT: AnnualReport = { stockCode: "1299", docId: REPORT_ID, periodEnd: "2026-03-31", submittedAt: REPORT_SOURCE.publishedAt,
+    sourceSha256: "c".repeat(64), text: REPORT_TEXT, previousText: "株主に対する特典 100株以上 QUOカード 1,000円分" };
+
+  it("今の行・1期前の文・期末より後の発表の題名を添えて、会社ごとに出す", async () => {
+    insertDisclosure(1, 1, "1299", "期末より前の株主優待のお知らせ", TEXT, Date.parse("2026-03-30T06:00:00.000Z") / 1000);
+    insertDisclosure(2, 1, "1299", "株主優待制度の変更に関するお知らせ", TEXT, Date.parse("2026-08-07T06:00:00.000Z") / 1000);
+    insertDisclosure(3, 1, "1299", "業績予想の修正に関するお知らせ", TEXT);
+    const { tasks, unread } = await loadAnnualReportTasks(db, [REPORT], AS_OF, ["1299"]);
+    expect(unread).toEqual([]);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ stockId: 1, stockName: "架空商事", previousText: REPORT.previousText, disclosures: [{ tdnetId: REPORT_ID, documentUrl: REPORT_SOURCE.documentUrl }] });
+    expect(tasks[0].rows.map((r) => r.id)).toEqual([11]);
+    expect(tasks[0].related.map((r) => r.title)).toEqual(["株主優待制度の変更に関するお知らせ"]);
+    const page = renderTaskForReading(tasks[0]);
+    expect(page).toContain("## 有価証券報告書 S1000001 (2026-06-25 提出)");
+    expect(page).toContain("1 期前の有価証券報告書の同じ欄");
+    expect(page).toContain("QUOカード 1,000円分");
+  });
+
+  it("まだ読んでいない適時開示がある会社は、そちらを先に読む", async () => {
+    insertDisclosure(1, 1, "1299", "株主優待制度の変更に関するお知らせ", TEXT);
+    expect(await loadAnnualReportTasks(db, [REPORT], AS_OF, ["1299"])).toEqual({ tasks: [], unread: ["1299"] });
+    insertDisclosure(2, 2, "1298", "株主優待制度の新設に関するお知らせ");
+    expect((await loadAnnualReportTasks(db, [REPORT, { ...REPORT, stockCode: "1298", docId: "S1000002" }], AS_OF, ["1298", "1299"])).unread).toEqual(["1298", "1299"]);
+  });
+
+  it("上場していない会社の報告書は止め、読む会社が無ければ何も出さない", async () => {
+    await expect(loadAnnualReportTasks(db, [{ ...REPORT, stockCode: "1296" }], AS_OF, ["1296"])).rejects.toThrow("1296: 上場中の普通株ではありません");
+    expect(await loadAnnualReportTasks(db, [REPORT], AS_OF)).toEqual({ tasks: [], unread: [] });
+  });
+
+  it("反映すると読んだ記録が残り、行が変わっていれば作り直しの番号が変わる", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "yutai-reports-"));
+    try {
+      writeFileSync(join(dir, "reports.jsonl"), `${JSON.stringify(REPORT)}\n`);
+      const { tasks } = await loadAnnualReportTasks(db, [REPORT], AS_OF, ["1299"]);
+      expect(await reloadTasks(db, dir, tasks, AS_OF)).toEqual(tasks);
+      const outcome = planDisclosureUpdate(tasks[0], fromReport(tasks[0]), AS_OF);
+      if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+      const before = await loadBenefits(db, [1]), preimage = snapshotStockPreimages(await fetchYieldInputs(db, [1]), [1]).get(1)!;
+      await sendAtomically(buildDisclosureBatch(db, outcome.plan, preimage, new Map(YUTAI_GENRES.map((g, i) => [g.slug, i + 1]))));
+      const after = await loadBenefits(db, [1]);
+      assertDisclosurePost([outcome.plan], before, after);
+      expect(parsePublicBenefitFacts(after[0].publicFacts, "1299")).toMatchObject({ version: 8, source: { kind: "edinet_annual_report", docId: REPORT_ID } });
+      expect(await db.select().from(yutaiDisclosureReviews)).toMatchObject([{ tdnetId: REPORT_ID, stockId: 1, outcome: "reflected", recheckOn: null }]);
+      expect((await reloadTasks(db, dir, tasks, AS_OF))[0].taskId).not.toBe(tasks[0].taskId);
+      const later = { ...REPORT, submittedAt: "2027-06-25T06:00:00.000Z" };
+      expect((await loadAnnualReportTasks(db, [later], "2027-07-01")).tasks).toEqual([]);
+      expect((await loadAnnualReportTasks(db, [{ ...later, docId: "S1000003" }], "2027-07-01")).tasks).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe("反映", () => {
   /** 作業を読み、計画と書き込みの束を作る。 */
   async function prepare(over: (task: DisclosureTask) => Partial<DisclosureResult> = () => ({})) {
@@ -370,7 +459,7 @@ describe("反映", () => {
     expect(after).toHaveLength(1);
     expect(after[0]).toMatchObject({ stockId: 1, minShares: 200, recordMonth: 3, recordDate: null, estimatedValue: 3000, estimateValueSource: "company", shortSummary: "半年以上の継続保有でQUOカード3,000円分" });
     expect(parsePublicBenefitFacts(after[0].publicFacts, "1299")?.version).toBe(8);
-    expect(() => parseListingBenefitFacts(after[0].publicFacts, "1299")).toThrow("適時開示を出典とする行です");
+    expect(() => parseListingBenefitFacts(after[0].publicFacts, "1299")).toThrow("会社の公表資料を出典とする行です");
     expect(await db.select().from(yutaiDisclosureReviews)).toMatchObject([{ tdnetId: "9000001", stockId: 1, outcome: "reflected", recheckOn: null, contractVersion: DISCLOSURE_CONTRACT_VERSION }]);
     expect((await loadDisclosureTasks(db, AS_OF)).tasks).toEqual([]);
     expect(() => assertDisclosurePost([plan], before, before)).toThrow("足した行が計画と一致しません");
@@ -435,6 +524,9 @@ describe("作業場所の読み取り", () => {
 });
 
 describe("画面", () => {
+  // 財務の表は取得パイプライン側の DDL で作られ、drizzle/d1 には無い。締め日を引く列だけを用意する。
+  beforeEach(() => sqlite.exec("CREATE TABLE jss_financials (code text NOT NULL, fiscal_period_end text NOT NULL, disclosure_type text NOT NULL, consolidated text NOT NULL, accounting_standard text, net_sales real, license_tag text NOT NULL, PRIMARY KEY (code, fiscal_period_end, disclosure_type, consolidated))"));
+
   /** D1 バインディングの最小の形。 */
   const binding = () => ({ prepare: (query: string) => {
     const make = (params: unknown[]) => {
@@ -510,7 +602,7 @@ describe("画面", () => {
   });
 
   it("金額が決まらない理由と条件を、会社の発表の言葉で示す", async () => {
-    const task = makeTask(), result = makeResult(task, { add: [makeAdd({ lines: ["200株以上 QUOカード 3,000円分 1,000株以上 QUOカード 11,000円分"], shortSummary: "QUOカード3,000円分または11,000円分" })] });
+    const task = makeTask(), result = makeResult(task, { add: [makeAdd({ lines: ["200株以上 QUOカード 3,000円分 1,000株以上 QUOカード 11,000円分"], shortSummary: "QUOカード3,000円分、11,000円分" })] });
     const outcome = planDisclosureUpdate(task, result, AS_OF);
     if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
     const facts = outcome.plan.inserts[0].publicFacts;
@@ -520,6 +612,16 @@ describe("画面", () => {
     expect(html).not.toContain("掲載");
     expect(renderBenefitFacts({ ...facts, valueStatus: "source_amount_qualified", qualifiedAmount: 3000, valueReasons: ["qualified_company_per_grant"], holding: true, holdingPeriods: [] }, null)).toContain("金額の反映は未確認");
     expect(renderBenefitFacts({ ...facts, holding: true, holdingPeriods: ["1年以上"] }, null)).toContain("1年以上の記載あり");
+  });
+
+  it("有価証券報告書を読んだ行は、報告書を出典として示す", () => {
+    const task = makeTask({ disclosures: [REPORT_SOURCE] }), outcome = planDisclosureUpdate(task, fromReport(task), AS_OF);
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    const html = renderBenefitFacts(outcome.plan.inserts[0].publicFacts, 3000);
+    expect(html).toContain('href="https://disclosure2.edinet-fsa.go.jp/WZEK0040.aspx?S1000001,,"');
+    expect(html).toContain("有価証券報告書");
+    expect(html).toContain("2026年6月25日提出");
+    expect(html).not.toContain("適時開示");
   });
 
   it("状態と日付の書き方", () => {
@@ -544,6 +646,18 @@ describe("適時開示を出典とする公開条件", () => {
       expect(() => parsePublicBenefitFacts({ ...facts, source })).toThrow();
     }
     expect(() => parsePublicBenefitFacts({ ...facts, holding: "yes" })).toThrow();
+  });
+
+  it("有価証券報告書は、書類管理番号と閲覧ページが組になっていなければ読まない", () => {
+    const task = makeTask({ disclosures: [REPORT_SOURCE] }), outcome = planDisclosureUpdate(task, fromReport(task), AS_OF);
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    const facts = outcome.plan.inserts[0].publicFacts;
+    expect(parsePublicBenefitFacts(JSON.stringify(facts), "1299")).toEqual(facts);
+    for (const source of [{ ...facts.source, kind: "tdnet_disclosure" }, { ...facts.source, docId: "9000001" }, { ...facts.source, docId: "S1000002" },
+      { ...facts.source, publishedAt: null }, { ...facts.source, textSha256: "a" }, { ...facts.source, extra: 1 }]) {
+      expect(() => parsePublicBenefitFacts({ ...facts, source })).toThrow();
+    }
+    expect(() => edinetDocumentUrl("9000001")).toThrow("書類管理番号ではありません");
   });
 });
 

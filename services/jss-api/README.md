@@ -185,6 +185,7 @@ REST 側は `GET /v1/forecast/:code`（内部面のみ、TDnet 由来＝factual-
 厳密な全文2文法だけは `version=3`・`single-holding-period-v1` で掲載期間と円相当額または入場券枚数の対応を返す。原文・施設名は含めず、`applicability: unverified` とする。旧資格済み掲載額・理由・時計は保持し、券枚数から円評価しない。本人、株数段階、同株主番号・記録回数、複数期間、併用は未確認。共有strict parserを使うprivate JSS consumerを配備してからv3実データを採用する。コード配備だけで既存行を更新する処理はない。
 既存全文定型と同じQUOカードの2期間は `version=4`・`holding-record-tiers-v1` で、原文SHA、順序付きの掲載期間と円額、明記された継続保有期間の名簿記載/記録回数、毎年の発送予定を返す。本人適用は `unverified`、`can_aggregate: false` を保つ。`qualifiedAmount` は1つ目の期間 (持ち始め) の額で、`valueBasis` に `shortest_holding`・0か月が付く。回数を連続・同一名義や本人の権利取得回数に読み替えず、発送月を権利月へ変換しない。旧v1〜v3も同値で再読する。一般の期間/株数tierと併用は未解析で、v4対応consumer配備と既存1行の明示通常CLIによる有限採用は別受入とする。
 `valueBasis` は、人によって額が変わる優待で `qualifiedAmount` にどの額を選んだかを示す（`shortest_holding` と月数・`lowest_choice`・`approximate`）。1つに決まる額には項目そのものが無い。
+`version=8` は掲載サイトではなく会社の資料を読んだ行で、`source.kind` は `tdnet_disclosure`（適時開示。`tdnetId`）か `edinet_annual_report`（有価証券報告書。`docId`）。どちらも公表日時・原本の場所・読んだ本文のSHAを持ち、`conditionStructure` は持たない。
 この読み取りは `services/otakara-yutai/src/public-facts.ts` を共有する。そのファイルの形や理由の種類を変えたら、002が値を書く前に `pnpm deploy:private` で配備する（main へのマージでは配備されない）。
 応答は `personal-only`。公開Workerの同経路は引き続き404である。
 

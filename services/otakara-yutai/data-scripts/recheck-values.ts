@@ -30,7 +30,7 @@ import { writtenRecordDate } from "./yield-scope.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
 
 /** 判定規則の版。保管した記録から、どの規則で直したかを後で辿る。 */
-export const VALUE_RULE_VERSION = "2026-12-26.10";
+export const VALUE_RULE_VERSION = "2026-12-26.12";
 
 /** 読み直す銘柄。業種 (EDINET の区分) は、何の製品か書かれていない自社製品の分野に使う。 */
 export type RecheckStock = { code: string; industry: string | null };
@@ -42,10 +42,7 @@ export type ValuePlan = { stockId: number; stockCode: string; changes: ValueChan
 
 /** 保存済みの出典を保ったまま、公開条件をいまの規則で作り直す。 */
 function rebuildFacts(code: string, description: string, stored: PublicBenefitFacts, context: { minShares: readonly number[]; recordMonths: readonly number[] }): PublicBenefitFacts {
-  if (stored.version === 8) {
-    const { kind: _kind, ...disclosure } = stored.source;
-    return buildDisclosureBenefitFacts({ code, description, context, disclosure });
-  }
+  if (stored.version === 8) return buildDisclosureBenefitFacts({ code, description, context, source: stored.source });
   const { fetchedAt, batchFetchedAt, officialUrl, verifiedAt } = stored.source;
   if ((officialUrl === null) !== (verifiedAt === null)) throw new Error(`${code}: 会社の資料を確かめた日時と場所が揃っていません`);
   return buildPublicBenefitFacts({ code, description, context, fetchedAt, batchFetchedAt,

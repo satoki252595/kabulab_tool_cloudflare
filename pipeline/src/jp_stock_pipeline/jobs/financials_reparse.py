@@ -309,12 +309,12 @@ class Originals:
                 self._stores[bucket] = R2Store(self._settings, bucket, writer=JOB_NAME)
         return self._stores[bucket]
 
-    def read(self, item: Item) -> Original:
-        row = item.row
-        store = self._store(row["original_bucket"])
+    def read_bytes(self, bucket: str, key: str) -> bytes:
+        """台帳の場所から 1 本を読む。pCloud の一時的な失敗は、間隔を空けて読み直す。"""
+        store = self._store(bucket)
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
-                content = store.get_bytes(row["original_key"])
+                content = store.get_bytes(key)
             except PCloudError:
                 if attempt == READ_ATTEMPTS:
                     raise
@@ -322,8 +322,13 @@ class Originals:
             else:
                 if content is None:
                     raise ValueError("台帳の場所に原本が無い")
-                return Original(content, row["original_datatype"])
+                return content
         raise AssertionError("到達しない")
+
+    def read(self, item: Item) -> Original:
+        row = item.row
+        content = self.read_bytes(row["original_bucket"], row["original_key"])
+        return Original(content, row["original_datatype"])
 
 
 def _text(props: dict, name: str, kind: str = "rich_text") -> str:

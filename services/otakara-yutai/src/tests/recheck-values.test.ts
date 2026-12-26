@@ -28,7 +28,7 @@ import type { PublicBenefitFacts } from "../public-facts.js";
 
 const FETCHED = { fetchedAt: "2026-10-21T01:00:00.000Z", batchFetchedAt: "2026-10-21T00:00:00.000Z" };
 const OFFICIAL = { url: "https://example.com/ir/yutai", verifiedAt: "2026-11-01T00:00:00.000Z" };
-const DISCLOSURE = { tdnetId: "9000001", publishedAt: "2026-12-07T06:00:00.000Z", documentUrl: "https://www2.jpx.co.jp/disc/12980/140120261207000001.pdf", textSha256: "a".repeat(64) };
+const DISCLOSURE = { kind: "tdnet_disclosure", tdnetId: "9000001", publishedAt: "2026-12-07T06:00:00.000Z", documentUrl: "https://www2.jpx.co.jp/disc/12980/140120261207000001.pdf", textSha256: "a".repeat(64) } as const;
 const UNIT = headedDescription("株主優待券", "20枚\n※1枚当たり500円相当");
 const TICKET = "施設利用券(1,000円相当)3枚";
 const LIMITED = "架空ギフト 1,000円相当\n※2026年9月末日・2027年3月末日限定";
@@ -79,7 +79,7 @@ beforeEach(() => {
   insert(15, 1, 3, "カレンダー", null, listing("1299", "カレンダー", [3]));
   // 1298: 適時開示から入れた行。額だけが古い
   insert(21, 2, 3, "お買物券 500円×4枚", 500, outdated(buildDisclosureBenefitFacts({ code: "1298", description: "お買物券 500円×4枚",
-    context: { minShares: [100], recordMonths: [3] }, disclosure: DISCLOSURE }), 500, "qualified_company_per_grant"), "voucher");
+    context: { minShares: [100], recordMonths: [3] }, source: DISCLOSURE }), 500, "qualified_company_per_grant"), "voucher");
   insert(31, 3, 3, UNIT, null, outdated(listing("1297", UNIT, [3]), null, "no_per_grant_face"));
   db = drizzle(async (sql, params, method) => {
     const stmt = sqlite.prepare(sql), bind = params as (null | number | string)[];
@@ -182,7 +182,7 @@ describe("反映", () => {
 describe("分野", () => {
   const QUO = headedDescription("QUOカード、自社製品", "500円分"), OWN = headedDescription("QUOカード、自社製品", "2,000円相当");
   const MEAL = headedDescription("お食事券", "3,000円分"), GIFT = headedDescription("優待品", "3,000円相当の品");
-  const disclosed = (description: string) => buildDisclosureBenefitFacts({ code: "1298", description, context: { minShares: [100], recordMonths: [9] }, disclosure: DISCLOSURE });
+  const disclosed = (description: string) => buildDisclosureBenefitFacts({ code: "1298", description, context: { minShares: [100], recordMonths: [9] }, source: DISCLOSURE });
 
   beforeEach(() => {
     sqlite.exec("DELETE FROM yutai_benefits");

@@ -38,12 +38,12 @@ function combinationOf(description: string): "allowed" | "not_allowed" | "unveri
   return allowed === forbidden ? "unverified" : forbidden ? "not_allowed" : "allowed";
 }
 
-/** 会社の適時開示を読んだ行の公開条件。金額は掲載サイトの行と同じ厳密判定だけで決める。 */
+/** 会社の適時開示か有価証券報告書を読んだ行の公開条件。金額は掲載サイトの行と同じ厳密判定だけで決める。 */
 export function buildDisclosureBenefitFacts(input: {
   code: string;
   description: string;
   context: { minShares: readonly number[]; recordMonths: readonly number[] };
-  disclosure: Omit<DisclosureBenefitSource, "kind">;
+  source: DisclosureBenefitSource;
 }): DisclosureBenefitFacts {
   const evaluation = evaluateCompanyValue(input.description, input.context);
   const facts = parsePublicBenefitFacts({
@@ -55,9 +55,9 @@ export function buildDisclosureBenefitFacts(input: {
     qualifiedAmount: evaluation.value,
     valueReasons: evaluation.reason.split(","),
     ...(evaluation.valueBasis === undefined ? {} : { valueBasis: evaluation.valueBasis }),
-    source: { kind: "tdnet_disclosure", ...input.disclosure },
+    source: input.source,
   }, input.code);
-  if (facts === null || facts.version !== 8) throw new Error("適時開示の公開条件DTOが不正です");
+  if (facts === null || facts.version !== 8) throw new Error("会社の公表資料の公開条件DTOが不正です");
   return facts;
 }
 
