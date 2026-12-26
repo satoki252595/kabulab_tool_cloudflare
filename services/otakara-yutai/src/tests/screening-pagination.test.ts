@@ -80,6 +80,16 @@ CREATE TABLE otakara_stock_scores (
   yutai_genre_ids text,
   scored_at integer NOT NULL DEFAULT (unixepoch())
 );
+CREATE TABLE jss_financials (
+  code text NOT NULL,
+  fiscal_period_end text NOT NULL,
+  disclosure_type text NOT NULL,
+  consolidated text NOT NULL,
+  accounting_standard text,
+  net_sales real,
+  license_tag text NOT NULL,
+  PRIMARY KEY (code, fiscal_period_end, disclosure_type, consolidated)
+);
 `;
 
 /**

@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { assertBenefitSchedule, formatRecordMonth, isRecurringBenefit } from "./src/record-date.js";
+import { assertBenefitSchedule, closingDayOf, isRecurringBenefit, recordMonthLabel, type ClosingDay } from "./src/record-date.js";
 import { termTip, TERM_TIP_STYLES } from "../../src/shared/term-tip.js";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
@@ -28,6 +28,7 @@ import {
   publicStockMetaLabel,
 } from "../../src/shared/db/public-columns.js";
 import { activeEquityCondition, yutaiExistsCondition } from "../../src/shared/db/active-equity.js";
+import { annualStatementCondition, jssFinancials } from "../../src/shared/db/jss-financials.js";
 import { trustedEstimateValue } from "../../src/shared/trusted-value.js";
 import { parsePublicBenefitFacts, VALUE_REASON_LABELS, type DisclosureBenefitFacts, type PublicBenefitFacts } from "./src/public-facts.js";
 
@@ -162,8 +163,40 @@ export const SCREENING_PAGE_SIZE = 50;
 /** /api/screening の limit 上限 (1 レスポンスの肥大抑止。offset とは別に 1 ページの大きさ)。 */
 export const SCREENING_MAX_LIMIT = 100;
 
-/** 一覧カードに載せる優待情報。`oneTimeDates` は一回限りの優待の基準日 (昇順)。 */
-type CardBenefits = { benefitMonths: number[]; oneTimeDates: string[]; hasAnytimeBenefit: boolean; benefitSummary: string; genres: string[] };
+/** 締め日を読む期末の範囲 (月)。提出の直前でも、直近2期の本決算が入る長さにする。 */
+const CLOSING_DAY_LOOKBACK_MONTHS = 36;
+
+/**
+ * 決算の締め日が月末ではない会社の締め日を、銘柄コード別に引く。月末締めの会社は入らない。
+ *
+ * 優待の権利は「月末」ではなく「基準日」の株主名簿で決まる。6月20日締めの会社の優待を「6月」とだけ
+ * 出すと、月末の2営業日前に買って間に合わない (2026-12-26 時点で優待のある 32 社が該当)。
+ * 銘柄コードは JSON で渡す (1 件ずつ渡すと、100 件の一覧で D1 のバインド上限を超える)。
+ */
+async function loadClosingDays(db: Database, codes: string[]): Promise<Map<string, ClosingDay>> {
+  const out = new Map<string, ClosingDay>();
+  if (codes.length === 0) return out;
+  const since = new Date();
+  since.setUTCMonth(since.getUTCMonth() - CLOSING_DAY_LOOKBACK_MONTHS);
+  const rows = await db.select({ code: jssFinancials.code, periodEnd: jssFinancials.fiscalPeriodEnd })
+    .from(jssFinancials)
+    .where(and(
+      sql`${jssFinancials.code} IN (SELECT value FROM json_each(${JSON.stringify(codes)}))`,
+      gte(jssFinancials.fiscalPeriodEnd, since.toISOString().slice(0, 10)),
+      annualStatementCondition(),
+    ));
+  for (const code of codes) {
+    const closing = closingDayOf(rows.filter((r) => r.code === code).map((r) => r.periodEnd));
+    if (closing !== null) out.set(code, closing);
+  }
+  return out;
+}
+
+/**
+ * 一覧カードに載せる優待情報。`monthLabels` は `benefitMonths` の表示 (基準日が月末でない会社は日付まで)、
+ * `oneTimeDates` は一回限りの優待の基準日 (昇順)。
+ */
+type CardBenefits = { benefitMonths: number[]; monthLabels: string[]; oneTimeDates: string[]; hasAnytimeBenefit: boolean; benefitSummary: string; genres: string[] };
 
 /**
  * 一覧カードに載せる優待情報 (権利月 / 一行サマリ / ジャンル名) を銘柄 ID 別に引く。
@@ -175,11 +208,12 @@ type CardBenefits = { benefitMonths: number[]; oneTimeDates: string[]; hasAnytim
  */
 async function loadCardBenefits(
   db: Database,
-  stockIds: number[],
+  cardStocks: readonly { id: number; code: string }[],
   filter: BenefitFilter,
 ): Promise<Map<number, CardBenefits>> {
   const out = new Map<number, CardBenefits>();
-  if (stockIds.length === 0) return out;
+  if (cardStocks.length === 0) return out;
+  const closingDays = await loadClosingDays(db, cardStocks.map((s) => s.code));
 
   const rows = await db.select({
     stockId: yutaiBenefits.stockId,
@@ -187,15 +221,18 @@ async function loadCardBenefits(
     recordMonth: yutaiBenefits.recordMonth,
     recordDate: yutaiBenefits.recordDate,
     genreId: yutaiBenefits.genreId,
-  }).from(yutaiBenefits).where(inArray(yutaiBenefits.stockId, stockIds));
+  }).from(yutaiBenefits).where(inArray(yutaiBenefits.stockId, cardStocks.map((s) => s.id)));
 
   const genreRows = await db.select({ id: yutaiGenres.id, name: yutaiGenres.name }).from(yutaiGenres);
   const genreMap = new Map(genreRows.map((g) => [g.id, g.name]));
 
-  for (const id of stockIds) {
+  for (const { id, code } of cardStocks) {
     const mine = rows.filter((b) => b.stockId === id);
+    const closing = closingDays.get(code) ?? null;
+    const benefitMonths = [...new Set(mine.filter(isRecurringBenefit).map((b) => b.recordMonth))].sort((a, b) => a - b);
     out.set(id, {
-      benefitMonths: [...new Set(mine.filter(isRecurringBenefit).map((b) => b.recordMonth))].sort((a, b) => a - b),
+      benefitMonths,
+      monthLabels: benefitMonths.map((month) => recordMonthLabel(month, closing)),
       oneTimeDates: oneTimeDates(mine),
       hasAnytimeBenefit: mine.some((b) => b.recordMonth === 0 && b.recordDate === null),
       benefitSummary: publicSummaries(matchingFirst(mine, filter)).join(" / "),
@@ -336,7 +373,7 @@ app.get("/api/screening", async (c) => {
     .orderBy(sortExpr, asc(stocks.id))
     .limit(limit).offset(offset);
 
-  const cardBenefits = await loadCardBenefits(db, rows.map(r => r.id), benefitFilter);
+  const cardBenefits = await loadCardBenefits(db, rows, benefitFilter);
 
   const items = rows.map(row => {
     const b = cardBenefits.get(row.id);
@@ -346,7 +383,7 @@ app.get("/api/screening", async (c) => {
       price: row.price, per: row.per, pbr: row.pbr, dividendYield: row.dividendYield,
       yutaiYield: row.yutaiYield, rsi14: row.rsi14,
       fundamentalScore: row.fundamentalScore, technicalScore: row.technicalScore, totalScore: row.totalScore,
-      benefitMonths: b.benefitMonths, oneTimeDates: b.oneTimeDates, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
+      benefitMonths: b.benefitMonths, monthLabels: b.monthLabels, oneTimeDates: b.oneTimeDates, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
     };
   });
 
@@ -638,7 +675,7 @@ export const TIPS = {
   recorddate: "単発基準日。この日の株主だけが受け取れる内容です。一回限りの優待のほか、この日が最後の優待と、初回だけ条件が違う優待があります。翌年以降も同じ内容とは限らないため、年間の優待利回りには含めません。",
   disclosure: "適時開示。上場会社が、株主や投資家の判断に関わる決定をすぐに公表する資料です。優待の新設・変更・廃止もここで発表されます。",
   anytime: "決まった権利確定月がない優待です。受取条件は会社の発表で確認してください。受取回数が未確定なため、年間優待利回りには加算しません。",
-  recordmonth: "権利確定月。この月末時点で株を保有していると株主優待がもらえます。権利付最終日（月末2営業日前）までに購入が必要。",
+  recordmonth: "権利確定月。この月の決まった日（基準日）に株主名簿に載っていると、株主優待がもらえます。基準日は月末の会社がほとんどですが、20日などの会社もあります（分かるものは日付まで表示）。買うのは基準日の2営業日前（権利付最終日）まで。基準日が休みの日なら、その前の営業日から数えます。",
   minshares: "最低必要株数。優待をもらうために最低限保有しなければならない株の数。通常100株単位です。",
   value_unknown: "この優待は商品名から金額を機械的に推定できません。自社製品・体験型・割引券・カタログギフトの一部などが該当します。「分からない=ダメ」ではなく、金額換算が難しいので投資判断はご自身で行ってください。",
 } as const;
@@ -647,9 +684,19 @@ function tip(key: keyof typeof TIPS, label: string): string {
   return termTip(label, TIPS[key]);
 }
 
-function recordMonthHtml(month: number): string {
-  const label = formatRecordMonth(month);
+function recordMonthHtml(month: number, closing: ClosingDay | null = null): string {
+  const label = recordMonthLabel(month, closing);
   return month === 0 ? termTip(label, TIPS.anytime) : label;
+}
+
+/** 基準日が月末ではない優待があるときの注意書き。月末だと思って買うと間に合わないので、開かなくても読める形で出す。 */
+export function renderRecordDayNote(months: readonly number[], closing: ClosingDay | null): string {
+  if (closing === null) return "";
+  const days = [...new Set(months)].sort((a, b) => a - b)
+    .filter((month) => recordMonthLabel(month, closing) !== recordMonthLabel(month, null))
+    .map((month) => recordMonthLabel(month, closing));
+  if (days.length === 0) return "";
+  return `<div class="guide"><strong>権利は月末ではなく、${days.join("・")}の株主名簿で決まります。</strong>この会社の決算日（${closing.month}月${closing.day}日、有価証券報告書より）に合わせた基準日です。その2営業日前までに買う必要があります（基準日が休みの日なら、その前の営業日から数えます）。</div>`;
 }
 
 /** 優待行（DBから取得された1行） */
@@ -868,11 +915,11 @@ export function renderValueNote(estimatedValue: number | null): string {
   return `<span class="product-value">推定 ${estimatedValue.toLocaleString()}円</span>`;
 }
 
-function renderBenefitGroups(groups: GenreGroup[]): string {
+function renderBenefitGroups(groups: GenreGroup[], closing: ClosingDay | null): string {
   if (groups.length === 0) return `<p style="color:var(--text-muted);margin:16px 0">優待情報がありません</p>`;
   return groups
     .map((g) => {
-      const monthsHtml = g.allMonths.map((m) => `<span class="month-tag">${recordMonthHtml(m)}</span>`).join("");
+      const monthsHtml = g.allMonths.map((m) => `<span class="month-tag">${recordMonthHtml(m, closing)}</span>`).join("");
       const tiersHtml = g.tiers
         .map((t) => {
           const productsHtml = t.products
@@ -880,7 +927,7 @@ function renderBenefitGroups(groups: GenreGroup[]): string {
               const dateNote = p.recordDate === null ? "" : `<span class="product-months">${tip("recorddate", "単発基準日")} ${h(p.recordDate)}</span>`;
               const isPartial = p.recordDate === null && p.months.length < g.allMonths.length;
               const monthNote = isPartial
-                ? `<span class="product-months">${p.months.map(recordMonthHtml).join("・")}のみ</span>`
+                ? `<span class="product-months">${p.months.map((m) => recordMonthHtml(m, closing)).join("・")}のみ</span>`
                 : "";
               // estimatedValue=null は「金額推定不能」の正直表示 (ルール1/2)。
               // 旧実装はバッジを silent に消して「価値ゼロ」「未取得」「推定不能」
@@ -1133,6 +1180,7 @@ app.get("/genres/:slug", async (c) => {
   // 除去した分だけページ境界が実際の銘柄数からずれて次ページの先頭を取りこぼす。
   // (#17 で /api/screening から外したのと同じ理由・同じ判断)
   const pageIds = rows.map(r => r.id);
+  const closingDays = await loadClosingDays(db, rows.map(r => r.code));
   const benefits = pageIds.length > 0
     ? await db.select({ stockId: yutaiBenefits.stockId, genreId: yutaiBenefits.genreId, shortSummary: yutaiBenefits.shortSummary, recordMonth: yutaiBenefits.recordMonth, recordDate: yutaiBenefits.recordDate })
         .from(yutaiBenefits).where(inArray(yutaiBenefits.stockId, pageIds))
@@ -1140,6 +1188,7 @@ app.get("/genres/:slug", async (c) => {
 
   const cards = rows.map(row => {
     const rowBenefits = benefits.filter(b => b.stockId === row.id);
+    const closing = closingDays.get(row.code) ?? null;
     const months = [...new Set(rowBenefits.filter(isRecurringBenefit).map(b => b.recordMonth))].sort((a, b) => a - b);
     const desc = publicSummaries(matchingFirst(rowBenefits, benefitFilter)).join(" / ");
     return `
@@ -1147,7 +1196,7 @@ app.get("/genres/:slug", async (c) => {
         <div class="stock-card">
           <div class="stock-header">
             <div class="stock-id"><span class="stock-code">${h(row.code)}</span><span class="stock-name">${h(row.name)}</span></div>
-            <div>${months.map(m => `<span class="tag">${recordMonthHtml(m)}</span>`).join("")}${oneTimeDates(rowBenefits).map(d => `<span class="tag">${tip("recorddate", "単発")} ${h(d)}</span>`).join("")}${rowBenefits.some(b => b.recordMonth === 0 && b.recordDate === null) ? `<span class="tag">${recordMonthHtml(0)}</span>` : ""}</div>
+            <div>${months.map(m => `<span class="tag">${recordMonthHtml(m, closing)}</span>`).join("")}${oneTimeDates(rowBenefits).map(d => `<span class="tag">${tip("recorddate", "単発")} ${h(d)}</span>`).join("")}${rowBenefits.some(b => b.recordMonth === 0 && b.recordDate === null) ? `<span class="tag">${recordMonthHtml(0)}</span>` : ""}</div>
           </div>
           <div class="scores">
             ${scoreBadge(row.totalScore, tip("total", "総合"))}
@@ -1277,7 +1326,7 @@ app.get("/screening", async (c) => {
   const totalRow = await db.select({ c: sql<number>`count(*)` }).from(stocks).where(initialWhere);
   const initialTotal = Number(totalRow[0]?.c ?? 0);
 
-  const initialBenefits = await loadCardBenefits(db, rows.map(r => r.id), {});
+  const initialBenefits = await loadCardBenefits(db, rows, {});
   const stocksData = rows.map(row => {
     const b = initialBenefits.get(row.id);
     if (b === undefined) throw new Error("一覧の優待集計が欠落しています");
@@ -1286,7 +1335,7 @@ app.get("/screening", async (c) => {
       price: row.price, per: row.per, pbr: row.pbr, dividendYield: row.dividendYield,
       yutaiYield: row.yutaiYield, rsi14: row.rsi14,
       fundamentalScore: row.fundamentalScore, technicalScore: row.technicalScore, totalScore: row.totalScore,
-      benefitMonths: b.benefitMonths, oneTimeDates: b.oneTimeDates, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
+      benefitMonths: b.benefitMonths, monthLabels: b.monthLabels, oneTimeDates: b.oneTimeDates, hasAnytimeBenefit: b.hasAnytimeBenefit, benefitSummary: b.benefitSummary, genres: b.genres,
     };
   });
 
@@ -1347,7 +1396,7 @@ app.get("/screening", async (c) => {
     var html = '';
     for (var i = 0; i < stocks.length; i++) {
       var s = stocks[i];
-      var months = s.benefitMonths.length > 0 ? s.benefitMonths.map(function(m){return '<span class="tag">'+m+'月</span>'}).join('') : '';
+      var months = s.monthLabels.map(function(m){return '<span class="tag">'+esc(m)+'</span>'}).join('');
       months += s.oneTimeDates.map(function(d){return '<span class="tag">' + ${JSON.stringify(tip("recorddate", "単発"))} + ' ' + esc(d) + '</span>'}).join('');
       if (s.hasAnytimeBenefit) months += '<span class="tag">' + ${JSON.stringify(recordMonthHtml(0))} + '</span>';
       var genres = s.genres && s.genres.length > 0 ? s.genres.map(function(g){return '<span class="genre-tag">'+esc(g)+'</span>'}).join('') : '';
@@ -1653,6 +1702,7 @@ app.get("/stocks/:code", async (c) => {
   const score = stockData.scores[0] ?? null;
   const genreSlugs = [...new Set(stockData.benefits.map((b) => b.genre?.slug).filter(Boolean))];
   const yutaiDisclosures = await loadYutaiDisclosures(db, stockData.id);
+  const closing = (await loadClosingDays(db, [code])).get(code) ?? null;
   const fromScreening = c.req.query("from") === "screening";
 
   return c.html(layout(`${stockData.name} (${code})`, `
@@ -1680,6 +1730,7 @@ app.get("/stocks/:code", async (c) => {
 
       <h3 style="margin-top:24px">${tip("yutai", "株主優待")}</h3>
       <div class="guide">${stockData.benefits.some(b => b.recordDate !== null || b.recordMonth === 0) ? `優待ごとの${tip("recordmonth", "権利確定月")}${stockData.benefits.some(b => b.recordMonth === 0 && b.recordDate === null) ? `、${recordMonthHtml(0)}の条件` : ""}${stockData.benefits.some(b => b.recordDate !== null) ? `、${tip("recorddate", "単発基準日")}` : ""}をご確認ください。` : `${tip("recordmonth", "権利確定月")}に加え、継続保有・選択・申込などの個別条件をご確認ください。`}${tip("minshares", "最低株数")}以上の保有が必要です。</div>
+      ${renderRecordDayNote(stockData.benefits.filter(isRecurringBenefit).map((b) => b.recordMonth), closing)}
       ${renderBenefitGroups(groupBenefits(
         // `any` にしない: `with.benefits.columns` から shortSummary を落とすと
         // publicSummary(b) が全行 "" になり、型でもテストでも気づけないまま
@@ -1705,7 +1756,7 @@ app.get("/stocks/:code", async (c) => {
           estimateValueSource: b.estimateValueSource,
           facts: parsePublicBenefitFacts(b.publicFacts, code),
         }))
-      ))}
+      ), closing)}
       ${renderYutaiDisclosures(yutaiDisclosures)}
     </div>
   `));

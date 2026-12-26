@@ -99,6 +99,16 @@ CREATE TABLE yutai_disclosure_reviews (
   outcome text NOT NULL,
   recheck_on text
 );
+CREATE TABLE jss_financials (
+  code text NOT NULL,
+  fiscal_period_end text NOT NULL,
+  disclosure_type text NOT NULL,
+  consolidated text NOT NULL,
+  accounting_standard text,
+  net_sales real,
+  license_tag text NOT NULL,
+  PRIMARY KEY (code, fiscal_period_end, disclosure_type, consolidated)
+);
 `;
 
 function createD1(sqlite: DatabaseSync): unknown {
@@ -304,6 +314,41 @@ describe("GET /stocks/:code のライセンス境界", () => {
       sqlite.prepare("UPDATE otakara_stock_scores SET yutai_genre_ids = NULL WHERE stock_id = 3").run();
       sqlite.prepare("UPDATE yutai_benefits SET record_date = NULL, record_month = 3 WHERE stock_id = 3").run();
     }
+  });
+
+  it("月末締めではない会社は、基準日の日付を銘柄ページと一覧の全部に出す", async () => {
+    sqlite.prepare("UPDATE yutai_benefits SET record_month = 12 WHERE stock_id = 3").run();
+    sqlite.prepare("UPDATE otakara_stock_scores SET yutai_genre_ids = '[1]' WHERE stock_id = 3").run();
+    const insert = sqlite.prepare("INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type, consolidated, accounting_standard, license_tag) VALUES (?, ?, ?, '連結', ?, ?)");
+    const year = new Date().getUTCFullYear();
+    insert.run(CODE_EQUITY, `${year - 1}-06-20`, "本決算", "日本基準", "commercial-ok");
+    insert.run(CODE_EQUITY, `${year - 2}-06-20`, "本決算", "日本基準", "commercial-ok");
+    // 締め日の根拠にしてはいけない行: 四半期、短信だけの期、後の有報から作った配当だけの行。
+    insert.run(CODE_EQUITY, `${year - 1}-09-20`, "1Q", "日本基準", "commercial-ok");
+    insert.run(CODE_EQUITY, `${year}-06-30`, "本決算", "日本基準", "factual-cite");
+    insert.run(CODE_EQUITY, `${year}-01-31`, "本決算", null, "commercial-ok");
+    try {
+      const html = await detailHtml(CODE_EQUITY);
+      expect(html).toContain('class="month-tag">12月20日<');
+      expect(html).toContain("権利は月末ではなく、12月20日の株主名簿で決まります。");
+      expect(html).toContain("決算日（6月20日、有価証券報告書より）");
+      const genrePage = await (await otakaraYutaiApp.request("/genres/quo", {}, { DB: d1 })).text();
+      expect(genrePage).toContain('<span class="tag">12月20日</span>');
+      const api = await (await otakaraYutaiApp.request("/api/screening?limit=50", {}, { DB: d1 })).json() as { items: { code: string; benefitMonths: number[]; monthLabels: string[] }[] };
+      expect(api.items.find((x) => x.code === CODE_EQUITY)).toMatchObject({ benefitMonths: [12], monthLabels: ["12月20日"] });
+      const screeningPage = await (await otakaraYutaiApp.request("/screening", {}, { DB: d1 })).text();
+      expect(screeningPage).toContain('"monthLabels":["12月20日"]');
+    } finally {
+      sqlite.prepare("DELETE FROM jss_financials").run();
+      sqlite.prepare("UPDATE otakara_stock_scores SET yutai_genre_ids = NULL WHERE stock_id = 3").run();
+      sqlite.prepare("UPDATE yutai_benefits SET record_month = 3 WHERE stock_id = 3").run();
+    }
+  });
+
+  it("月末締めの会社は月だけを出し、月末ではないという注意書きを出さない", async () => {
+    const html = await detailHtml(CODE_EQUITY);
+    expect(html).toContain('class="month-tag">3月<');
+    expect(html).not.toContain("権利は月末ではなく");
   });
 
   it.each(Object.entries(SENTINELS))("%s の値が HTML に出ない", async (_column, sentinel) => {

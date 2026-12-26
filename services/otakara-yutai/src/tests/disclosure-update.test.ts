@@ -435,6 +435,9 @@ describe("作業場所の読み取り", () => {
 });
 
 describe("画面", () => {
+  // 財務の表は取得パイプライン側の DDL で作られ、drizzle/d1 には無い。締め日を引く列だけを用意する。
+  beforeEach(() => sqlite.exec("CREATE TABLE jss_financials (code text NOT NULL, fiscal_period_end text NOT NULL, disclosure_type text NOT NULL, consolidated text NOT NULL, accounting_standard text, net_sales real, license_tag text NOT NULL, PRIMARY KEY (code, fiscal_period_end, disclosure_type, consolidated))"));
+
   /** D1 バインディングの最小の形。 */
   const binding = () => ({ prepare: (query: string) => {
     const make = (params: unknown[]) => {
