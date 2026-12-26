@@ -6,6 +6,7 @@
  * 別々の優待と数えると「額が複数ある」として落ちる。ここでは次の2つだけを行う:
  *   - 書かれた総額と「単価×枚数」がぴったり一致するときに、総額1つへまとめる
  *   - 総額が書かれていないときに、同じ優待の単価と枚数を掛けた額へ置き換える
+ *     (「3,500円相当の品の中から2商品を選択」の、品の額と選べる数も同じ)
  * 推定・端数・概算は扱わない。一致しない表記は触らず、後段の判定 (額が複数・単価のみ) に
  * 落とさせる。数字以外の語 (年間・約・選択 など) は元の位置に残すので、後段の判定に効く。
  */
@@ -127,6 +128,18 @@ export function joinSplitDelivery(description: string, recordMonths: readonly nu
   return found === null || number(found[1]) * number(found[2]) !== number(found[3]) ? description : text.replace(found[0], worth(number(found[3])));
 }
 
+/** 決まった額の品から2つ以上を選ぶ書き方。「3,500円相当の地元商品の中から2商品を選択」。 */
+const CHOSEN_GOODS = new RegExp(String.raw`${YEN}(?:相当分|相当|分)(の[^\s0-9。、,(（)）]{1,16}?から)\s*([2-9])\s*(?:商品|品|点|つ|個)を?(?=お?選)`, "g");
+
+/**
+ * 「N円相当の品の中から M 商品を選択」を、受け取る合計 (N×M) の文にする。品の額が1つだけ書かれ、合計が
+ * 書かれていない文に限る。ほかに円の額があれば、それが合計や別の優待かもしれないので触らない。
+ */
+function multiplyChosenGoods(text: string): string {
+  return [...text.matchAll(new RegExp(YEN, "g"))].length !== 1 ? text
+    : text.replace(CHOSEN_GOODS, (_w: string, u: string, us: string | undefined, goods: string, q: string) => `${worth(yen(u, us) * number(q))}${goods}`);
+}
+
 /**
  * 1回の付与の額が読める形へ整える。金額と枚数の結び付きが式で確かめられた部分だけを
  * 「○円相当」に置き換え、ほかの文字は変えない。
@@ -134,5 +147,5 @@ export function joinSplitDelivery(description: string, recordMonths: readonly nu
 export function canonicalGrantText(descRaw: string): string {
   const text = mergeRestatedTotals(normalizeNumeric(descRaw))
     .replace(new RegExp(PRODUCT, "gi"), (_w: string, u: string, us: string | undefined, q: string) => worth(yen(u, us) * number(q)));
-  return resolveDeclaredUnit(text);
+  return resolveDeclaredUnit(multiplyChosenGoods(text));
 }
