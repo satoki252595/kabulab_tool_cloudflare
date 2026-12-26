@@ -21,14 +21,15 @@ const build = (text: string) => buildPublicBenefitFacts({ code: "7203", descript
   context: { minShares: [100], recordMonths: [3] }, fetchedAt: null, batchFetchedAt: null });
 
 describe("全文に束縛した1点選択の構造", () => {
-  it("記載額・単位を選択肢に保ち、評価額や合計額にしない", () => {
+  it("記載額・単位を選択肢に保ち、選ぶ物で変わる額はいちばん低い額にする。合計はしない", () => {
     const facts = build(description);
-    expect(facts).toMatchObject({ version: 2, qualifiedAmount: null, valueStatus: "unresolved",
+    expect(facts).toMatchObject({ version: 2, qualifiedAmount: 1000, valueStatus: "source_amount_qualified", valueBasis: [{ kind: "lowest_choice" }],
       conditionStructure: { status: "literal_parsed", sourceSha256: createHash("sha256").update(description).digest("hex"),
         ast: { take: 1, options: [{ ordinal: 1, listedYen: 1000, notation: "相当" }, { ordinal: 2, listedYen: 2000, notation: "分" }] } } });
     expect(parsePublicBenefitFacts(JSON.stringify(facts), "7203")).toEqual(facts);
-    const html = renderBenefitFacts(facts, null);
-    expect(html).toContain("2選択肢から1点を選択");
+    const html = renderBenefitFacts(facts, 1000);
+    expect(html).toContain("2選択肢から1点を選択（掲載額は選ぶ物で変わります）");
+    expect(html).toContain("掲載額の条件を確認済み（選ぶ物で変わる額のうち、いちばん低い額）");
     expect(html).toContain("複数の保有期間・株数段階・併用の構造は未解析");
     expect(html).not.toContain("カタログギフト");
     expect(html).not.toContain("2,000円");
@@ -38,9 +39,14 @@ describe("全文に束縛した1点選択の構造", () => {
     const facts = build(description.replace("2,000円分", "1,000円分"));
     expect(facts).toMatchObject({ version: 2, choice: true, qualifiedAmount: 1000, valueStatus: "source_amount_qualified",
       valueReasons: ["qualified_company_per_grant"], conditionStructure: { status: "literal_parsed" } });
+    expect(facts).not.toHaveProperty("valueBasis");
     expect(parsePublicBenefitFacts(JSON.stringify(facts), "7203")).toEqual(facts);
     expect(renderBenefitFacts(facts, 1000)).toContain("2選択肢から1点を選択（どれを選んでも掲載額は同じです）");
-    expect(() => parsePublicBenefitFacts({ ...facts, qualifiedAmount: 2000 })).toThrow(/掲載選択肢の値/);
+    expect(() => parsePublicBenefitFacts({ ...facts, qualifiedAmount: 2000 })).toThrow(/掲載選択肢と額/);
+    // どれを選んでも同じ額なのに「選ぶ物で変わる」と添えない。違う額なら、添えずに出さない。
+    expect(() => parsePublicBenefitFacts({ ...facts, valueBasis: [{ kind: "lowest_choice" }] })).toThrow(/掲載選択肢と額/);
+    const { valueBasis: _basis, ...unlabelled } = build(description);
+    expect(() => parsePublicBenefitFacts(unlabelled)).toThrow(/掲載選択肢と額/);
   });
 
   it("旧v1を改変せず読み、未知構造・番号・単位・額の昇格を拒否する", () => {
@@ -51,7 +57,7 @@ describe("全文に束縛した1点選択の構造", () => {
     const facts = build(description);
     for (const invalid of [
       { ...facts, version: 3 }, { ...facts, version: 1 },
-      { ...facts, qualifiedAmount: 1000, valueStatus: "source_amount_qualified", valueReasons: ["qualified_company_per_grant"] },
+      { ...facts, qualifiedAmount: 2000 },
       { ...facts, conditionStructure: { ...structure, sourceSha256: "invalid" } },
       { ...facts, conditionStructure: { ...structure, label: "原文を持ち込まない" } },
       { ...facts, conditionStructure: { ...structure, ast: { ...structure.ast, take: 2 } } },
@@ -61,7 +67,7 @@ describe("全文に束縛した1点選択の構造", () => {
     ]) expect(() => parsePublicBenefitFacts(invalid)).toThrow();
   });
 
-  it("説明の自動作成は、共有判定の額をそのまま添える (同額の選択肢なら額あり、違えば空欄)", () => {
+  it("説明の自動作成は、共有判定の額をそのまま添える (同額の選択肢ならその額、違えばいちばん低い額)", () => {
     const compile = (text: string) => {
       const task = selectSummaryTasks([{ id: 1, stockId: 1, stockCode: "9990", stockName: "", description: text, shortSummary: null,
         estimatedValue: null, estimateValueSource: null, minShares: 100, recordMonth: 3, recordDate: null, updatedAt: 0 }])[0];
@@ -71,8 +77,8 @@ describe("全文に束縛した1点選択の構造", () => {
     expect(same.result).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 1,000円分から1点選択", estimatedValue: 1000 });
     expect(same.rule).toEqual({ value: 1000, reason: "qualified_company_per_grant" });
     const differs = compile(description);
-    expect(differs.result).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 2,000円分から1点選択", estimatedValue: null });
-    expect(differs.rule).toEqual({ value: null, reason: "choice" });
+    expect(differs.result).toMatchObject({ shortSummary: "カタログギフト 1,000円相当、食事券 2,000円分から1点選択", estimatedValue: 1000 });
+    expect(differs.rule).toEqual({ value: 1000, reason: "qualified_company_per_grant", valueBasis: [{ kind: "lowest_choice" }] });
   });
 
   it("番号欠け/重複/範囲/注記/非円額/余分な行/未知見出しを全文不一致として保留する", () => {
@@ -99,7 +105,8 @@ describe("全文に束縛した1点選択の構造", () => {
     expect([...new Set(saved.groups.map(row => row.code))]).toEqual(["3148", "7585", "8278"]);
     expect(saved.groups.reduce((n, row) => n + row.rows, 0)).toBe(19);
     for (const row of saved.groups) {
-      const base = build(description);
+      // 保存した15群は、額を決めていなかったときの形。
+      const { valueBasis: _basis, ...base } = { ...build(description), qualifiedAmount: null, valueStatus: "unresolved", valueReasons: ["choice"] };
       const facts = { ...base, source: { ...base.source, listingUrl: `https://minkabu.jp/stock/${row.code}/yutai` }, sourceGroup: row.taskId, conditionStructure: { status: "literal_parsed", rule: "one-of-list-v1", sourceSha256: row.sourceSha256, ast: row.ast } };
       expect(parsePublicBenefitFacts(facts, row.code)?.version).toBe(2);
     }

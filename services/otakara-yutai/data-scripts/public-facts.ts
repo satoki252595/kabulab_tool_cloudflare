@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { parseBenefitChoiceStructure } from "./choice-structure.js";
 import { parseBenefitHoldingStructure } from "./holding-structure.js";
 import { extractBenefitTierLiterals, parseBenefitRecordTierStructure } from "./record-tier-structure.js";
@@ -6,18 +7,22 @@ import { qualifyCompanyValue, readingCandidates } from "./amount-reading.js";
 import { grantAmountCandidates } from "./estimated-value-guard.js";
 import { joinSplitDelivery } from "./grant-amount.js";
 import { sourceSummaryConditions } from "./summary-contract.js";
-import { parsePublicBenefitFacts, type DisclosureBenefitFacts, type DisclosureBenefitSource, type ListingBenefitFacts } from "../src/public-facts.js";
+import { parsePublicBenefitFacts, type DisclosureBenefitFacts, type DisclosureBenefitSource, type ListingBenefitFacts, type ValueBasis } from "../src/public-facts.js";
 import { compileMusashinoOfficialLiteral } from "./musashino-source.js";
 import { compileKawasakiOfficialLiteral, KAWASAKI_OFFICIAL_URL } from "./kawasaki-source.js";
 import { compileArclandsOfficialLiteral, ARCLANDS_OFFICIAL_URL } from "./arclands-source.js";
 
+/** 会社が示した額の判定結果。人によって違う額のうちどれかを選んだときだけ `valueBasis` が付く (1つに決まる優待には項目そのものが無い)。 */
+export type CompanyValueEvaluation = { value: number | null; reason: string; valueBasis?: readonly ValueBasis[] };
+
 /** モデルを起動せず既存の厳密額面判定を共用する。候補の最大値・合計を採らない。 */
-export function evaluateCompanyValue(source: string, context: { minShares: readonly number[]; recordMonths: readonly number[] }) {
+export function evaluateCompanyValue(source: string, context: { minShares: readonly number[]; recordMonths: readonly number[] }): CompanyValueEvaluation {
   const description = joinSplitDelivery(source, context.recordMonths), candidates = grantAmountCandidates(description);
   const judge = (value: number) => ({ value, verdict: qualifyCompanyValue(description, value, context) });
   const verdicts = candidates.map(judge);
-  const accepted = [...verdicts, ...readingCandidates(description).map(judge)].filter(v => v.verdict.qualified);
-  if (accepted.length === 1) return { value: accepted[0].value, reason: "qualified_company_per_grant" };
+  const accepted = [...verdicts, ...readingCandidates(description).map(judge)].flatMap(({ value, verdict }) => verdict.qualified ? [{ value, basis: verdict.basis }] : []);
+  if (accepted.length === 1) return { value: accepted[0].value, reason: "qualified_company_per_grant",
+    ...(accepted[0].basis.length === 0 ? {} : { valueBasis: accepted[0].basis }) };
   return {
     value: null,
     reason: accepted.length > 1 ? "ambiguous_qualified_amounts" : candidates.length === 0 ? "no_source_yen_amount"
@@ -49,6 +54,7 @@ export function buildDisclosureBenefitFacts(input: {
     valueStatus: evaluation.value === null ? "unresolved" : "source_amount_qualified",
     qualifiedAmount: evaluation.value,
     valueReasons: evaluation.reason.split(","),
+    ...(evaluation.valueBasis === undefined ? {} : { valueBasis: evaluation.valueBasis }),
     source: input.source,
   }, input.code);
   if (facts === null || facts.version !== 8) throw new Error("会社の公表資料の公開条件DTOが不正です");
@@ -69,7 +75,8 @@ export function buildPublicBenefitFacts(input: {
   const holdingStructure = parseBenefitHoldingStructure(input.description);
   const choiceStructure = parseBenefitChoiceStructure(input.description);
   const recordTier = parseBenefitRecordTierStructure(input.description);
-  const qualifiedRecordTier = recordTier !== null && evaluation.value === null && evaluation.reason === "ambiguous_condition_tiers";
+  const qualifiedRecordTier = recordTier !== null && (evaluation.value === null ? evaluation.reason === "ambiguous_condition_tiers"
+    : evaluation.value === recordTier.ast.tiers[0].listedYen && isDeepStrictEqual(evaluation.valueBasis, [{ kind: "shortest_holding", months: 0 }]));
   const tierLiterals = holdingStructure === null && !qualifiedRecordTier && choiceStructure.status !== "literal_parsed" ? extractBenefitTierLiterals(input.description) : null;
   const initial = compileMusashinoOfficialLiteral(input.description)?.recordDate === "2026-09-30";
   const kawasaki = compileKawasakiOfficialLiteral(input.description);
@@ -95,6 +102,7 @@ export function buildPublicBenefitFacts(input: {
     valueStatus: evaluation.value === null ? "unresolved" : "source_amount_qualified",
     qualifiedAmount: evaluation.value,
     valueReasons: evaluation.reason.split(","),
+    ...(evaluation.valueBasis === undefined ? {} : { valueBasis: evaluation.valueBasis }),
     source: {
       listingUrl: `https://minkabu.jp/stock/${input.code}/yutai`,
       fetchedAt: input.fetchedAt,

@@ -11,6 +11,7 @@ import { selectSummaryTasks, type BenefitRow } from "../../data-scripts/summary-
 import { SUMMARY_MAX_CHARS } from "../../data-scripts/summary-contract.js";
 import saved from "./fixtures/record-tier-saved1.json";
 
+const START = [{ kind: "shortest_holding", months: 0 }];
 const hash = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 const privatePath = join(ROOT, "tmp/yutai-record-tier-proof-v1/saved1.private.json");
 // 文法の境界用入力。実制度・実掲載文や本番データではない。
@@ -24,16 +25,16 @@ const row = (text: string): BenefitRow => ({ id: 49050, stockId: 1, stockCode: "
 const compile = (text: string) => compileSimpleSummary(selectSummaryTasks([row(text)])[0]);
 
 describe("全文で対応した保有2tierと名簿記録条件の定型要約", () => {
-  it("両期間・両額面と名簿回数を保持し、単一評価額を選ばず正常取込を通す", () => {
+  it("両期間・両額面と名簿回数を保持し、持ち始めの人の額で正常取込を通す", () => {
     const rows = [row(description)];
     const tasks = selectSummaryTasks(rows);
     const result = compileSimpleSummary(tasks[0]);
-    expect(result).toMatchObject({ shortSummary: saved.expectedSummary, estimatedValue: null });
-    expect(companyValue(tasks[0])).toEqual({ value: null, reason: "ambiguous_condition_tiers" });
+    expect(result).toMatchObject({ shortSummary: saved.expectedSummary, estimatedValue: 2000 });
+    expect(companyValue(tasks[0])).toEqual({ value: 2000, reason: "qualified_company_per_grant", valueBasis: START });
     const plan = planSummaryImport({ tasks, currentRows: rows, resultsText: JSON.stringify(result) });
     expect(plan.rejections).toEqual([]);
     expect(plan.updates).toHaveLength(1);
-    expect(plan.updates[0].estimatedValue).toBeNull();
+    expect(plan.updates[0]).toMatchObject({ estimatedValue: 2000, estimateValueSource: "company" });
     expect(rows[0]).toEqual(row(description));
   });
 
@@ -44,7 +45,7 @@ describe("全文で対応した保有2tierと名簿記録条件の定型要約",
     expect(result?.shortSummary).toBe("保有2年未満はQUOカード2,000円相当、2年以上は5,000円相当（継続・株主名簿5回以上）");
     expect(result?.shortSummary).not.toContain("同一");
     expect(result?.shortSummary).not.toContain("連続");
-    expect(result?.estimatedValue).toBeNull();
+    expect(result?.estimatedValue).toBe(2000);
   });
 
   it("株数・本人資格・同一名義・併用・別tier・未知注記を部分抽出で成功化しない", () => {
@@ -56,13 +57,13 @@ describe("全文で対応した保有2tierと名簿記録条件の定型要約",
       description.replaceAll("1年", "9007199254740992年")]) {
       expect(compile(changed)).toBeNull();
     }
-    // 名簿の回数の全文資格を外れたら、回数を書かず、品名と両方の段の額だけを残す。額は 1 つに決めない。
+    // 名簿の回数の全文資格を外れたら、回数を書かず、品名と両方の段の額だけを残す。額は持ち始めの人の額。
     for (const [changed, item] of [...["\n同一名義に限る", "\n同一株主番号で連続3回", "\n併用可", "\n300株以上"].map(suffix => [description + suffix, "QUOカード"]),
       [description.replace("3回以上", "3回以下"), "QUOカード"], [description.replace("記載または記録", "連続記録"), "QUOカード"],
       [description.replace("毎年3月", "毎年13月"), "QUOカード"], [description.replace("3回", "0回"), "QUOカード"],
       [description.replace("QUOカード", "未知の商品"), "未知の商品"]]) {
       expect(changed).not.toBe(description);
-      expect(compile(changed)).toMatchObject({ shortSummary: `オリジナル${item} 1年未満保有は2,000円相当、1年以上保有は5,000円相当`, estimatedValue: null });
+      expect(compile(changed)).toMatchObject({ shortSummary: `オリジナル${item} 1年未満保有は2,000円相当、1年以上保有は5,000円相当`, estimatedValue: 2000 });
     }
   });
 
@@ -72,15 +73,15 @@ describe("全文で対応した保有2tierと名簿記録条件の定型要約",
     const text = description.replace("2,000円", "999,999,999,999,999円").replace("5,000円", "888,888,888,888,888円");
     const rows = [row(text)], tasks = selectSummaryTasks(rows), result = compileSimpleSummary(tasks[0]);
     expect(result !== null && result.shortSummary.length > 60 && result.shortSummary.length <= SUMMARY_MAX_CHARS).toBe(true);
-    expect(result?.estimatedValue).toBeNull();
+    expect(result?.estimatedValue).toBe(999_999_999_999_999);
     const plan = planSummaryImport({ tasks, currentRows: rows, resultsText: JSON.stringify(result) });
     expect(plan.rejections).toEqual([]); expect(plan.updates.length).toBe(1);
   });
 
-  it("掲載2期間と名簿定義は構造化し、本人適用と評価額は未資格のまま保つ", () => {
+  it("掲載2期間と名簿定義は構造化し、額は持ち始めの人の額と示す。本人適用は未資格のまま保つ", () => {
     const facts = buildPublicBenefitFacts({ code: "1899", description, context: { minShares: [200], recordMonths: [12] },
       fetchedAt: null, batchFetchedAt: null });
-    expect(facts).toMatchObject({ version: 4, qualifiedAmount: null, valueReasons: ["ambiguous_condition_tiers"],
+    expect(facts).toMatchObject({ version: 4, qualifiedAmount: 2000, valueReasons: ["qualified_company_per_grant"], valueBasis: START,
       holdingPeriods: ["1年未満", "1年以上"], combination: "unverified", conditionStructure: { status: "literal_parsed", applicability: "unverified",
         ast: { registryDefinition: { continuousHoldingPeriod: "1年以上", minimumEntries: 3, entryMeaning: "listed_or_recorded" }, shipment: { month: 3, part: "下旬", status: "planned" } } } });
   });
@@ -94,11 +95,11 @@ describe("全文で対応した保有2tierと名簿記録条件の定型要約",
     const tasks = selectSummaryTasks(original.rows, { retaskKeys: new Set([original.key]) });
     expect(tasks).toHaveLength(1);
     const result = compileSimpleSummary(tasks[0]);
-    expect(result).toMatchObject({ shortSummary: saved.expectedSummary, estimatedValue: null });
+    expect(result).toMatchObject({ shortSummary: saved.expectedSummary, estimatedValue: 2000 });
     const plan = planSummaryImport({ tasks, currentRows: original.rows, resultsText: JSON.stringify(result) });
     expect(plan.rejections).toEqual([]);
     expect(plan.updates).toHaveLength(1);
-    expect(plan.updates[0].estimatedValue).toBeNull();
+    expect(plan.updates[0].estimatedValue).toBe(2000);
     expect(tasks[0].recipients).toEqual(saved.recipients);
   });
 });

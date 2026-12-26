@@ -451,7 +451,7 @@ describe("importYutaiFull は母集団の銘柄の優待だけを作り直す", 
     captureConsole();
     const sourceFetchedAt = "2026-10-13T15:00:00.000Z";
     const batchFetchedAt = "2026-10-13T15:01:00.000Z";
-    const data = fetched(NEW_HOLDER.code, "5年以上保有、架空QUOカード3,000円分または架空米を選択して応募");
+    const data = fetched(NEW_HOLDER.code, "5年以上保有、架空割引券3枚または架空米を選択して応募");
     await importYutaiFull(db, [...HELD.map(s => fetched(s.code)), { ...data, sourceFetchedAt }], makeRecordingSender().sender, batchFetchedAt);
     const saved = sqlite.prepare("SELECT public_facts FROM yutai_benefits WHERE stock_id=?").get(NEW_HOLDER.id) as { public_facts: string };
     expect(parsePublicBenefitFacts(saved.public_facts, NEW_HOLDER.code)).toMatchObject({

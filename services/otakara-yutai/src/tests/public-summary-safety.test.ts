@@ -241,18 +241,33 @@ describe("groupBenefits", () => {
 
 describe("renderValueNote", () => {
   it("正の推定額は「推定 N円」と出す", () => {
-    expect(renderValueNote(3000)).toContain("推定 3,000円");
+    const html = renderValueNote(3000, undefined);
+    expect(html).toContain("推定 3,000円");
+    expect(html).not.toContain("tip");
+  });
+
+  it("人によって額が違う優待は、どの額を出しているかを横に添える", () => {
+    expect(renderValueNote(1000, [{ kind: "shortest_holding", months: 0 }])).toContain("持ち始めの額");
+    expect(renderValueNote(1000, [{ kind: "shortest_holding", months: 6 }])).toContain("半年以上保有の額");
+    expect(renderValueNote(1000, [{ kind: "shortest_holding", months: 12 }])).toContain("1年以上保有の額");
+    expect(renderValueNote(1000, [{ kind: "shortest_holding", months: 3 }])).toContain("3か月以上保有の額");
+    expect(renderValueNote(1000, [{ kind: "lowest_choice" }])).toContain("選ぶ物で変わる");
+    expect(renderValueNote(3000, [{ kind: "approximate" }])).toContain("推定 約3,000円");
+    const both = renderValueNote(1000, [{ kind: "shortest_holding", months: 0 }, { kind: "lowest_choice" }, { kind: "approximate" }]);
+    expect(both).toContain("推定 約1,000円");
+    expect(both).toContain("持ち始めの額");
+    expect(both).toContain("選ぶ物で変わる");
   });
 
   it("null は推定不能の正直表示", () => {
-    const html = renderValueNote(null);
+    const html = renderValueNote(null, undefined);
     expect(html).toContain("product-value-unknown");
     expect(html).toContain("金額換算が難しい優待");
   });
 
   it("0 も推定不能にする (「推定 0円」は価値ゼロの断定になるため)", () => {
     // 0 は仕様上あり得ない値 (旧 LLM 経路の残存)。値は修復計画で null 化する
-    const html = renderValueNote(0);
+    const html = renderValueNote(0, undefined);
     expect(html).toContain("product-value-unknown");
     expect(html).toContain("金額換算が難しい優待");
     expect(html).not.toContain("推定 0円");

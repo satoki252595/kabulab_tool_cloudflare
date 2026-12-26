@@ -80,7 +80,7 @@ describe("明示v1条件だけの有限更新", () => {
     const before = recordTierRows(), fixed = recordTierScope(before), plan = planPublicFactsV1RecordTierUpgrade(source(before), before, fixed);
     expect(plan).toMatchObject({ groups: 1, targetRows: 1, codes: ["7203"] });
     const next = parsePublicBenefitFacts(plan.expected[0].publicFacts)!;
-    expect(next).toMatchObject({ version: 4, qualifiedAmount: null, valueReasons: ["ambiguous_condition_tiers"], conditionStructure: { applicability: "unverified" } });
+    expect(next).toMatchObject({ version: 4, qualifiedAmount: 2000, valueReasons: ["qualified_company_per_grant"], valueBasis: [{ kind: "shortest_holding", months: 0 }], conditionStructure: { applicability: "unverified" } });
     if (next.version !== 4) throw new Error("v4 required");
     const { conditionStructure, ...fields } = next; void conditionStructure;
     expect({ ...fields, version: 1 }).toEqual(parsePublicBenefitFacts(before[0].publicFacts));
@@ -102,7 +102,7 @@ describe("明示v1条件だけの有限更新", () => {
     }
     const plan = planPublicFactsV1RecordTierUpgrade(source(before), before, fixed);
     for (const first of [{ ...before[0], publicFacts: plan.expected[0].publicFacts },
-      { ...before[0], publicFacts: JSON.stringify({ ...JSON.parse(before[0].publicFacts!), qualifiedAmount: 2000 }) },
+      { ...before[0], publicFacts: JSON.stringify({ ...JSON.parse(before[0].publicFacts!), qualifiedAmount: 5000 }) },
       { ...before[0], description: before[0].description + "\n同一株主番号で連続記録" }]) {
       const changed = [first, before[1]]; expect(() => planPublicFactsV1RecordTierUpgrade(source(changed), changed, fixed)).toThrow();
     }

@@ -293,7 +293,7 @@ describe("runMonthlyRebuild batch writes (L-56)", () => {
   it("不認定の company 値・source NULL 値は利回りに入れない (null で書く)", async () => {
     const rows = benefits.map((b) =>
       b.stockId === 1
-        ? { ...b, description: "架空券 5,000円相当または架空米を選択", estimatedValue: 5000 }
+        ? { ...b, description: "抽選で100名様に架空券 5,000円相当", estimatedValue: 5000 }
         : b.stockId === 2
           ? { ...b, estimateValueSource: null as unknown as string }
           : b
@@ -303,10 +303,20 @@ describe("runMonthlyRebuild batch writes (L-56)", () => {
     const finRows = calls
       .filter((c) => c.table === otakaraSchema.stockFinancials)
       .flatMap((c) => c.rows as { stockId: number; yutaiYield: number | null }[]);
-    // 1: choice HOLD → null。2: source NULL → null。3: 正常に算定。
+    // 1: 抽選は額が決まらない → null。2: source NULL → null。3: 正常に算定。
     expect(finRows.find((r) => r.stockId === 1)?.yutaiYield).toBeNull();
     expect(finRows.find((r) => r.stockId === 2)?.yutaiYield).toBeNull();
     expect(finRows.find((r) => r.stockId === 3)?.yutaiYield).toBe((1000 / (1000 * 100)) * 100);
+  });
+
+  it("選ぶ物で額が変わる優待は、いちばん低い額で利回りを出す", async () => {
+    const rows = benefits.map((b) => b.stockId === 1
+      ? { ...b, description: "◇以下より1点を選択\n1、架空券 5,000円相当\n2、架空米 3,000円相当", estimatedValue: 3000 } : b);
+    const { db, calls } = makeStub(rows);
+    await runMonthlyRebuild(db, { collectOverlay: fakeCollect, sendOverlayBatch: makeThrowingSender() });
+    const finRows = calls.filter((c) => c.table === otakaraSchema.stockFinancials)
+      .flatMap((c) => c.rows as { stockId: number; yutaiYield: number | null }[]);
+    expect(finRows.find((r) => r.stockId === 1)?.yutaiYield).toBe((3000 / (1000 * 100)) * 100);
   });
 
   it("長く持つ人だけの上乗せ・一回限り・もらえない権利月は利回りに足さない", async () => {
