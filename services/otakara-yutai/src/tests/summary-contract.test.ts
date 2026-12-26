@@ -11,8 +11,10 @@ import {
   formatViolations,
   isSummaryPercentGrounded,
   isSummaryNumbersGrounded,
+  isHoldingOnlyDefined,
   missingSummaryConditions,
   isVerbatimCopy,
+  sourceSummaryConditions,
 } from "../../data-scripts/summary-contract.js";
 
 const rules = (s: string) => checkSummary(s).map((v) => v.rule).sort();
@@ -454,8 +456,49 @@ describe("保有期間の段で分かれた掲載文に、要約で求める期�
     // 見出しが「1年未満」だけなら、「1年以上」は別の段があるしるし。逆の「1年未満」は、もらえない側の言い直し。
     expect(missingSummaryConditions(source("1年以上：連続3回以上記載", "【1年未満保有】\n1,000円相当"), "QUOカード 1年未満保有は1,000円相当")).toEqual(["holding_condition_missing"]);
     expect(missingSummaryConditions(source("1年未満：連続2回以下記載"), summary)).toEqual([]);
-    // 段の見出しが無い掲載文は、本文のどの期間も落とせない。
-    expect(missingSummaryConditions(source("1年以上：連続3回以上記載\n3年以上：連続7回以上記載", "1,000円相当"), summary)).toEqual(["holding_condition_missing"]);
+    // 見出しでなく本文の文に期間があるときは、欄のどの期間も落とせない。
+    expect(missingSummaryConditions(source("1年以上：連続3回以上記載\n3年以上：連続7回以上記載", "1年以上の保有で1,000円相当"), summary)).toEqual(["holding_condition_missing"]);
+  });
+});
+
+describe("「継続保有期間について」の欄が言葉の説明だけの掲載文", () => {
+  // 欄は会社の全部の行に同じ文が付く。見出しに保有の区分が無い行では、もらうための条件ではない。
+  const definition = "3年以上継続保有とは、3月末と9月末の株主名簿に、同一株主番号で連続して7回以上記載されたことをいう。";
+  const source = (body: string, note = definition) => `【種別："${body}"】\n1,000円相当\n■継続保有期間について\n${note}\n■贈呈時期\n毎年6月`;
+
+  it("保有期間を求めず、公開条件にも保有を載せない", () => {
+    expect(isHoldingOnlyDefined(source("QUOカード"))).toBe(true);
+    expect(missingSummaryConditions(source("QUOカード"), "QUOカード 1,000円相当")).toEqual([]);
+    expect(sourceSummaryConditions(source("QUOカード"))).toEqual({ choice: false, holding: false, holdingPeriods: [], lottery: false, application: false });
+    // 選ぶ・申し込むなど、ほかの条件はこれまでどおり求める。
+    expect(missingSummaryConditions(source("QUOカードまたは寄付"), "QUOカード 1,000円相当")).toEqual(["choice_condition_missing"]);
+  });
+
+  it("持ち続けることを条件に書いた要約をはじく", () => {
+    for (const text of ["3年以上保有でQUOカード 1,000円相当", "QUOカード 1,000円相当(同一株主番号の継続保有が条件)", "QUOカード 1,000円相当、連続7回以上の記載が必要",
+      "長期保有の株主向けQUOカード 1,000円相当", "QUOカード 1,000円相当(上乗せなし)。3年以上継続保有が対象"])
+      expect(missingSummaryConditions(source("QUOカード"), text), text).toEqual(["holding_condition_unfounded"]);
+    for (const text of ["QUOカード 1,000円相当(3年以上保有の上乗せは、より多い株数から)", "QUOカード 1,000円相当(3年以上保有の条件はなし)", "QUOカード 1,000円相当。長期保有の追加は対象外"])
+      expect(missingSummaryConditions(source("QUOカード"), text), text).toEqual([]);
+  });
+
+  it("見出しか本文に保有の区分があれば、欄は条件の一部として読む", () => {
+    for (const body of ["QUOカード(長期保有者向け)", "QUOカード(3年以上保有)", "QUOカード(5年ごと)", "QUOカード(初年度)", "QUOカード(3期以上保有)", "QUOカード(連続7回以上の記載で追加)"])
+      expect(isHoldingOnlyDefined(source(body)), body).toBe(false);
+    expect(missingSummaryConditions(source("QUOカード(長期保有者向け)"), "QUOカード 1,000円相当")).toEqual(["holding_condition_missing"]);
+    expect(missingSummaryConditions(source("QUOカード(長期保有者向け)"), "QUOカード 3年以上保有で1,000円相当")).toEqual([]);
+    // 利用できる期間の「権利保有期間」は、保有の区分ではない。欄が無い掲載文は対象にしない。
+    expect(isHoldingOnlyDefined(`${source("QUOカード")}\n■権利保有期間\n1年間`)).toBe(true);
+    expect(isHoldingOnlyDefined("1,000円相当\n■贈呈時期\n毎年6月")).toBe(false);
+  });
+
+  it("ポイントの繰越に要る保有は、繰越の話としてだけ書ける", () => {
+    const points = source("ポイント", "翌年3月末の株主名簿に同一株主番号で連続2回以上記載された場合にのみ繰り越せる。\n3年以上継続保有とは、連続7回以上記載されたことをいう。");
+    expect(sourceSummaryConditions(points)).toMatchObject({ holding: true, holdingPeriods: [] });
+    expect(missingSummaryConditions(points, "1,000円相当のポイント(継続保有で1回だけ繰り越せる)")).toEqual([]);
+    expect(missingSummaryConditions(points, "1,000円相当のポイント")).toEqual(["holding_condition_missing"]);
+    for (const text of ["1,000円相当のポイント(連続2回以上の継続保有が対象)", "3年以上保有で1,000円相当のポイント(繰越は1回)。連続2回以上保有が対象"])
+      expect(missingSummaryConditions(points, text), text).toEqual(["holding_condition_unfounded"]);
   });
 });
 
@@ -466,8 +509,8 @@ it("名簿の「記載または登録」と制度の「変更または廃止」�
     expect(missingSummaryConditions(`商品1個。${wording}`, "商品1個"), wording).toEqual(["choice_condition_missing"]);
   // 名簿の数え方の欄の「または」は、選ぶ物が書かれた文だけを選択と読む。
   const counting = (text: string) => `商品1個\n■継続保有期間について\n${text}\n■贈呈時期\n6月`;
-  expect(missingSummaryConditions(counting("基準日 (3月末または9月末) の名簿で、100株または200株を下回らずに保有"), "商品1個(長期保有)")).toEqual([]);
-  expect(missingSummaryConditions(counting("3月末または9月末の名簿で判定。2年目は商品または寄付"), "商品1個(長期保有)")).toEqual(["choice_condition_missing"]);
+  expect(missingSummaryConditions(counting("基準日 (3月末または9月末) の名簿で、100株または200株を下回らずに保有"), "商品1個")).toEqual([]);
+  expect(missingSummaryConditions(counting("3月末または9月末の名簿で判定。2年目は商品または寄付"), "商品1個")).toEqual(["choice_condition_missing"]);
 });
 
 it("権利の有効期間を書いた「権利保有期間」を、株の保有期間と読まない", () => {
