@@ -1,4 +1,5 @@
 import { BASE_PATH } from "../../base-path.js";
+import { termTip, TERM_TIP_STYLES } from "../../../../src/shared/term-tip.js";
 
 /**
  * 004 Financial Math 共通レイアウト
@@ -191,13 +192,8 @@ tbody tr a{color:var(--text);text-decoration:underline;text-decoration-thickness
 /* === Empty state === */
 .empty{text-align:center;padding:56px 16px;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;text-transform:uppercase;letter-spacing:0.1em;border:2px dashed var(--border-soft);border-radius:var(--radius);background:var(--bg-pure)}
 
-/* === Tooltip (002 と同じパターン) === */
-.tip{position:relative;display:inline-block;cursor:help;border-bottom:2px dotted var(--text-muted);font-weight:600}
-.tip .tip-text{visibility:hidden;opacity:0;position:absolute;z-index:20;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);width:280px;background:var(--bg-invert);color:var(--text-invert);font-size:14px;line-height:1.65;padding:14px 16px;border-radius:var(--radius);transition:opacity .15s;pointer-events:none;font-weight:400;border:2px solid var(--border);text-transform:none;letter-spacing:normal}
-.tip .tip-text::after{content:'';position:absolute;top:100%;left:50%;transform:translateX(-50%);border:8px solid transparent;border-top-color:var(--bg-invert)}
-.tip:hover .tip-text,.tip:focus .tip-text,.tip:active .tip-text{visibility:visible;opacity:1}
-@media(max-width:600px){.tip .tip-text{width:240px;font-size:13px;left:0;transform:none}.tip .tip-text::after{left:24px;transform:none}}
-
+/* === Tooltip (ルール7の共通実装) === */
+${TERM_TIP_STYLES}
 /* === 詳細設定トグル (beginners → 最低限、上級者 → 詳細展開) === */
 details.advanced{margin:14px 0;background:var(--bg-pure);border:2px dashed var(--border-soft);border-radius:var(--radius);padding:0}
 details.advanced[open]{border-style:solid;border-color:var(--border)}
@@ -234,16 +230,16 @@ details.advanced .advanced-body{padding:8px 16px 16px}
 `;
 
 /**
- * バルーンヘルプ用ツールチップ要素を生成 (002 と同じパターン)。
+ * バルーンヘルプ付きの用語を生成する (共通実装 `termTip` の別名。エスケープは中で行う)。
  *
  * @param term  本文中に表示する用語 (例: "配当成長率")
- * @param help  ホバー時に表示する説明文 (HTML エスケープ済の想定なので渡す側で h() を通すこと)
+ * @param help  ホバー / フォーカス / タップで出る説明文
  *
  * @example
  *   tip("PER", "株価÷1株あたり純利益。低いほど割安。")
  */
 export function tip(term: string, help: string): string {
-  return `<span class="tip" tabindex="0">${h(term)}<span class="tip-text">${h(help)}</span></span>`;
+  return termTip(term, help);
 }
 
 /** HTML エスケープ (XSS 対策) */

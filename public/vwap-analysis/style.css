@@ -165,8 +165,9 @@ header {
   border-bottom: 2px dotted var(--muted); font-weight: 600;
 }
 .tip:focus-visible { border-bottom-color: var(--accent); }
+/* 閉じている間は display:none（visibility:hidden だと場所を取り、ページが画面より横に広がる） */
 .tip-text {
-  visibility: hidden; opacity: 0;
+  display: none;
   position: absolute; z-index: 60; top: calc(100% + 10px); left: 50%; transform: translateX(-50%);
   width: max-content; max-width: min(300px, calc(100vw - 32px));
   padding: 13px 15px; text-align: left; white-space: normal; word-break: break-word;
@@ -174,7 +175,7 @@ header {
   color: #fafafa; background: #0a0a0a;
   border: 2px solid #0a0a0a; border-radius: var(--radius-xs);
   box-shadow: 5px 5px 0 0 #0a0a0a;
-  transition: opacity .15s ease-out; pointer-events: none;
+  pointer-events: none;
 }
 .tip-text::after { content: ""; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); border: 8px solid transparent; border-bottom-color: #0a0a0a; }
 /* 右端トリガ: 右寄せして画面外はみ出しを防ぐ */
@@ -183,10 +184,25 @@ header {
 /* 上方向(footer 凡例・画面下端): 上に開く */
 .tip.tip-up .tip-text { top: auto; bottom: calc(100% + 10px); }
 .tip.tip-up .tip-text::after { top: 100%; bottom: auto; border-bottom-color: transparent; border-top-color: #0a0a0a; }
-.tip:hover .tip-text, .tip:focus .tip-text, .tip:focus-within .tip-text, .tip:active .tip-text { visibility: visible; opacity: 1; }
+.tip:hover .tip-text, .tip:focus .tip-text, .tip:focus-within .tip-text, .tip:active .tip-text { display: block; }
 @media (max-width: 600px) {
   .tip .tip-text, .tip.tip-r .tip-text { left: 0; right: auto; transform: none; max-width: min(280px, calc(100vw - 32px)); }
   .tip .tip-text::after, .tip.tip-r .tip-text::after { left: 22px; right: auto; transform: none; }
+}
+/* スマホ: 語のすぐ上下に置いたまま、画面の左右16pxの内側へずらす（src/shared/term-tip.ts と同じ）。
+   対応していない古い端末は、上の「語の左端にそろえる」置き方のまま。 */
+@supports (anchor-scope: --a) and (justify-self: anchor-center) {
+  @media (max-width: 600px) {
+    .tip { position: static; anchor-name: --term-tip; anchor-scope: --term-tip; }
+    .tip .tip-text, .tip.tip-r .tip-text, .tip.tip-up .tip-text {
+      position: fixed; position-anchor: --term-tip; left: 16px; right: 16px;
+      width: fit-content; max-width: 320px; justify-self: anchor-center;
+      position-try-fallbacks: flip-block; z-index: 120;
+    }
+    .tip .tip-text, .tip.tip-r .tip-text { top: anchor(bottom); bottom: auto; margin-top: 10px; }
+    .tip.tip-up .tip-text { top: auto; bottom: anchor(top); margin: 0 0 10px; }
+    .tip .tip-text::after, .tip.tip-r .tip-text::after, .tip.tip-up .tip-text::after { display: none; }
+  }
 }
 
 /* ---------- chart ---------- */
