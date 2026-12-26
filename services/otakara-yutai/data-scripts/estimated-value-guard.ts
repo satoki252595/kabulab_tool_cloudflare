@@ -162,7 +162,7 @@ export const HIGH_VALUE_THRESHOLD = 50000;
  * - choice: 選択肢の別価値 (単一代表値は不正確)
  * - addon: 付帯物の別価値 / resale: 転売・買取相場
  * - not_offered: 実施しない・実施未定 / future_first_grant: 最初の権利がまだ先
- * - purchase_condition: 申込み・契約をした人だけ
+ * - purchase_condition: 申込み・契約をした人だけ、使った回数に応じて付く額
  * - annual: 年間合計を各月に充当
  * - multi_face_components: 額面候補が2種類以上、または同じ額の別の品 (部分摘み・合算はしない)
  * - unit_partial: 単価だけの値 (数量つきの受益全体ではない)
@@ -597,7 +597,7 @@ function hasMultiConditionTiers(descRaw: string): boolean {
 
 /**
  * 額が書かれていても、いま株主全員が受け取れる額ではない記載。
- * 実施しない年の実績、数年先に始まる枠、申込み・契約をした人だけの枠、株数が増えた回だけの枠を額にすると、
+ * 実施しない年の実績、数年先に始まる枠、申込み・契約をした人だけの枠、使った回数に応じて付く枠、株数が増えた回だけの枠を額にすると、
  * 毎年は受け取れない額が利回りに入る。
  */
 export function unavailableHold(desc: string): { code: string; detail: string } | null {
@@ -614,6 +614,11 @@ export function unavailableHold(desc: string): { code: string; detail: string } 
   const amounts = desc.split("\n").filter((line) => /[0-9]\s*(?:万|千)?\s*円/.test(line));
   if (amounts.length > 0 && amounts.every((line) => /初回(?:の)?(?:ご)?登録/.test(line))) {
     return { code: "purchase_condition", detail: "初めて登録した人が1回だけ受け取る額" };
+  }
+  // 「検査を5回受けるごとに、ギフト券50,000円分を付与」。使った回数に応じて付く額で、株主になっただけでは受け取れない。
+  // 「1回の会計ごとに1枚使えます」「1回の購入1,000円ごとに1枚」は使い方の説明なので、2回以上で、間に数字が無いときだけ。
+  if (/(?<![0-9])(?:[2-9]|[1-9][0-9]+)\s*回[^。\n0-9]{0,12}(?:ごと|毎)に/.test(desc)) {
+    return { code: "purchase_condition", detail: "使った回数に応じて受け取る額" };
   }
   // 「前の期末は300株未満の株主が、今回300株以上になった場合に贈呈」。株数が増えた回の1度だけで、持ち続ける株主は受け取れない。
   if (/[0-9]株(?:以上|未満|以下)(?:に|と)な(?:った|られた)(?:場合|株主|方)[^。\n]{0,12}(?:贈|進呈)/.test(desc)) {

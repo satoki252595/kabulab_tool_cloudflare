@@ -30,7 +30,7 @@ import { writtenRecordDate } from "./yield-scope.js";
 import type { YutaiFullImportDb } from "./yutai-full-import.js";
 
 /** 判定規則の版。保管した記録から、どの規則で直したかを後で辿る。 */
-export const VALUE_RULE_VERSION = "2026-12-26.15";
+export const VALUE_RULE_VERSION = "2026-12-26.16";
 
 /** 読み直す銘柄。業種 (EDINET の区分) は、何の製品か書かれていない自社製品の分野に使う。 */
 export type RecheckStock = { code: string; industry: string | null };
