@@ -174,6 +174,11 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("runBiztag dry-run スコープ", () => {
+  // 見直し期限 (8月第1月曜+7日) を過ぎた日に固定する。runBiztag は時計を todayJst に渡すので、
+  // 上の date-jst の固定日付は効かない。実行した日のままだと、毎年1月から8月まで期限切れにならない。
+  beforeEach(() => { vi.useFakeTimers({ now: new Date("2026-09-25T03:00:00Z"), toFake: ["Date"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it("本文なしの基本メタ補完もHOLDは1銘柄1件、現在39は未検査のまま保持する", async () => {
     const saved = JSON.parse(gunzipSync(readFileSync(new URL("./competitors/fixtures/prepare-actual-20261017.json.gz", import.meta.url))).toString());
     // 保存metadataを使用し、原本文書欠測だけをtransport doubleで投影する。
