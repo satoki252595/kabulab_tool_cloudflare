@@ -597,8 +597,8 @@ function hasMultiConditionTiers(descRaw: string): boolean {
 
 /**
  * 額が書かれていても、いま株主全員が受け取れる額ではない記載。
- * 実施しない年の実績、数年先に始まる枠、申込み・契約をした人だけの枠を額にすると、
- * 誰も受け取れない額が利回りに入る。
+ * 実施しない年の実績、数年先に始まる枠、申込み・契約をした人だけの枠、株数が増えた回だけの枠を額にすると、
+ * 毎年は受け取れない額が利回りに入る。
  */
 export function unavailableHold(desc: string): { code: string; detail: string } | null {
   if (/実施(?:いた|致)?しません|実施しない|実施を見送|今後の実施は未定/.test(desc)) {
@@ -614,6 +614,10 @@ export function unavailableHold(desc: string): { code: string; detail: string } 
   const amounts = desc.split("\n").filter((line) => /[0-9]\s*(?:万|千)?\s*円/.test(line));
   if (amounts.length > 0 && amounts.every((line) => /初回(?:の)?(?:ご)?登録/.test(line))) {
     return { code: "purchase_condition", detail: "初めて登録した人が1回だけ受け取る額" };
+  }
+  // 「前の期末は300株未満の株主が、今回300株以上になった場合に贈呈」。株数が増えた回の1度だけで、持ち続ける株主は受け取れない。
+  if (/[0-9]株(?:以上|未満|以下)(?:に|と)な(?:った|られた)(?:場合|株主|方)[^。\n]{0,12}(?:贈|進呈)/.test(desc)) {
+    return { code: "ambiguous_condition_tiers", detail: "前の基準日より株数が増えた株主だけが受け取る額" };
   }
   return null;
 }
