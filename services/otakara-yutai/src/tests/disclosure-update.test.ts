@@ -8,6 +8,7 @@
  *   4. 書き込みは 1 社ずつ原子的で、読んだ後に行が変わっていれば何も書かない。
  *   5. 画面は、適時開示を読んだ行を掲載サイトの情報と言わず、未反映の開示を反映済みと言わない。
  *   6. 有価証券報告書は、読んでいない適時開示があれば使わず、次に確認する日や廃止の根拠にしない。
+ *   7. 題名に「優待」が無い開示も、本文で優待の変更を知らせていれば読む。
  *
  * 会社・開示・優待はすべて架空。1300 未満のコードは JPX に割り当てが無い。
  */
@@ -375,6 +376,32 @@ describe("読む対象の選び方", () => {
     expect((await loadDisclosureTasks(db, "2027-01-01", undefined, tasksSince(tasks))).tasks).toEqual(tasks);
   });
 
+  it("題名に「優待」が無くても、本文で優待の変更を知らせる開示は読む対象に入れる", async () => {
+    const CHANGE = "中間配当のお知らせ。株主優待制度は、2027 年３月末日の株主名簿の株主様から内容を変更いたします。", at = (time: string) => Date.parse(time) / 1000;
+    insertDisclosure(1, 2, "1298", "剰余金の配当に関するお知らせ", CHANGE);
+    insertDisclosure(2, 2, "1298", "2027年３月期 第２四半期決算短信〔日本基準〕（連結）", CHANGE);
+    insertDisclosure(3, 2, "1298", "業績予想の修正に関するお知らせ", "株主優待引当金の計上により費用が増えました。");
+    insertDisclosure(4, 2, "1298", "起点より前の配当のお知らせ", CHANGE, at("2026-09-30T14:59:59.000Z"));
+    insertDisclosure(5, 1, "1299", "同じ日に題名で知らせた会社の、株式分割に関するお知らせ", CHANGE);
+    insertDisclosure(6, 1, "1299", "株主優待制度の変更に関するお知らせ", TEXT);
+    insertDisclosure(7, 4, "1296", "上場していない会社の配当のお知らせ", CHANGE);
+    const idsOf = async (asOf = AS_OF, codes?: string[]) => (await loadDisclosureTasks(db, asOf, codes)).tasks.map((t) => [t.stockCode, t.disclosures.map((d) => d.tdnetId)]);
+    expect(await idsOf()).toEqual([["1298", ["9000001"]], ["1299", ["9000006"]]]);
+    expect(await idsOf(AS_OF, ["1299"])).toEqual([["1299", ["9000006"]]]);
+    const [task] = (await loadDisclosureTasks(db, AS_OF, ["1298"])).tasks;
+    expect(renderTaskForReading(task)).toContain("(題名に「優待」が無い開示。全文)");
+    expect(renderTaskForReading({ ...task, disclosures: [{ ...task.disclosures[0], text: "あ".repeat(9_000) + CHANGE }] })).toContain("優待に触れている箇所とその前後だけ");
+
+    // 有価証券報告書は、こちらも読み終えてから使う。
+    expect(await loadAnnualReportTasks(db, [{ stockCode: "1298", docId: "S1000002", periodEnd: "2026-03-31", submittedAt: REPORT_SOURCE.publishedAt,
+      sourceSha256: "c".repeat(64), text: REPORT_TEXT, previousText: null }], AS_OF, ["1298"])).toEqual({ tasks: [], unread: ["1298"] });
+
+    // 読んだ開示は出さず、確認し直す日が来れば題名に関係なく戻す。
+    sqlite.exec("INSERT INTO yutai_disclosure_reviews (tdnet_id, stock_id, text_sha256, outcome, reason, recheck_on, contract_version) VALUES ('9000001', 2, 'x', 'held', '3月末の後', '2027-04-01', 'v')");
+    expect(await idsOf(AS_OF, ["1298"])).toEqual([]);
+    expect(await idsOf("2027-04-01", ["1298"])).toEqual([["1298", ["9000001"]]]);
+  });
+
   it("本文が無い開示がある会社は、読んだことにせず一覧に出す", async () => {
     insertDisclosure(1, 1, "1299", "株主優待制度の変更に関するお知らせ", TEXT);
     insertDisclosure(2, 1, "1299", "（訂正）株主優待制度の変更に関するお知らせ");
@@ -391,7 +418,7 @@ describe("有価証券報告書を読む作業", () => {
   it("今の行・1期前の文・期末より後の発表の題名を添えて、会社ごとに出す", async () => {
     insertDisclosure(1, 1, "1299", "期末より前の株主優待のお知らせ", TEXT, Date.parse("2026-03-30T06:00:00.000Z") / 1000);
     insertDisclosure(2, 1, "1299", "株主優待制度の変更に関するお知らせ", TEXT, Date.parse("2026-08-07T06:00:00.000Z") / 1000);
-    insertDisclosure(3, 1, "1299", "業績予想の修正に関するお知らせ", TEXT);
+    insertDisclosure(3, 1, "1299", "業績予想の修正に関するお知らせ", "通期の業績予想を修正いたします。");
     const { tasks, unread } = await loadAnnualReportTasks(db, [REPORT], AS_OF, ["1299"]);
     expect(unread).toEqual([]);
     expect(tasks).toHaveLength(1);
@@ -586,6 +613,20 @@ describe("画面", () => {
     expect(html).toContain("9月の株主優待制度の変更に関するお知らせ");
     expect(html).toContain("2027年1月1日以降に確認し直します");
     expect(html).not.toContain("4月の株主優待制度の変更に関するお知らせ");
+  });
+
+  it("題名に「優待」が無い発表は、読んで優待に関わると分かったものだけを出す", async () => {
+    insertDisclosure(1, 1, "1299", "架空株主プレミアムの導入に関するお知らせ", TEXT);
+    insertDisclosure(2, 1, "1299", "期末配当予想の修正に関するお知らせ", TEXT);
+    insertDisclosure(3, 1, "1299", "株式分割に関するお知らせ", TEXT);
+    const review = sqlite.prepare("INSERT INTO yutai_disclosure_reviews (tdnet_id, stock_id, text_sha256, outcome, reason, recheck_on, contract_version) VALUES (?, 1, 'x', ?, '理由', NULL, 'v')");
+    review.run("9000001", "reflected");
+    review.run("9000002", "no_change");
+    const html = await page();
+    expect(html).toContain("架空株主プレミアムの導入に関するお知らせ");
+    expect(html).toContain("反映済み");
+    expect(html).not.toContain("期末配当予想の修正に関するお知らせ");
+    expect(html).not.toContain("株式分割に関するお知らせ");
   });
 
   it("優待の開示が無い銘柄には欄を出さない", async () => {

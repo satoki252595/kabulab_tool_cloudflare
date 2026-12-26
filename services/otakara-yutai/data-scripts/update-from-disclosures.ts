@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { and, eq, gte, inArray, isNull, like, lte, notLike, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, like, lte, not, or, sql, type SQL } from "drizzle-orm";
 import { activeEquityCondition } from "../../../src/shared/db/active-equity.js";
 import { createD1HttpDb, toD1BatchStatements, type D1BatchStatement } from "../../../src/shared/db/d1-http-client.js";
 import { disclosures, disclosureTexts } from "../../ir-catalog/src/db/schema.js";
@@ -39,6 +39,7 @@ import { isRecordDate } from "../src/record-date.js";
 import { parseAnnualReports, selectAnnualReports, type AnnualReport } from "./annual-reports.js";
 import { buildStockPreflightStatement, type StockPreimage } from "./atomic-apply.js";
 import { chunks, loadBenefits, publishBenefitChanges, sha256, type BenefitRecord } from "./benefit-publishing.js";
+import { benefitPassages, isReferenceTitle, reportsBenefitChange } from "./disclosure-body.js";
 import { DISCLOSURE_CONTRACT_VERSION, DisclosureResult, DisclosureTask, disclosureTaskId, isAnnualReportId, planDisclosureUpdate, type DisclosurePlan } from "./disclosure-update.js";
 import { genreIdOf, loadGenreIds } from "./genres.js";
 import { assertNotCommittable } from "./private-path.js";
@@ -82,6 +83,43 @@ async function loadTitles(db: YutaiFullImportDb, stockIds: readonly number[], si
 }
 const isRelatedTitle = () => or(...RELATED_TITLES.map((word) => like(disclosures.title, `%${word}%`)));
 
+/** 題名に「優待」がある開示。 */
+const isBenefitTitle = () => like(disclosures.title, "%優待%");
+const mentionsBenefit = (title: string): boolean => title.includes("優待");
+
+/** 上場中の普通株の開示を、本文と一緒に読む。 */
+const loadDisclosures = (db: YutaiFullImportDb, where: SQL | undefined) => db.select({
+  stockId: stocks.id, stockCode: stocks.code, stockName: stocks.name, tdnetId: disclosures.tdnetId, companyCode: disclosures.companyCode,
+  title: disclosures.title, pubdate: disclosures.pubdate, documentUrl: disclosures.documentUrl, text: disclosureTexts.text,
+}).from(disclosures)
+  .innerJoin(stocks, eq(stocks.id, disclosures.stockId))
+  .leftJoin(disclosureTexts, eq(disclosureTexts.disclosureId, disclosures.id))
+  .leftJoin(yutaiDisclosureReviews, eq(yutaiDisclosureReviews.tdnetId, disclosures.tdnetId))
+  .where(and(activeEquityCondition(), where));
+
+/**
+ * 題名に「優待」が無く、本文で優待の変更を知らせている、まだ読んでいない開示 (`since` 以後)。
+ * 同じ会社が同じ日に題名に「優待」のある開示を出していれば、変更はそちらに書かれているので選ばない。
+ * 本文は大きいので、先に言葉があるかだけを D1 で調べ、残った開示の本文だけを取り寄せる。
+ */
+async function loadUntitledDisclosures(db: YutaiFullImportDb, stockIds: readonly number[], since: Date) {
+  const candidates = [];
+  for (const ids of chunks(stockIds)) {
+    candidates.push(...await db.select({ id: disclosures.id, stockId: disclosures.stockId, title: disclosures.title, pubdate: disclosures.pubdate }).from(disclosures)
+      .innerJoin(disclosureTexts, eq(disclosureTexts.disclosureId, disclosures.id))
+      .leftJoin(yutaiDisclosureReviews, eq(yutaiDisclosureReviews.tdnetId, disclosures.tdnetId))
+      .where(and(inArray(disclosures.stockId, ids), gte(disclosures.pubdate, since), not(isBenefitTitle()),
+        isNull(yutaiDisclosureReviews.tdnetId), sql`instr(${disclosureTexts.text}, '優待') > 0`)));
+  }
+  const dayOf = (d: { stockId: number; pubdate: Date }) => `${d.stockId} ${japanDate(d.pubdate)}`;
+  const titled = new Set((await loadTitles(db, [...new Set(candidates.map((c) => c.stockId))], since, isBenefitTitle())).map(dayOf));
+  const found = [];
+  for (const ids of chunks(candidates.filter((c) => !isReferenceTitle(c.title) && !titled.has(dayOf(c))).map((c) => c.id))) {
+    found.push(...(await loadDisclosures(db, inArray(disclosures.id, ids))).filter((d) => d.text !== null && reportsBenefitChange(d.text)));
+  }
+  return found;
+}
+
 /**
  * まだ読んでいない優待の開示 (`since` 以後) と、確認し直す日が来た開示 (公表日を問わない) を、
  * 会社ごとの作業にする。
@@ -92,15 +130,15 @@ export async function loadDisclosureTasks(
   codes?: readonly string[],
   since: Date = disclosureBaseline(),
 ): Promise<{ tasks: DisclosureTask[]; missingText: { stockCode: string; tdnetId: string; title: string }[] }> {
-  const found = await db.select({
-    stockId: stocks.id, stockCode: stocks.code, stockName: stocks.name, tdnetId: disclosures.tdnetId, companyCode: disclosures.companyCode,
-    title: disclosures.title, pubdate: disclosures.pubdate, documentUrl: disclosures.documentUrl, text: disclosureTexts.text,
-  }).from(disclosures)
-    .innerJoin(stocks, eq(stocks.id, disclosures.stockId))
-    .leftJoin(disclosureTexts, eq(disclosureTexts.disclosureId, disclosures.id))
-    .leftJoin(yutaiDisclosureReviews, eq(yutaiDisclosureReviews.tdnetId, disclosures.tdnetId))
-    .where(and(activeEquityCondition(), like(disclosures.title, "%優待%"),
-      or(and(gte(disclosures.pubdate, since), isNull(yutaiDisclosureReviews.tdnetId)), lte(yutaiDisclosureReviews.recheckOn, asOf))));
+  const targets = (await db.select({ id: stocks.id, code: stocks.code }).from(stocks).where(activeEquityCondition()))
+    .filter((s) => codes === undefined || codes.includes(s.code)).map((s) => s.id);
+  // 確認し直す日がある開示は、題名に「優待」が無くても戻す。
+  const watched = db.select({ id: yutaiDisclosureReviews.tdnetId }).from(yutaiDisclosureReviews).where(isNotNull(yutaiDisclosureReviews.recheckOn));
+  const found = [
+    ...await loadDisclosures(db, and(or(isBenefitTitle(), inArray(disclosures.tdnetId, watched)),
+      or(and(gte(disclosures.pubdate, since), isNull(yutaiDisclosureReviews.tdnetId)), lte(yutaiDisclosureReviews.recheckOn, asOf)))),
+    ...await loadUntitledDisclosures(db, targets, since),
+  ];
   const byStock = new Map<number, typeof found>();
   for (const row of found) {
     if (codes !== undefined && !codes.includes(row.stockCode)) continue;
@@ -108,7 +146,7 @@ export async function loadDisclosureTasks(
   }
   const stockIds = [...byStock.keys()];
   const benefits = await loadBenefits(db, stockIds);
-  const related = await loadTitles(db, stockIds, since, and(notLike(disclosures.title, "%優待%"), isRelatedTitle()));
+  const related = await loadTitles(db, stockIds, since, and(not(isBenefitTitle()), isRelatedTitle()));
   const tasks: DisclosureTask[] = [], missingText: { stockCode: string; tdnetId: string; title: string }[] = [];
   for (const [stockId, own] of [...byStock].sort((a, b) => a[1][0].stockCode.localeCompare(b[1][0].stockCode))) {
     own.sort((a, b) => a.pubdate.getTime() - b.pubdate.getTime() || a.tdnetId.localeCompare(b.tdnetId));
@@ -154,7 +192,7 @@ export async function loadAnnualReportTasks(
   }
   const stockIds = known.map((s) => s.id), benefits = await loadBenefits(db, stockIds);
   const oldest = selected.map((r) => r.periodEnd).sort()[0];
-  const titles = oldest === undefined ? [] : await loadTitles(db, stockIds, startOfJapanDate(oldest), or(like(disclosures.title, "%優待%"), isRelatedTitle()));
+  const titles = oldest === undefined ? [] : await loadTitles(db, stockIds, startOfJapanDate(oldest), or(isBenefitTitle(), isRelatedTitle()));
   const tasks: DisclosureTask[] = [];
   for (const report of [...selected].sort((a, b) => a.stockCode.localeCompare(b.stockCode))) {
     if (unreadCodes.has(report.stockCode)) continue;
@@ -178,8 +216,11 @@ export function renderTaskForReading(task: DisclosureTask): string {
   const rows = task.rows.length === 0 ? "(いまは優待の行がありません)" : task.rows.map((r) =>
     `- id ${r.id} | ${r.genre} | ${r.minShares}株 | ${r.recordMonth}月${r.recordDate === null ? "" : ` (${r.recordDate} の1回限り)`} | 額 ${r.estimatedValue ?? "未確定"} | 要約: ${r.shortSummary ?? "なし"}\n  掲載文: ${r.description.replace(/\s*\n\s*/g, " / ")}`).join("\n");
   const related = task.related.length === 0 ? "(なし)" : task.related.map((r) => `- ${japanDate(new Date(r.publishedAt))} ${r.title}`).join("\n");
-  const texts = task.disclosures.map((d) => `## ${isAnnualReportId(d.tdnetId) ? "有価証券報告書" : "開示"} ${d.tdnetId} (${japanDate(new Date(d.publishedAt))} ${isAnnualReportId(d.tdnetId) ? "提出" : "公表"})\n${d.title}\n\n${d.text.replace(/\n{3,}/g, "\n\n")}`)
-    .concat(task.previousText === null ? [] : [`## 1 期前の有価証券報告書の同じ欄 (比べるためだけ。引用しない)\n\n${task.previousText}`]).join("\n\n");
+  const texts = task.disclosures.map((d) => {
+    const annual = isAnnualReportId(d.tdnetId), untitled = !annual && !mentionsBenefit(d.title), text = untitled ? benefitPassages(d.text) : d.text;
+    return `## ${annual ? "有価証券報告書" : "開示"} ${d.tdnetId} (${japanDate(new Date(d.publishedAt))} ${annual ? "提出" : "公表"})\n${d.title}\n`
+      + (untitled ? `(題名に「優待」が無い開示。${text === d.text ? "全文" : "優待に触れている箇所とその前後だけ"})\n` : "") + `\n${text.replace(/\n{3,}/g, "\n\n")}`;
+  }).concat(task.previousText === null ? [] : [`## 1 期前の有価証券報告書の同じ欄 (比べるためだけ。引用しない)\n\n${task.previousText}`]).join("\n\n");
   return `# ${task.stockCode} ${task.stockName}\n\ntaskId: ${task.taskId}\ncontractVersion: ${task.contractVersion}\n作業日: ${task.asOf}\n\n## いまの優待の行\n${rows}\n\n## 時期や条件に関わる、ほかの開示の題名\n${related}\n\n${texts}\n`;
 }
 

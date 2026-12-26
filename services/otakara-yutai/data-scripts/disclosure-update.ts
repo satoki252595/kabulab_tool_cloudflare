@@ -28,7 +28,7 @@ import { checkSummary, formatViolations, isSummaryNumbersGrounded, isSummaryPerc
 import { summaryItemIssues } from "./summary-items.js";
 
 /** 読み方の仕様と検証の版。結果ファイルの版が違えばはじく。 */
-export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.5";
+export const DISCLOSURE_CONTRACT_VERSION = "2026-12-26.6";
 
 /** 1 行の中で離れた箇所を並べるときの区切り。 */
 export const FRAGMENT_SEPARATOR = "｜";
