@@ -173,7 +173,8 @@ describe("β の市場系列", () => {
     expect(d1.executed.some((q) => /swing_market_context/i.test(q))).toBe(true);
     expect(d1.executed.some((q) => /finmath_daily_ohlcv/i.test(q))).toBe(false);
     // 日付が重なる 89 日 → 差分を取って 88〜89 サンプル
-    expect(body).toMatch(/サンプル数[\s\S]{0,200}?8[0-9]/);
+    // 見出しの用語バルーンは説明を aria-label にも持つので、その分だけ離れる
+    expect(body).toMatch(/サンプル数<[\s\S]{0,300}?>8[0-9]\b/);
   });
 
   it("日足が足りない銘柄は理由を出す (β を捏造しない)", async () => {

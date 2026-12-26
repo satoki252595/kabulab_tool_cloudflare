@@ -8,8 +8,14 @@
  *
  * JS 不要・CSS のみ。`overflow` を持つ祖先 (例: 横スクロール表
  * `.table-wrap{overflow-x:auto}`) でも切れないよう、バルーンは語の
- * **下** に出す (001/002 は上出しだが overflow 祖先が無いため問題ない。
- * 共通実装は表ヘッダー等でも安全な下出しを既定とする)。
+ * **下** に出す。
+ *
+ * 閉じているバルーンは `display:none` にする。`visibility:hidden` は見えない
+ * だけで場所を取り、右寄りの語のバルーンがページ全体を画面より横に広げる
+ * (幅390pxのスマホで556px。固定メニューの右端も画面の外に出ていた)。
+ *
+ * スマホ (600px以下) では、語のすぐ下に置いたまま画面の左右16pxの内側へ
+ * ずらす (CSS アンカー配置)。対応していない古い端末は、語の左端にそろえる。
  *
  * 使い方:
  *   import { termTip, TERM_TIP_STYLES } from "../../../../src/shared/term-tip.js";
@@ -49,13 +55,15 @@ export function termTip(
  */
 export const TERM_TIP_STYLES = `
 .tip{position:relative;display:inline-block;cursor:help;border-bottom:2px dotted var(--text-secondary);font-weight:600}
-.tip .tip-text{visibility:hidden;opacity:0;position:absolute;z-index:50;top:calc(100% + 10px);left:50%;transform:translateX(-50%);width:max-content;max-width:min(300px,calc(100vw - 32px));background:var(--bg-invert);color:var(--text-invert);font-size:13px;font-weight:400;line-height:1.65;letter-spacing:0;text-transform:none;text-align:left;white-space:normal;word-break:break-word;padding:13px 15px;border:2px solid var(--border);border-radius:var(--radius);box-shadow:5px 5px 0 0 var(--border);transition:opacity .15s ease-out;pointer-events:none;font-family:var(--font-body,inherit)}
+.tip .tip-text{display:none;position:absolute;z-index:50;top:calc(100% + 10px);left:50%;transform:translateX(-50%);width:max-content;max-width:min(300px,calc(100vw - 32px));background:var(--bg-invert);color:var(--text-invert);font-size:13px;font-weight:400;line-height:1.65;letter-spacing:0;text-transform:none;text-align:left;white-space:normal;word-break:break-word;padding:13px 15px;border:2px solid var(--border);border-radius:var(--radius);box-shadow:5px 5px 0 0 var(--border);pointer-events:none;font-family:var(--font-body,inherit)}
 .tip .tip-text::after{content:'';position:absolute;bottom:100%;left:50%;transform:translateX(-50%);border:8px solid transparent;border-bottom-color:var(--bg-invert)}
 /* 右端付近の列: バルーンを右寄せして画面外はみ出しを防ぐ */
 .tip.tip-r .tip-text{left:auto;right:0;transform:none;max-width:min(300px,calc(100vw - 32px))}
 .tip.tip-r .tip-text::after{left:auto;right:22px;transform:none}
-.tip:hover .tip-text,.tip:focus .tip-text,.tip:focus-within .tip-text,.tip:active .tip-text{visibility:visible;opacity:1}
+.tip:hover .tip-text,.tip:focus .tip-text,.tip:focus-within .tip-text,.tip:active .tip-text{display:block}
 /* ヘッダー内は組版を継承しつつ、点線は高齢層が気付ける濃さを保つ */
 th .tip,thead .tip{font-weight:inherit;border-bottom-color:var(--text-secondary)}
 @media(max-width:600px){.tip .tip-text,.tip.tip-r .tip-text{left:0;right:auto;transform:none;font-size:13px;max-width:min(280px,calc(100vw - 32px))}.tip .tip-text::after,.tip.tip-r .tip-text::after{left:22px;right:auto;transform:none}}
+/* スマホ: 語の下に置いたまま、画面の内側へずらす。下に入らなければ上に出す */
+@supports (anchor-scope:--a) and (justify-self:anchor-center){@media(max-width:600px){.tip{position:static;anchor-name:--term-tip;anchor-scope:--term-tip}.tip .tip-text,.tip.tip-r .tip-text{position:fixed;position-anchor:--term-tip;top:anchor(bottom);bottom:auto;left:16px;right:16px;width:fit-content;max-width:320px;margin-top:10px;justify-self:anchor-center;position-try-fallbacks:flip-block;z-index:120}.tip .tip-text::after,.tip.tip-r .tip-text::after{display:none}}}
 `;
