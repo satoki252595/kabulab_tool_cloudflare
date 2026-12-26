@@ -139,6 +139,11 @@ export function publicSummary(b: { shortSummary: string | null }): string {
   return (b.shortSummary ?? "").trim();
 }
 
+/** 銘柄ページに出す要約の HTML。反映後の点検 (`data-scripts/verify-published.ts`) も同じ形で探す。 */
+export function summaryHtml(summary: string): string {
+  return h(summary).replace(/\n/g, "<br>");
+}
+
 /** カード1行サマリの表示上限。サーバ描画とクライアント描画で同じ値を使う。 */
 export const CARD_SUMMARY_MAX = 80;
 
@@ -965,7 +970,7 @@ function renderBenefitGroups(groups: GenreGroup[], closing: ClosingDay | null): 
               // 公開してよいのは short_summary 由来の要約だけ (publicSummary 参照)。
               // 要約が無い場合は出典掲載文で埋めず、一次情報へ誘導する。
               const descHtml = p.summary
-                ? h(p.summary).replace(/\n/g, "<br>")
+                ? summaryHtml(p.summary)
                 : `<span class="product-desc-empty">優待内容の要約なし（会社の発表をご確認ください）</span>`;
               return `<li class="benefit-product"><div class="product-desc">${descHtml}</div><div class="product-meta">${valueNote}${dateNote}${monthNote}</div>${renderBenefitFacts(p.facts, p.estimatedValue)}</li>`;
             })

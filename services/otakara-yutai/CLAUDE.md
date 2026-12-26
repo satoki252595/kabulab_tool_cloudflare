@@ -96,6 +96,8 @@ pnpm yutai:disclosure tasks --dir <非公開の作業場所> --reports <reports.
 # 変えたら、保存済みの全行を読み直す。
 # src/public-facts.ts の形や理由の種類を変えたときは、先に services/jss-api の pnpm deploy:private (マージでは配備されない)。
 pnpm yutai:values --dir <非公開の作業場所>             # 変わる行の一覧。--execute で反映。続けて sync:monthly:core
+# 反映したら、全社の銘柄ページと内部API が保存した行どおりかを確かめる (読むだけ、約40秒)。
+pnpm yutai:verify --site <公開URL>/otakara-yutai --api <内部APIのURL>/v1/yutai --api-key-file <鍵のファイル>
 pnpm biztag:monthly --runtime .runtime/mac-publishing-20261025 --preflight
 # 実行コマンドは docs/mac-monthly-manual.md。旧日次launcherは起動しない。
 # 未対応の群は理由付きHOLDで旧値・時計を保持し、未完を成功扱いしない。

@@ -339,6 +339,11 @@ pnpm sync:monthly:core                                  # 利回り・点数・�
 反映の手順は適時開示からの直近化と同じ (`benefit-publishing.ts`)。途中で応答が分からなくなったら、
 予約を残して止まり、自動で送り直さない。
 
+どの反映の後も `pnpm yutai:verify` で、全社の銘柄ページと内部API が、保存した行と同じ内容を返すかを確かめる
+([`verify-published.ts`](../services/otakara-yutai/data-scripts/verify-published.ts))。読むだけで、約40秒かかる。
+内部API は別の Worker でマージしても配備されないため、公開条件の形を変えた後に配備を忘れると、
+その会社の応答だけがエラーになる。
+
 ## ジャンルの決め方 (2026-12-26)
 
 ジャンルは優待の 1 行ごとに決める。規則は
