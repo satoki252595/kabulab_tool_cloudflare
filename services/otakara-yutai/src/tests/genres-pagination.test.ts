@@ -285,7 +285,7 @@ describe("/genres/:slug のページング", () => {
     sqlite.close();
   });
 
-  it("ジャンル・月フィルターは集計列を引き benefits の副問合せを打たない (L-51)", async () => {
+  it("ジャンルだけの一覧は集計列を引き benefits の副問合せを打たない (L-51)", async () => {
     // 最小 DB で SQL の形を見る (共有 DB のシムにはログが無いため作り直す)。
     const log: Executed[] = [];
     const sqlite = new DatabaseSync(":memory:");
@@ -301,7 +301,7 @@ describe("/genres/:slug のページング", () => {
       "INSERT INTO otakara_stock_scores (stock_id, fundamental_score, technical_score, total_score, yutai_months, yutai_genre_ids) VALUES (1, 50, 50, 50, '[3]', '[1]')"
     );
     const res = await otakaraYutaiApp.request(
-      "/genres/quo?page=1&month=3",
+      "/genres/quo?page=1",
       {},
       { DB: createD1(sqlite, log) }
     );
@@ -312,10 +312,87 @@ describe("/genres/:slug のページング", () => {
     for (const q of listQueries) {
       expect(q.query, "benefits の IN 副問合せが復活している").not.toMatch(/yutai_benefits/i);
     }
-    // ジャンルと月の両述語が集計列を引いている
     const filterSql = listQueries.map((q) => q.query).join("\n");
     expect(filterSql).toMatch(/json_each\("otakara_stock_scores"\."yutai_genre_ids"\)/i);
-    expect(filterSql).toMatch(/json_each\("otakara_stock_scores"\."yutai_months"\)/i);
     sqlite.close();
+  });
+});
+
+describe("ジャンルと権利月を同時に絞る", () => {
+  /** 3月にカタログギフト、9月に通販クーポンのように、月ごとにジャンルが違う会社を並べた DB。 */
+  function twoGenres(): { db: unknown; log: Executed[]; close: () => void } {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(DDL);
+    sqlite.exec("INSERT INTO yutai_genres (id, name, slug) VALUES (1, 'カタログギフト', 'catalog'), (2, '割引券', 'voucher')");
+    const stock = sqlite.prepare("INSERT INTO core_stocks (id, code, name, market, is_active, is_yutai, instrument_type) VALUES (?, ?, ?, 'プライム', 1, 1, 'equity')");
+    const benefit = sqlite.prepare("INSERT INTO yutai_benefits (stock_id, genre_id, description, short_summary, min_shares, record_month, record_date) VALUES (?, ?, '掲載文', ?, 100, ?, ?)");
+    const score = sqlite.prepare("INSERT INTO otakara_stock_scores (stock_id, fundamental_score, technical_score, total_score, yutai_months, yutai_genre_ids) VALUES (?, 50, 50, 50, ?, ?)");
+    const add = (id: number, months: string, genres: string, rows: [number, string, number, string | null][]): void => {
+      stock.run(id, String(1000 + id), `テスト銘柄${id}`);
+      for (const [genreId, text, month, date] of rows) benefit.run(id, genreId, text, month, date);
+      score.run(id, months, genres);
+    };
+    // 1001: 9月は割引券で、カタログは3月だけ。カードの文字数いっぱいの割引券が先に登録されている
+    add(1, "[3,9]", "[1,2]", [[2, `通販の割引券 ${"あ".repeat(90)}`, 9, null], [1, "カタログギフト 3,000円相当", 3, null]]);
+    // 1002: 9月もカタログ
+    add(2, "[3,9]", "[1]", [[1, "カタログギフト 1,000円相当", 3, null], [1, "カタログギフト 5,000円相当", 9, null]]);
+    // 1003: 9月のカタログは一回限りで、もう過ぎた。集計列は前の回のまま
+    add(3, "[3,9]", "[1,2]", [[2, "割引券 1枚", 3, null], [1, "記念のカタログギフト", 9, "2020-09-30"]]);
+    // 1004: 9月のカタログは一回限りで、これから来る
+    add(4, "[9]", "[1]", [[1, "記念のカタログギフト", 9, "2999-09-30"]]);
+    const log: Executed[] = [];
+    return { db: createD1(sqlite, log), log, close: () => sqlite.close() };
+  }
+
+  it("同じ優待が両方に当てはまる銘柄だけを、ページにもAPIにも出す", async () => {
+    const { db, close } = twoGenres();
+    for (const [slug, month, codes] of [
+      ["catalog", 9, ["1002", "1004"]], ["catalog", 3, ["1001", "1002"]],
+      ["voucher", 9, ["1001"]], ["voucher", 3, ["1003"]],
+    ] as const) {
+      const html = await (await otakaraYutaiApp.request(`/genres/${slug}?month=${month}`, {}, { DB: db })).text();
+      expect(codesOf(html), `/genres/${slug} の ${month}月`).toEqual(codes);
+      expect(html).toContain(`(${codes.length}銘柄 · 絞り込み中)`);
+      const res = await otakaraYutaiApp.request(`/api/screening?genre=${slug}&month=${month}&withTotal=1`, {}, { DB: db });
+      const body = (await res.json()) as { items: { code: string }[]; total: number };
+      expect(body.items.map((i) => i.code), `/api/screening の ${slug} ${month}月`).toEqual(codes);
+      expect(body.total).toBe(codes.length);
+    }
+    close();
+  });
+
+  it("優待の行は1回だけ引く (銘柄ごとに引く形は、本番で160万行を走査した)", async () => {
+    const { db, log, close } = twoGenres();
+    await otakaraYutaiApp.request("/genres/catalog?month=9", {}, { DB: db });
+    await otakaraYutaiApp.request("/api/screening?genre=catalog&month=9&withTotal=1", {}, { DB: db });
+    const filtered = log.filter((e) => /from "core_stocks"/i.test(e.query));
+    expect(filtered).toHaveLength(4);
+    for (const { query } of filtered) {
+      expect(query).toMatch(/"core_stocks"\."id" in \(select "stock_id" from "yutai_benefits"/i);
+      expect(query, "外側の銘柄を参照する相関副問合せになっている").not.toMatch(/"yutai_benefits"\."stock_id" = /i);
+    }
+    close();
+  });
+
+  it("カードの一行サマリは、絞り込んだジャンル・権利月の優待から書く", async () => {
+    const { db, close } = twoGenres();
+    const benefitOf = async (path: string): Promise<string | undefined> => {
+      const html = await (await otakaraYutaiApp.request(path, {}, { DB: db })).text();
+      const card = html.split('<div class="stock-card">').find((part) => part.includes(">1001<"));
+      return card?.match(/<div class="benefit">([^<]*)<\/div>/)?.[1];
+    };
+    expect(await benefitOf("/genres/catalog")).toMatch(/^カタログギフト 3,000円相当 \/ 通販の割引券/);
+    expect(await benefitOf("/genres/voucher")).toMatch(/^通販の割引券/);
+
+    const summaryOf = async (query: string): Promise<string | undefined> => {
+      const res = await otakaraYutaiApp.request(`/api/screening?${query}`, {}, { DB: db });
+      return ((await res.json()) as { items: { code: string; benefitSummary: string }[] }).items.find((i) => i.code === "1001")?.benefitSummary;
+    };
+    expect(await summaryOf("month=3")).toMatch(/^カタログギフト/);
+    expect(await summaryOf("month=9")).toMatch(/^通販の割引券/);
+    expect(await summaryOf("genre=catalog")).toMatch(/^カタログギフト/);
+    // 絞り込みが無いときは登録の順のまま
+    expect(await summaryOf("limit=50")).toMatch(/^通販の割引券/);
+    close();
   });
 });

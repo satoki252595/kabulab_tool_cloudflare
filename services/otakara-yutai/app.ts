@@ -4,7 +4,7 @@ import { termTip, TERM_TIP_STYLES } from "../../src/shared/term-tip.js";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
 import { createMiddleware } from "hono/factory";
-import { eq, inArray, isNotNull, count, and, or, lte, gte, like, sql, asc, desc } from "drizzle-orm";
+import { eq, inArray, isNotNull, isNull, count, and, or, lte, gte, like, sql, asc, desc, type SQL } from "drizzle-orm";
 
 // 002 サービス固有の DB スキーマとクライアント
 import {
@@ -58,6 +58,47 @@ const hasYutaiMonth = (month: number) =>
   sql`EXISTS (SELECT 1 FROM json_each(${stockScores.yutaiMonths}) WHERE value = ${month})`;
 const hasYutaiGenre = (genreId: number) =>
   sql`EXISTS (SELECT 1 FROM json_each(${stockScores.yutaiGenreIds}) WHERE value = ${genreId})`;
+
+/** 一覧の絞り込みのうち、優待の行に当てはまるかどうかで決まるもの。undefined は指定なし。 */
+type BenefitFilter = { genreId?: number | undefined; month?: number | undefined };
+
+/**
+ * ジャンルと権利月を同時に絞る述語。同じ 1 行の優待が両方に当てはまる銘柄だけを残す。
+ *
+ * 集計列は銘柄ごとの「月の集合」と「ジャンルの集合」なので、重ねるだけだと、3月がカタログギフトで
+ * 9月が通販クーポンの会社が「カタログギフト × 9月」にも出る (2026-12-26 の実測で 2,929 組中 193 組)。
+ * 一回限りの優待は、集計列と同じく基準日が `asOf` (日本時間の今日) 以降のものだけを見る。
+ *
+ * 副問合せは、そのジャンルの行を 1 回だけ引く (実測で 1 クエリ 4,853 rows_read。集計列 2 つを引く形は
+ * 7,554)。銘柄ごとに優待を引く相関 EXISTS にはしない: D1 が銘柄数 × ジャンルの行数を走査し、
+ * 160 万 rows_read になった。
+ */
+const hasYutaiGenreInMonth = (db: Database, genreId: number, month: number, asOf: string) =>
+  inArray(stocks.id, db.select({ stockId: yutaiBenefits.stockId }).from(yutaiBenefits).where(and(
+    eq(yutaiBenefits.genreId, genreId),
+    eq(yutaiBenefits.recordMonth, month),
+    or(isNull(yutaiBenefits.recordDate), gte(yutaiBenefits.recordDate, asOf)),
+  )));
+
+/** ジャンル・権利月の絞り込みを述語にする。`usesScores` は集計列 (scores) を参照するか。 */
+function benefitCondition(db: Database, { genreId, month }: BenefitFilter): { where: SQL | undefined; usesScores: boolean } {
+  if (genreId !== undefined && month !== undefined) {
+    return { where: hasYutaiGenreInMonth(db, genreId, month, japanDate(new Date())), usesScores: false };
+  }
+  if (genreId !== undefined) return { where: hasYutaiGenre(genreId), usesScores: true };
+  if (month !== undefined) return { where: hasYutaiMonth(month), usesScores: true };
+  return { where: undefined, usesScores: false };
+}
+
+/**
+ * 絞り込みに当てはまる優待を先に並べる (それぞれの中の並びは変えない)。
+ * カードの一行サマリは `CARD_SUMMARY_MAX` 字で切るので、何で一覧に出たのかが読めるようにする。
+ */
+function matchingFirst<T extends { genreId: number; recordMonth: number }>(rows: T[], { genreId, month }: BenefitFilter): T[] {
+  const matches = (b: T): boolean => (genreId === undefined || b.genreId === genreId)
+    && (month === undefined || b.recordMonth === month);
+  return [...rows.filter(matches), ...rows.filter((b) => !matches(b))];
+}
 
 // ===== Types =====
 type AppEnv = {
@@ -126,6 +167,7 @@ type CardBenefits = { benefitMonths: number[]; oneTimeDates: string[]; hasAnytim
 
 /**
  * 一覧カードに載せる優待情報 (権利月 / 一行サマリ / ジャンル名) を銘柄 ID 別に引く。
+ * 一行サマリは、絞り込み (`filter`) に当てはまる優待から書く。
  *
  * 公開面に出す文言は必ず publicSummaries() を通す (= short_summary 由来だけ)。
  * SSR 初期表示と /api/screening が別々に詰め替えていたため、片方だけが
@@ -134,6 +176,7 @@ type CardBenefits = { benefitMonths: number[]; oneTimeDates: string[]; hasAnytim
 async function loadCardBenefits(
   db: Database,
   stockIds: number[],
+  filter: BenefitFilter,
 ): Promise<Map<number, CardBenefits>> {
   const out = new Map<number, CardBenefits>();
   if (stockIds.length === 0) return out;
@@ -155,7 +198,7 @@ async function loadCardBenefits(
       benefitMonths: [...new Set(mine.filter(isRecurringBenefit).map((b) => b.recordMonth))].sort((a, b) => a - b),
       oneTimeDates: oneTimeDates(mine),
       hasAnytimeBenefit: mine.some((b) => b.recordMonth === 0 && b.recordDate === null),
-      benefitSummary: publicSummaries(mine).join(" / "),
+      benefitSummary: publicSummaries(matchingFirst(mine, filter)).join(" / "),
       genres: [...new Set(mine.map((b) => genreMap.get(b.genreId)).filter((n): n is string => Boolean(n)))],
     });
   }
@@ -204,17 +247,17 @@ app.get("/api/screening", async (c) => {
   // otakara は優待サービスなので、その中の is_yutai=true に限定する。
   const whereClauses: unknown[] = [activeEquityCondition(), yutaiExistsCondition()];
 
-  // ジャンル/権利月フィルター (L-51)。月次 rebuild の集計列を引く。
-  // ジャンル∩権利月は 2 つの述語を AND で重ねることで表現する。
+  // ジャンル/権利月フィルター (L-51)。片方だけなら月次 rebuild の集計列を引き、
+  // 両方なら同じ優待が両方に当てはまる銘柄に絞る。
+  const benefitFilter: BenefitFilter = { month: month >= 1 && month <= 12 ? month : undefined };
   if (genre) {
     const genreRow = await db.select({ id: yutaiGenres.id }).from(yutaiGenres)
       .where(eq(yutaiGenres.slug, genre)).limit(1);
     if (genreRow.length === 0) return c.json({ items: [], total: withTotal ? 0 : null, offset, limit });
-    whereClauses.push(hasYutaiGenre(genreRow[0].id));
+    benefitFilter.genreId = genreRow[0].id;
   }
-  if (month >= 1 && month <= 12) {
-    whereClauses.push(hasYutaiMonth(month));
-  }
+  const { where: benefitWhere, usesScores: scoresFiltered } = benefitCondition(db, benefitFilter);
+  if (benefitWhere !== undefined) whereClauses.push(benefitWhere);
   if (perMax > 0) whereClauses.push(lte(stockFinancials.per, perMax));
   if (pbrMax > 0) whereClauses.push(lte(stockFinancials.pbr, pbrMax));
   if (yieldMin > 0) whereClauses.push(gte(stockFinancials.dividendYield, yieldMin));
@@ -246,9 +289,8 @@ app.get("/api/screening", async (c) => {
     // → join 無しの count(*) と同値でありながら走査行が大幅に減る。
     // 財務列を WHERE で参照するときは落とせないので、その場合だけ join する。
     const financialFiltered = perMax > 0 || pbrMax > 0 || yieldMin > 0 || rsiMax > 0;
-    // 月/ジャンル条件は scores の集計列を参照する (L-51) ので、その場合だけ
+    // 月/ジャンルの片方だけの条件は scores の集計列を参照する (L-51) ので、その場合だけ
     // scores を join する。join 先は UNIQUE だが、旧形どおり count(distinct)。
-    const scoresFiltered = genre !== "" || (month >= 1 && month <= 12);
     const joined = scoresFiltered || financialFiltered;
     const countSel = joined
       ? { c: sql<number>`count(distinct ${stocks.id})` }
@@ -294,7 +336,7 @@ app.get("/api/screening", async (c) => {
     .orderBy(sortExpr, asc(stocks.id))
     .limit(limit).offset(offset);
 
-  const cardBenefits = await loadCardBenefits(db, rows.map(r => r.id));
+  const cardBenefits = await loadCardBenefits(db, rows.map(r => r.id), benefitFilter);
 
   const items = rows.map(row => {
     const b = cardBenefits.get(row.id);
@@ -1024,13 +1066,16 @@ app.get("/genres/:slug", async (c) => {
   const fRsiMax = parseFloat(c.req.query("rsiMax") ?? "") || 0;
   const activeFilters = [fMonth, fPerMax, fPbrMax, fYieldMin, fRsiMax].filter(v => v > 0).length;
 
-  // WHERE: ジャンル該当 (集計列) + 母集団 (active かつ equity) + 絞り込み。
+  // WHERE: ジャンル該当 (権利月も指定されたら、その月のもの) + 母集団 (active かつ equity、
+  // 優待あり) + 絞り込み。集計列は優待が終わった銘柄にも残る (月次は優待のある銘柄だけを
+  // 作り直す) ので、優待ありの条件を外すと、中身の空いたカードで一覧に出る。
   // ID 配列の JS 展開は D1 のバインド上限 (100) で 500 になるため採らない。
+  const benefitFilter: BenefitFilter = { genreId: genre.id, month: fMonth > 0 ? fMonth : undefined };
   const gWhere: unknown[] = [
-    hasYutaiGenre(genre.id),
+    benefitCondition(db, benefitFilter).where,
     activeEquityCondition(),
+    yutaiExistsCondition(),
   ];
-  if (fMonth) gWhere.push(hasYutaiMonth(fMonth));
   if (fPerMax > 0) gWhere.push(lte(stockFinancials.per, fPerMax));
   if (fPbrMax > 0) gWhere.push(lte(stockFinancials.pbr, fPbrMax));
   if (fYieldMin > 0) gWhere.push(gte(stockFinancials.dividendYield, fYieldMin));
@@ -1038,7 +1083,7 @@ app.get("/genres/:slug", async (c) => {
   const gWhereCond = and(...(gWhere as Parameters<typeof and>));
 
   // 絞り込み後の件数 (= ページ数)。財務列フィルタのため stockFinancials を join し、
-  // count(distinct) で行転送なしに正確な件数を得る。ジャンル条件は scores の
+  // count(distinct) で行転送なしに正確な件数を得る。月を指定しないジャンル条件は scores の
   // 集計列を参照する (L-51) ので scores も join する (UNIQUE なので行は増えない)。
   const cntRow = await db.select({ c: sql<number>`count(distinct ${stocks.id})` }).from(stocks)
     .leftJoin(stockFinancials, eq(stockFinancials.stockId, stocks.id))
@@ -1089,14 +1134,14 @@ app.get("/genres/:slug", async (c) => {
   // (#17 で /api/screening から外したのと同じ理由・同じ判断)
   const pageIds = rows.map(r => r.id);
   const benefits = pageIds.length > 0
-    ? await db.select({ stockId: yutaiBenefits.stockId, shortSummary: yutaiBenefits.shortSummary, recordMonth: yutaiBenefits.recordMonth, recordDate: yutaiBenefits.recordDate })
+    ? await db.select({ stockId: yutaiBenefits.stockId, genreId: yutaiBenefits.genreId, shortSummary: yutaiBenefits.shortSummary, recordMonth: yutaiBenefits.recordMonth, recordDate: yutaiBenefits.recordDate })
         .from(yutaiBenefits).where(inArray(yutaiBenefits.stockId, pageIds))
     : [];
 
   const cards = rows.map(row => {
     const rowBenefits = benefits.filter(b => b.stockId === row.id);
     const months = [...new Set(rowBenefits.filter(isRecurringBenefit).map(b => b.recordMonth))].sort((a, b) => a - b);
-    const desc = publicSummaries(rowBenefits).join(" / ");
+    const desc = publicSummaries(matchingFirst(rowBenefits, benefitFilter)).join(" / ");
     return `
       <a href="${BP}/stocks/${row.code}" style="text-decoration:none;color:inherit">
         <div class="stock-card">
@@ -1232,7 +1277,7 @@ app.get("/screening", async (c) => {
   const totalRow = await db.select({ c: sql<number>`count(*)` }).from(stocks).where(initialWhere);
   const initialTotal = Number(totalRow[0]?.c ?? 0);
 
-  const initialBenefits = await loadCardBenefits(db, rows.map(r => r.id));
+  const initialBenefits = await loadCardBenefits(db, rows.map(r => r.id), {});
   const stocksData = rows.map(row => {
     const b = initialBenefits.get(row.id);
     if (b === undefined) throw new Error("一覧の優待集計が欠落しています");
