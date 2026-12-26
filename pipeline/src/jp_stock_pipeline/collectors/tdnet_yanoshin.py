@@ -91,6 +91,22 @@ KW_QUARTERLY_REPORT = "四半期報告書"
 _SPLIT_RE = re.compile(r"株式の?分割")
 _CONSOLIDATION_RE = re.compile(r"株式の?併合")
 
+# 一覧の題名には HTML のエスケープが残っている（「Q&A」が「Q&amp;A」で届く）。
+_HTML_ESCAPES = {
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&#039;": "'",
+}
+_HTML_ESCAPE_RE = re.compile(r"&(?:amp|lt|gt|quot|#0?39);")
+
+
+def unescape_title(title: str) -> str:
+    """題名の HTML エスケープを元の文字に一度だけ戻す（同じ文字の表し方の違い）。"""
+    return _HTML_ESCAPE_RE.sub(lambda m: _HTML_ESCAPES[m.group(0)], title)
+
 
 def _mentions_split(title: str) -> bool:
     return bool(_SPLIT_RE.search(title))
@@ -341,13 +357,15 @@ def parse_list_payload(
 ) -> list[DisclosureRecord]:
     """やのしん list レスポンス JSON を DisclosureRecord 群へ変換する（値不変）。
 
+    題名だけは、残っている HTML のエスケープを元の文字に戻す（``unescape_title``）。
+
     取得できないフィールドは None のまま（§3-1）。doc_id は document_url の
     PDF ファイル名由来を優先し、無ければやのしんの id を使う。
     """
     records: list[DisclosureRecord] = []
     for item in payload.get("items", []):
         t = _unwrap_item(item)
-        title = (t.get("title") or "").strip()
+        title = unescape_title(t.get("title") or "").strip()
         pubdate = t.get("pubdate")
         if not pubdate:
             # 開示日時が無い行は④の必須キーを満たせない。捏造せずスキップして記録

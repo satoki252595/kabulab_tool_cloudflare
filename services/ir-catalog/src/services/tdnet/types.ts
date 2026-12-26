@@ -33,11 +33,36 @@ function str(v: unknown): string | null {
   return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
+/** 取得元の一覧に残っている HTML のエスケープと、元の文字。 */
+const HTML_ESCAPES = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&#039;": "'",
+} as const;
+
+/**
+ * 表題・会社名の HTML エスケープを元の文字に戻す。
+ *
+ * 取得元は「Q&A」を「Q&amp;A」と返す。そのまま保存すると、画面で出すときに
+ * もう一度エスケープされ、「Q&amp;A」という記号の並びが利用者に見えてしまう。
+ * 同じ文字の表し方の違いなので戻す（一度だけ。`&amp;lt;` は `&lt;` になる）。
+ */
+function unescapeHtml(text: string): string {
+  return text.replace(
+    /&(?:amp|lt|gt|quot|#0?39);/g,
+    (escaped) => HTML_ESCAPES[escaped as keyof typeof HTML_ESCAPES]
+  );
+}
+
 /**
  * API の 1 要素を `TdnetItemRaw` に正規化する。
  *
- * `{Tdnet:{...}}` ラッパ有無の **符号化揺れだけ** を吸収する (ルール2 の
- * 「同じ意味の値の表現揺れを揃える」正規化例外)。
+ * `{Tdnet:{...}}` ラッパの有無と、表題・会社名に残る HTML のエスケープという
+ * **符号化揺れだけ** を吸収する (ルール2 の「同じ意味の値の表現揺れを揃える」
+ * 正規化例外)。
  *
  * 開示を一意に識別する本質フィールド (id/pubdate/company_code/
  * company_name/title/document_url) のいずれかが欠ける要素は **異常入力**
@@ -89,8 +114,8 @@ export function normalizeTdnetItem(
     id,
     pubdate,
     company_code,
-    company_name,
-    title,
+    company_name: unescapeHtml(company_name),
+    title: unescapeHtml(title),
     document_url,
     url_xbrl: str(t.url_xbrl),
     markets_string: str(t.markets_string),
