@@ -20,6 +20,7 @@ import {
   groupBenefits,
   publicSummaries,
   publicSummary,
+  renderBenefits,
   renderValueNote,
   type BenefitRow,
 } from "../../app.js";
@@ -155,21 +156,21 @@ describe("publicSummary / publicSummaries / clipSummary", () => {
   });
 });
 
-describe("groupBenefits", () => {
-  const row = (over: Partial<BenefitRow>): BenefitRow => ({
-    genre: { name: "食品・飲料", slug: "food" },
-    minShares: 100,
-    recordMonth: 3, recordDate: null,
-    summary: "3,000円相当",
-    estimatedValue: 3000,
-    estimateValueSource: null,
-    facts: buildPublicBenefitFacts({
-      code: "7203", description: `${over.estimatedValue === undefined ? 3000 : over.estimatedValue}円分の架空ギフト券`,
-      context: { minShares: [100], recordMonths: [3] }, fetchedAt: null, batchFetchedAt: null,
-    }),
-    ...over,
-  });
+const row = (over: Partial<BenefitRow>): BenefitRow => ({
+  genre: { name: "食品・飲料", slug: "food" },
+  minShares: 100,
+  recordMonth: 3, recordDate: null,
+  summary: "3,000円相当",
+  estimatedValue: 3000,
+  estimateValueSource: null,
+  facts: buildPublicBenefitFacts({
+    code: "7203", description: `${over.estimatedValue === undefined ? 3000 : over.estimatedValue}円分の架空ギフト券`,
+    context: { minShares: [100], recordMonths: [3] }, fetchedAt: null, batchFetchedAt: null,
+  }),
+  ...over,
+});
 
+describe("groupBenefits", () => {
   it("単発9/2は同じ要約の定常行と混ぜず、9月の月表示を作らない", () => {
     const [g] = groupBenefits([row({ recordMonth: 6 }), row({ recordMonth: 9, recordDate: "2026-09-02" })]);
     expect(g.allMonths).toEqual([6]);
@@ -270,5 +271,32 @@ describe("renderValueNote", () => {
     expect(html).toContain("product-value-unknown");
     expect(html).toContain("金額換算が難しい優待");
     expect(html).not.toContain("推定 0円");
+  });
+});
+
+describe("renderBenefits", () => {
+  const TODAY = "2026-12-26";
+  const recurring = row({ summary: "毎年もらえる食品" });
+  const ended = row({ summary: "過ぎた日の記念品", recordMonth: 9, recordDate: "2026-09-30" });
+
+  it("基準日が過ぎた優待は、これからの優待と並べずに下へ畳む", () => {
+    const [now, past] = renderBenefits([recurring, ended], null, TODAY).split('<details class="benefit-ended">');
+    expect(now).toContain("毎年もらえる食品");
+    expect(now).not.toContain("過ぎた日の記念品");
+    expect(past).toContain("過ぎた日の記念品");
+    expect(past).toContain("2026-09-30");
+    expect(past).toContain("いま株を買っても受け取れません");
+  });
+
+  it("基準日の当日と、これからの単発の優待は畳まない", () => {
+    const html = renderBenefits([recurring, row({ summary: "今日が基準日の記念品", recordMonth: 12, recordDate: TODAY })], null, TODAY);
+    expect(html).toContain("今日が基準日の記念品");
+    expect(html).not.toContain("benefit-ended");
+  });
+
+  it("終わった優待しか無いときは、これからの優待が無いと書く", () => {
+    const [now, past] = renderBenefits([ended], null, TODAY).split('<details class="benefit-ended">');
+    expect(now).toContain("これから受け取れる優待の登録はありません");
+    expect(past).toContain("過ぎた日の記念品");
   });
 });
