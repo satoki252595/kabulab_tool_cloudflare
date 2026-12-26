@@ -75,7 +75,18 @@ JOIN core_stocks s ON s.id = r.stock_id WHERE r.recheck_on IS NOT NULL ORDER BY 
    同じ書き込み担当を使う `mechanical-publishing`（毎日04:17の予定、実際は数時間遅れる）と
    重ねない。動いていないことを `gh run list --workflow=mechanical-publishing.yml` で見る。
 
-7. **画面で確かめる**。追加した銘柄・優待が無くなった銘柄・まだ反映していない銘柄を1つずつ、
+7. **全社を機械で確かめる**。銘柄ページと内部API が、保存した行と同じ内容を返すかを比べる（読むだけ、約40秒）。
+   違いか、開けないページが1件でもあれば失敗で終わる。内部API のURLは `pnpm deploy:private` の出力に出る。
+   鍵はファイルで渡し、画面に出さない。
+
+   ```bash
+   pnpm -s yutai:verify --site <公開URL>/otakara-yutai --api <内部APIのURL>/v1/yutai --api-key-file <鍵のファイル>
+   ```
+
+   内部API は別の Worker で、マージしても配備されない。2026-12-25 は配備しないまま反映し、119社以上の
+   応答が9時間 HTTP 500 になっていた。画面だけを見ていて気づけなかった。
+
+8. **画面で確かめる**。追加した銘柄・優待が無くなった銘柄・まだ反映していない銘柄を1つずつ、
    `/otakara-yutai/stocks/<コード>` で見る。
 
 ## 有価証券報告書から拾う
