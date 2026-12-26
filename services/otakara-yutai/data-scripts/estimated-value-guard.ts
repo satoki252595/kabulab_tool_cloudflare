@@ -622,13 +622,21 @@ export function unavailableHold(desc: string): { code: string; detail: string } 
   return null;
 }
 
+/** 額の後ろで次の品につなぐ語。「2,500円相当とB」「2,500円分のお米＋B」。 */
+const JOINS_NEXT_ITEM = /^\s*(?:相当分|相当|分|券)?(?:の[^\s、。0-9]{1,12}?)?\s*[)）]?\s*(?:と|及び|および|並びに|ならびに|[+＋&＆])/;
+
 /**
- * 同じ額でも別々の品か。「・A 2,500円相当 / ・B 2,500円相当」「各1,000円相当」は、
+ * 同じ額でも別々の品か。「・A 2,500円相当 / ・B 2,500円相当」「A 2,500円相当とB 2,500円相当」「各1,000円相当」は、
  * 片方の額だけでは受益の全体にならず、足してよいかも文からは決まらない。
  */
 function hasSeparateItemFaces(desc: string): boolean {
   const faces = extractFaceSpans(desc).filter((s) => isFaceSpan(desc, s));
   if (faces.some((s) => /各\s*$/.test(desc.slice(Math.max(0, s.index - 4), s.index)))) return true;
+  // 「3月末 1,000円相当と9月末 1,000円相当」は同じ優待の時期の違い。
+  if (faces.some((s, i) => {
+    const between = i + 1 < faces.length ? desc.slice(s.end, faces[i + 1].index) : "\n";
+    return !between.includes("\n") && JOINS_NEXT_ITEM.test(between) && !/[0-9]\s*月/.test(between);
+  })) return true;
   const items = new Set<number>();
   for (const s of faces) {
     const start = desc.lastIndexOf("\n", s.index - 1) + 1;

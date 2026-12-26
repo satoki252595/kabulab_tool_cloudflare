@@ -9,6 +9,7 @@
  *   5. 画面は、適時開示を読んだ行を掲載サイトの情報と言わず、未反映の開示を反映済みと言わない。
  *   6. 有価証券報告書は、読んでいない適時開示があれば使わず、次に確認する日や廃止の根拠にしない。
  *   7. 題名に「優待」が無い開示も、本文で優待の変更を知らせていれば読む。
+ *   8. 株式分割で株数だけが変わる行は、比率と日付を引用から読んで株数だけを書き換え、二重に読み替えない。
  *
  * 会社・開示・優待はすべて架空。1300 未満のコードは JPX に割り当てが無い。
  */
@@ -58,7 +59,7 @@ function makeTask(over: Partial<DisclosureTask> = {}): DisclosureTask {
 
 type Add = DisclosureResult["add"][number];
 const makeAdd = (over: Partial<Add> = {}): Add => ({
-  tdnetId: "9000001", genre: "quo-card", heading: "QUOカード", minShares: 200, schedule: [{ from: "2027-03-31", once: false }],
+  tdnetId: "9000001", alsoTdnetIds: [], genre: "quo-card", heading: "QUOカード", minShares: 200, schedule: [{ from: "2027-03-31", once: false }],
   lines: ["QUOカード 3,000円分", "半年以上継続保有"], tierQuote: "200株以上 QUOカード 3,000円分", fromQuote: "2027年3月末日現在の株主名簿に記載",
   sharesValidFrom: null, shortSummary: "半年以上の継続保有でQUOカード3,000円分", ...over,
 });
@@ -66,7 +67,7 @@ function makeResult(task: DisclosureTask, over: Partial<DisclosureResult> = {}):
   return {
     taskId: task.taskId, contractVersion: DISCLOSURE_CONTRACT_VERSION, stockCode: task.stockCode,
     reviews: [{ tdnetId: "9000001", outcome: "reflected", reason: "100株の1,000円分を200株の3,000円分へ変更", recheckOn: null }],
-    keep: [], finish: [], remove: [{ id: 11, tdnetId: "9000001", quote: "変更後 200株以上" }], add: [makeAdd()], ...over,
+    keep: [], finish: [], remove: [{ id: 11, tdnetId: "9000001", quote: "変更後 200株以上" }], rescale: [], add: [makeAdd()], ...over,
   };
 }
 /** 不合格の理由を 1 本の文字列で返す。合格なら空文字。 */
@@ -209,7 +210,7 @@ describe("結果の検証", () => {
   it("扱いと行の変更が食い違う結果をはじく", () => {
     const review = (outcome: DisclosureResult["reviews"][number]["outcome"], recheckOn: string | null) => [{ tdnetId: "9000001", outcome, reason: "理由", recheckOn }];
     const untouched = { keep: [11], remove: [], add: [] };
-    expect(errorsOf(task, makeResult(task, { ...untouched }))).toContain("根拠にした finish / remove / add がありません");
+    expect(errorsOf(task, makeResult(task, { ...untouched }))).toContain("根拠にした finish / remove / rescale / add がありません");
     expect(errorsOf(task, makeResult(task, { reviews: review("no_change", null) }))).toContain("行を変えています");
     expect(errorsOf(task, makeResult(task, { ...untouched, reviews: review("held", null) }))).toContain("recheckOn) が必要です");
     expect(errorsOf(task, makeResult(task, { ...untouched, reviews: review("held", AS_OF) }))).toContain("より後ではありません");
@@ -238,6 +239,80 @@ describe("結果の検証", () => {
     expect(errorsOf(task, makeResult(task, { add: [makeAdd(), makeAdd()] }))).toContain("同じ行が 2 回あります");
     const same = makeTask({ rows: [{ ...task.rows[0], description: headedDescription("QUOカード", "QUOカード 3,000円分\n半年以上継続保有") }] });
     expect(errorsOf(same, makeResult(same, { keep: [11], remove: [] }))).toContain("残す行と同じ内容です");
+  });
+});
+
+describe("前の発表と合わせて読む", () => {
+  const source = makeTask().disclosures[0];
+  const task = makeTask({ disclosures: [
+    { ...source, text: "株主優待制度の変更に関するお知らせ 2027 年３月末日の基準日から、200 株以上を半年以上継続保有の株主様へ QUO カードを贈呈します。" },
+    { ...source, tdnetId: "9000002", textSha256: "b".repeat(64), text: "株主優待の額の決定に関するお知らせ 贈呈する QUO カード 3,000 円分を決定しました。" }] });
+  const both = [["9000001", "条件を変更"], ["9000002", "額を決定"]].map(([tdnetId, reason]) => ({ tdnetId, outcome: "reflected" as const, reason, recheckOn: null }));
+  const add = (over: Partial<Add> = {}) => makeAdd({ tdnetId: "9000002", alsoTdnetIds: ["9000001"], tierQuote: "200株以上｜3,000円分", fromQuote: "2027年3月末日の基準日", ...over });
+  const result = (over: Partial<Add> = {}, reviews: DisclosureResult["reviews"] = both) => makeResult(task, { reviews, remove: [{ id: 11, tdnetId: "9000001", quote: "200株以上" }], add: [add(over)] });
+
+  it("後の発表が書き直していない条件を、前の発表から引用できる。出典は後の発表にする", () => {
+    const outcome = planDisclosureUpdate(task, result(), AS_OF);
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    expect(outcome.plan.inserts).toMatchObject([{ minShares: 200, estimatedValue: 3000, publicFacts: { source: { tdnetId: "9000002", textSha256: "b".repeat(64) } } }]);
+  });
+  it("添えていない発表の文や、どちらにも無い文は引用できない", () => {
+    expect(errorsOf(task, result({ alsoTdnetIds: [] }))).toContain("本文に無い行です: 半年以上継続保有");
+    expect(errorsOf(task, result({ alsoTdnetIds: [] }))).toContain("200株 が開示の本文にありません");
+    expect(errorsOf(task, result({ lines: ["QUOカード 5,000円分"], shortSummary: "QUOカード5,000円分" }))).toContain("本文に無い行です: QUOカード 5,000円分");
+    for (const alsoTdnetIds of [["9000002"], ["9999999"], ["9000001", "9000001"]]) expect(errorsOf(task, result({ alsoTdnetIds }))).toContain("根拠の開示が無いか、同じ開示が 2 回あります");
+  });
+  it("添えた発表も、行に反映した扱いにする", () => {
+    expect(errorsOf(task, result({}, [{ ...both[0], outcome: "no_change" }, both[1]]))).toContain("開示 9000001: no_change なのに、この開示を根拠に行を変えています");
+  });
+});
+
+const SPLIT_TEXT = "株主優待制度の変更に関するお知らせ 2026 年 10 月 1 日を効力発生日とする株式分割（当社普通株式１株につき 3 株の割合をもって分割）に伴い、" +
+  "2027 年３月末日の基準日から 100 株（分割後は 300 株）以上の株主様を対象とします。なお、分割に伴う変更のため実質的な変更はございません。";
+const SPLIT = { splitQuote: "2026年10月1日を効力発生日とする株式分割（当社普通株式1株につき3株の割合をもって分割）", sameQuote: "実質的な変更はございません" };
+
+describe("株式分割で株数だけが変わる行", () => {
+  const [row] = makeTask().rows;
+  const task = makeTask({ disclosures: [{ ...makeTask().disclosures[0], text: SPLIT_TEXT }], rows: [row, { ...row, id: 12, recordMonth: 9 }, { ...row, id: 13, minShares: 1000, description: headedDescription("QUOカード", "5,000円相当"), shortSummary: "QUOカード5,000円相当", estimatedValue: 5000 }] });
+  const rescale = (over: Partial<DisclosureResult["rescale"][number]> = {}) => ({ keep: [], remove: [], add: [], rescale: [{ ids: [11, 12, 13], tdnetId: "9000001", ...SPLIT, ...over }] });
+  const errorsWith = (body: Partial<DisclosureTask>, over: Parameters<typeof rescale>[0] = {}) => {
+    const changed = makeTask({ disclosures: task.disclosures, rows: task.rows, ...body });
+    return errorsOf(changed, makeResult(changed, rescale(over)));
+  };
+  const withText = (text: string) => ({ disclosures: [{ ...task.disclosures[0], text }] });
+
+  it("比率を引用から読み、株数だけを書き換える計画にする", () => {
+    const outcome = planDisclosureUpdate(task, makeResult(task, rescale()), AS_OF);
+    if (!outcome.ok) throw new Error(outcome.errors.join("\n"));
+    expect(outcome.plan).toMatchObject({ removeIds: [], finish: [], inserts: [], rescale: [{ id: 11, minShares: 300 }, { id: 12, minShares: 300 }, { id: 13, minShares: 3000 }] });
+    expect(outcome.plan.notes).toEqual(["株数を読み替える行 11, 12, 13: 株数を 3 倍にします (2026-10-01 の分割)"]);
+    expect(errorsWith(withText(SPLIT_TEXT.replace("2026 年 10 月 1 日を効力発生日", "効力発生日 2026 年 10 月 1 日")), { splitQuote: "効力発生日 2026年10月1日｜1株につき3株の割合" })).toBe("");
+  });
+
+  it.each([
+    ["本文に無い比率", {}, { splitQuote: "2026年10月1日を効力発生日とする株式分割（当社普通株式1株につき5株の割合" }, "splitQuote が開示の本文にありません"],
+    ["比率の無い引用", {}, { splitQuote: "2026年10月1日を効力発生日とする株式分割" }, "splitQuote から 1 つに決まりません"],
+    ["効力発生日の無い引用", {}, { splitQuote: "当社普通株式1株につき3株の割合" }, "splitQuote から 1 つに決まりません"],
+    ["内容も変わる分割", {}, { sameQuote: "100株（分割後は300株）以上の株主様" }, "実質的な変更が無いと書いた箇所"],
+    ["本文に無い「変更は無い」", {}, { sameQuote: "実質的な変更はありません" }, "実質的な変更が無いと書いた箇所"],
+    ["これから効力が生じる分割", withText(SPLIT_TEXT.replace("2026 年 10 月 1 日", "2027 年 1 月 1 日")), { splitQuote: SPLIT.splitQuote.replace("2026年10月1日", "2027年1月1日") }, "分割は 2027-01-01 からです"],
+    ["すでに分割後の株数の行", { rows: task.rows.map((r) => ({ ...r, minShares: r.minShares * 3 })) }, {}, "分割前の 300株 と分割後の 900株"],
+    ["1回限りの行", { rows: [{ ...task.rows[0], recordDate: "2027-03-31" }, ...task.rows.slice(1)] }, {}, "行 11 は 1 回限りの優待です"],
+    ["要約に株数がある行", { rows: [{ ...task.rows[0], shortSummary: "100株以上でQUOカード1,000円相当" }, ...task.rows.slice(1)] }, {}, "行 11 の要約に分割前の株数があります"],
+    ["無い行", { rows: task.rows.slice(0, 2) }, {}, "行か開示がありません"],
+    ["無い開示", {}, { tdnetId: "9999999" }, "行か開示がありません"],
+  ] as [string, Partial<DisclosureTask>, Parameters<typeof rescale>[0], string][])("%sは読み替えない", (_label, body, over, message) => {
+    expect(errorsWith(body, over)).toContain(message);
+  });
+
+  it("行は1回だけ扱い、開示は反映した扱いにする", () => {
+    expect(errorsOf(task, makeResult(task, { ...rescale(), keep: [11] }))).toContain("rescale のどれか 1 つに入れてください");
+    expect(errorsOf(task, makeResult(task, { ...rescale(), reviews: [{ tdnetId: "9000001", outcome: "no_change", reason: "理由", recheckOn: null }] }))).toContain("行を変えています");
+  });
+
+  it("「100株につき」のように株数で額が決まる行は、読み替えずに作り直してもらう", () => {
+    const perShares = { ...row, description: headedDescription("QUOカード", "100株につき1,000円分"), shortSummary: "QUOカード1,000円分" };
+    expect(errorsWith({ rows: [perShares] }, { ids: [11] })).toContain("行 11 は株数を変えると金額の読み方が変わります");
   });
 });
 
@@ -517,6 +592,17 @@ describe("反映", () => {
     await expect(sendAtomically(statements)).rejects.toThrow();
     expect(await read()).toEqual(before);
     expect(await db.select().from(yutaiDisclosureReviews)).toEqual([]);
+  });
+
+  it("分割の読み替えは株数だけを書き、ほかの列は1つも変えない", async () => {
+    insertDisclosure(1, 1, "1299", "株主優待制度の変更に関するお知らせ", SPLIT_TEXT);
+    const before = await read(), { plan, statements } = await prepare(() => ({ remove: [], add: [], rescale: [{ ids: [11], tdnetId: "9000001", ...SPLIT }] }));
+    await sendAtomically(statements);
+    const after = await read();
+    assertDisclosurePost([plan], before, after);
+    expect(after).toEqual([{ ...before[0], minShares: 300, updatedAt: after[0].updatedAt }]);
+    expect(() => assertDisclosurePost([plan], before, before)).toThrow("残すはずの行 11");
+    expect((await loadDisclosureTasks(db, AS_OF)).tasks).toEqual([]);
   });
 
   it("残す行が勝手に変わった・分野が無いときは止める", async () => {

@@ -25,14 +25,14 @@ export function compileRegistryTierLiteral(description: string) {
     { hash: "dac9db84764ead7da07b7b9ff1253623d430aabe914ca54550a34eaffb28e9b0", minShares: 20000, limitManYen: 300 },
   ].find(source => source.hash === hash);
   if (card !== undefined) return { ...card, stockCode: "3099", recordMonths: [3, 9], listedYen: null, valueReason: "discount",
-    shortSummary: `三越伊勢丹カード:百貨店・グループ店買物/飲食10%引、限度${card.limitManYen}万円(9月末新規のみ・限度半額)。長期:初回発行後同一株主番号で継続保有し3月末を2年連続600株以上で迎えると当年発行分から限度2倍。限度なし10%引:三越劇場(日本橋本店)/美容室/写真室/エステ等、通販カタログ、ローマ三越。5%引:伊勢丹会館(飲食/美容室)、クィーンズ伊勢丹。買物駐車無料1時間延長、三越伊勢丹有料文化展/美術展無料。三井記念美術館、三越伊勢丹旅行/ニッコトラベル指定ツアー(通常除外)、ホテル指定食事/宿泊は優待価格` };
+    shortSummary: `三越伊勢丹カード:百貨店・グループ店買物/飲食10%引、限度${card.limitManYen}万円(9月末新規のみ・限度半額)。長期:初回発行後同一株主番号で継続保有し、2年目の3月末に600株以上なら当年発行分から限度2倍。限度なし10%引:三越劇場(日本橋本店)/美容室/写真室/エステ等、通販カタログ、ローマ三越。5%引:伊勢丹会館(飲食/美容室)、クィーンズ伊勢丹。買物駐車無料1時間延長、三越伊勢丹有料文化展/美術展無料。三井記念美術館、三越伊勢丹旅行/ニッコトラベル指定ツアー(通常除外)、ホテル指定食事/宿泊は優待価格` };
   const source = [
     { hash: "2c1e36318109370db8a035354a2abab9bd395df18bd5f58a96ebd0b39bef4ecb", stockCode: "3139", minShares: 100, recordMonths: [11], listedYen: null, valueReason: "choice",
       shortSummary: "カタログ1点選択:2年以上保有で3,000円相当(三祐チーズセット/LicoLico自家製ジェラート/町村農場特製新鮮純良バター/ホテルオークラバームクーヘン/夢一喜フーズ熟成ハム・ウインナー、2026年参考)または寄付。画像はAコース3,000円相当の例。継続条件:11月30日/5月31日の全基準日に100株以上または300株以上、同一株主番号5回以上連続記載。各株数の保有開始時点から回数を数える。毎年2月末目処に順次発送" },
     { hash: "63f6a544ee461523e5572d0860df9f5791ab6b89cc446a399a8f38095fd05567", stockCode: "3139", minShares: 300, recordMonths: [11], listedYen: null, valueReason: "ambiguous_condition_tiers",
       shortSummary: "カタログ1点選択:2年以上保有で5,000円相当(三祐チーズセット/銀座千疋屋アイス＆ソルベ/町村農場3種のバター/ゴディバパティスリーアソートメント/伊豆沼ハム宮城県産豚ロース味噌漬け)または寄付。画像はAコース3,000円相当の例。継続条件:11月30日/5月31日の全基準日に100株以上または300株以上、同一株主番号5回以上連続記載。各株数の保有開始時点から回数を数える。毎年2月末目処に順次発送" },
     { hash: "56b2deee9fbe571e0cf641884efae2ec77d18c30a99490bcf6655580631359c5", stockCode: "4814", minShares: 500, recordMonths: [3, 9], listedYen: null, valueReason: "no_source_yen_amount",
-      shortSummary: "OSK先着観劇券:ブルックリンパーラー劇場は顔認証登録あり全公演観劇可、なし30枚。対象はOSK自主公演および同劇場の全公演(同劇場約250ステージ/OSK約50ステージ)。対象公演と申込可能枠数は保有株数・顔認証登録の有無で異なる。案内10月下旬発送、日程2027年1月1日～2027年6月30日" },
+      shortSummary: "OSK先着観劇券:対象はブルックリンパーラー劇場公演だけ(約250ステージ。OSK自主公演は、より多い株数から)。申込可能枠数は顔認証登録あり全公演、なし30枚。案内10月下旬発送、日程2027年1月1日～2027年6月30日" },
     { hash: "fb4d3db60d78ec10fe6e8bae6b17ef7dd61a5a1f9c521d470da975b9ac920a76", stockCode: "4814", minShares: 3000, recordMonths: [3, 9], listedYen: null, valueReason: "no_source_yen_amount",
       shortSummary: "OSK先着観劇券:ブルックリンパーラー劇場は顔認証登録あり全公演観劇可(チケットレス入場)、なし30枚。OSK自主公演30枚。対象は両者の全公演(同劇場約250ステージ/OSK約50ステージ)。対象公演と申込可能枠数は保有株数・顔認証登録の有無で異なる。案内10月下旬発送、日程2027年1月1日～2027年6月30日" },
     { hash: "dfce867bbaeb4b6b1aa50f0d376400774a6d331da60c06f7290659c14e85b605", stockCode: "640A", minShares: 1000, recordMonths: [3], listedYen: 5000, valueReason: "qualified_company_per_grant",

@@ -614,6 +614,20 @@ describe("掲載文に無い 選択・抽選・応募 を書いた要約", () =>
     expect(missingSummaryConditions(source.replace("1,000円相当", "1,000円相当\n※専用サイトで会員登録"), "自社製品 1,000円相当(専用サイトで申込)")).toEqual([]);
   });
 
+  it("「お好みの品」「対象商品より1点」「商品の中から交換」も選択と読み、要約に選べることを求める", () => {
+    const wording = (line: string) => source.replace("1,000円相当", `1,000円相当\n${line}`);
+    for (const line of ["※お好みの品を1品", "※好きな商品と交換", "◇対象商品より1点", "◇3種類から1点", "◇協力店50社の利用券の中から1つ", "※4,000点以上の商品の中から交換", "◇以下の中から希望する施設の入場券", "◇ギフトカードもしくは詰め合わせに引き換え"]) {
+      expect(sourceSummaryConditions(wording(line)).choice, line).toBe(true);
+      expect(missingSummaryConditions(wording(line), "自社製品 1,000円相当"), line).toEqual(["choice_condition_missing"]);
+      expect(missingSummaryConditions(wording(line), "自社製品 1,000円相当(好きな商品と交換)"), line).toEqual([]);
+    }
+    // 料理の名前・会社が選ぶ品・使える場所・枚数の言い換えは、株主が品を選ぶ話ではない。
+    for (const line of ["※お好み焼の食事券", "※自社ブランドの中から商品を進呈", "※産地の銘柄の中から当社が選定", "※店頭もしくは電話で利用可", "※1枚もしくは2枚"])
+      expect(sourceSummaryConditions(wording(line)).choice, line).toBe(false);
+    // 見出しだけの「もしくは」は、もらえる品が株数で変わるという意味のことがある。
+    expect(sourceSummaryConditions(source.replace("自社製品", "食事無料券、もしくはお米")).choice).toBe(false);
+  });
+
   it("優待の選択肢ではない「または」「いずれか」と、「相当選択」の当選は数えない", () => {
     const facts = (line: string) => sourceSummaryConditions(source.replace("■贈呈時期", `${line}\n■贈呈時期`));
     for (const line of ["※招集通知に同封または別途郵送", "※6月末及び12月末のいずれかの当社株主名簿に記載", "※書籍『手段を選んでいられない架空の会社の物語』を進呈"])
