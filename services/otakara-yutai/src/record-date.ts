@@ -44,6 +44,11 @@ export function isRecurringBenefit(row: { recordMonth: number; recordDate: strin
   return row.recordDate === null && row.recordMonth !== ANYTIME_RECORD_MONTH;
 }
 
+/** 単発の基準日が過ぎて、もう受け取れない優待か。`asOf` は日本時間の今日 (YYYY-MM-DD)。 */
+export function hasBenefitEnded(row: { recordDate: string | null }, asOf: string): boolean {
+  return row.recordDate !== null && row.recordDate < asOf;
+}
+
 /** 決算の締め日 (例: 6月20日締めなら month=6, day=20)。月末締めの会社では作らない。 */
 export interface ClosingDay {
   month: number;

@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { assertBenefitSchedule, closingDayOf, isRecurringBenefit, recordMonthLabel, type ClosingDay } from "./src/record-date.js";
+import { assertBenefitSchedule, closingDayOf, hasBenefitEnded, isRecurringBenefit, recordMonthLabel, type ClosingDay } from "./src/record-date.js";
 import { termTip, TERM_TIP_STYLES } from "../../src/shared/term-tip.js";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
@@ -579,6 +579,8 @@ ${TERM_TIP_STYLES}
 .yutai-news{list-style:none;padding:0;margin:0}
 .yutai-news li{border-top:2px solid var(--border);padding:12px 0;line-height:1.7}
 .yutai-news-state{color:var(--text-secondary);font-size:14px}
+.benefit-ended{margin-top:24px;border-top:2px solid var(--border)}
+.benefit-ended>summary{cursor:pointer;padding:12px 0;min-height:var(--tap);font-weight:700}
 .product-months{font-family:var(--font-mono);font-size:11px;color:var(--text-muted);background:var(--bg-pure);border:1.5px dashed var(--border-soft);padding:2px 8px;border-radius:var(--radius);font-weight:600}
 @media(max-width:560px){
   .benefit-tier{grid-template-columns:1fr;gap:10px;padding:14px 16px}
@@ -971,6 +973,22 @@ function renderBenefitGroups(groups: GenreGroup[], closing: ClosingDay | null): 
         </div>`;
     })
     .join("");
+}
+
+/**
+ * 銘柄詳細の優待。基準日が `asOf` (日本時間の今日) より前の単発の優待は、もう受け取れないので、
+ * これからの優待と並べずに下へ畳む。並べると、いま買えばもらえるように読める。
+ */
+export function renderBenefits(rows: BenefitRow[], closing: ClosingDay | null, asOf: string): string {
+  const current = rows.filter((b) => !hasBenefitEnded(b, asOf)), ended = rows.filter((b) => hasBenefitEnded(b, asOf));
+  if (ended.length === 0) return renderBenefitGroups(groupBenefits(current), closing);
+  return `${current.length > 0
+    ? renderBenefitGroups(groupBenefits(current), closing)
+    : `<p style="margin:16px 0">これから受け取れる優待の登録はありません。今後の予定は、会社の発表で確かめてください。</p>`}
+      <details class="benefit-ended"><summary>もう終わった優待を見る</summary>
+        <div class="guide">過ぎた${tip("recorddate", "単発基準日")}の株主だけが対象だった優待です。いま株を買っても受け取れません。</div>
+        ${renderBenefitGroups(groupBenefits(ended), closing)}
+      </details>`;
 }
 
 /** 会社の適時開示か有価証券報告書を読んで作った行。何を出典に、どこまで確かめたかを、掲載サイトの行と分けて示す。 */
@@ -1706,7 +1724,9 @@ app.get("/stocks/:code", async (c) => {
   // 行ごと元データから削除する。削除後、その 9 コードは上の `!stockData` で 404 になる。
   const fin = stockData.financials[0] ?? null;
   const score = stockData.scores[0] ?? null;
-  const genreSlugs = [...new Set(stockData.benefits.map((b) => b.genre?.slug).filter(Boolean))];
+  const today = japanDate(new Date());
+  const currentBenefits = stockData.benefits.filter((b) => !hasBenefitEnded(b, today));
+  const genreSlugs = [...new Set(currentBenefits.map((b) => b.genre?.slug).filter(Boolean))];
   const yutaiDisclosures = await loadYutaiDisclosures(db, stockData.id);
   const closing = (await loadClosingDays(db, [code])).get(code) ?? null;
   const fromScreening = c.req.query("from") === "screening";
@@ -1735,9 +1755,9 @@ app.get("/stocks/:code", async (c) => {
       ${renderFinGrid(fin)}
 
       <h3 style="margin-top:24px">${tip("yutai", "株主優待")}</h3>
-      <div class="guide">${stockData.benefits.some(b => b.recordDate !== null || b.recordMonth === 0) ? `優待ごとの${tip("recordmonth", "権利確定月")}${stockData.benefits.some(b => b.recordMonth === 0 && b.recordDate === null) ? `、${recordMonthHtml(0)}の条件` : ""}${stockData.benefits.some(b => b.recordDate !== null) ? `、${tip("recorddate", "単発基準日")}` : ""}をご確認ください。` : `${tip("recordmonth", "権利確定月")}に加え、継続保有・選択・申込などの個別条件をご確認ください。`}${tip("minshares", "最低株数")}以上の保有が必要です。</div>
-      ${renderRecordDayNote(stockData.benefits.filter(isRecurringBenefit).map((b) => b.recordMonth), closing)}
-      ${renderBenefitGroups(groupBenefits(
+      ${currentBenefits.length === 0 ? "" : `<div class="guide">${currentBenefits.some(b => b.recordDate !== null || b.recordMonth === 0) ? `優待ごとの${tip("recordmonth", "権利確定月")}${currentBenefits.some(b => b.recordMonth === 0 && b.recordDate === null) ? `、${recordMonthHtml(0)}の条件` : ""}${currentBenefits.some(b => b.recordDate !== null) ? `、${tip("recorddate", "単発基準日")}` : ""}をご確認ください。` : `${tip("recordmonth", "権利確定月")}に加え、継続保有・選択・申込などの個別条件をご確認ください。`}${tip("minshares", "最低株数")}以上の保有が必要です。</div>`}
+      ${renderRecordDayNote(currentBenefits.filter(isRecurringBenefit).map((b) => b.recordMonth), closing)}
+      ${renderBenefits(
         // `any` にしない: `with.benefits.columns` から shortSummary を落とすと
         // publicSummary(b) が全行 "" になり、型でもテストでも気づけないまま
         // 優待内容が全銘柄で空になる。必要な列をここで明示して型で縛る。
@@ -1761,8 +1781,7 @@ app.get("/stocks/:code", async (c) => {
           // (0005 で解消)。
           estimateValueSource: b.estimateValueSource,
           facts: parsePublicBenefitFacts(b.publicFacts, code),
-        }))
-      ), closing)}
+        })), closing, today)}
       ${renderYutaiDisclosures(yutaiDisclosures)}
     </div>
   `));
