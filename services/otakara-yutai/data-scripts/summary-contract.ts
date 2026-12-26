@@ -35,7 +35,7 @@ import { compileAnnualGiftHistoryLiteral, compileBankDepositChoiceLiteral, compi
  * 変えたら上げる。日付 + 連番にしているのは、外部エージェントの作業ログと
  * 突き合わせやすくするため。
  */
-export const SUMMARY_CONTRACT_VERSION = "2026-12-26.16";
+export const SUMMARY_CONTRACT_VERSION = "2026-12-26.17";
 
 /** 比較時だけ同じ月期間の表記を揃え、数値・比較条件・保存文面は変えない。 */
 function normalizeMonthPeriods(text: string): string {
@@ -65,12 +65,36 @@ function withoutCountingEither(source: string): string {
   return source.slice(0, note.start) + kept + source.slice(note.end);
 }
 
+const PERIOD = "(?:[0-9]+|半)\\s*(?:年|か月)\\s*(?:以上|未満|以下|超)";
+/** 持っている長さで、もらえる物や対象が変わることを表す言い方。利用できる期間の「権利保有期間」は数えない。 */
+const HOLDING_LENGTH = new RegExp([PERIOD, "(?<!権利)保有期間", "(?:継続|長期)(?:して)?\\s*(?:保有|所有|記載|記録)", "長期(?:継続|株主)", "初年度",
+  "[0-9]+\\s*(?:年(?:目|ごと|毎|経過)|期(?:以上)?保有|(?:年|か月)(?:間)?(?:の)?(?:継続)?保有)", "(?:連続(?:して)?|直近)\\s*[0-9]+\\s*回|[0-9]+\\s*回(?:以上)?\\s*連続"].join("|"));
+const CARRY_OVER = /繰\s*[りり]?\s*越/;
+/**
+ * 持っている長さの話が「■継続保有期間について」の欄にしか無い掲載文か。
+ *
+ * 欄には会社の優待の全部の行に同じ文が付く。どの株数の行に当てはまるかは、見出しの `【3年以上保有】`
+ * `(長期保有者向け)` で示される。見出しに何も無い行の欄は「3年以上とは、名簿に7回以上…」という言葉の
+ * 説明で、その株数でもらうための条件ではない (2026-12-26 に有価証券報告書と突き合わせて確かめた)。
+ * 公式資料から固定した全文 (8336) は見出しを使わず、欄に条件そのものを書くので除く。
+ */
+export function isHoldingOnlyDefined(description: string): boolean {
+  const source = normalizeMonthPeriods(description), note = holdingNote(source);
+  return note !== null && !HOLDING_LENGTH.test(source.slice(0, note.start) + source.slice(note.end)) &&
+    compileMusashinoOfficialLiteral(description) === null;
+}
+
 /** 重要語・期間表記を検出し、要約での脱落を防ぐ。対象・必要性の確定や原文返却は行わない。 */
 export function sourceSummaryConditions(description: string) {
   const source = normalizeMonthPeriods(description);
   const choice = /選[択べんぶび]|いずれか|または|又は/;
   // 株主名簿の「記載又は記録」や、制度を「変更または廃止」する断り書き、名簿の数え方は優待の選択肢ではない。
   const choices = withoutCountingEither(source.replace(EITHER_WORDING, ""));
+  const conditions = (holding: boolean, holdingPeriods: string[]) =>
+    ({ choice: choice.test(choices), holding, holdingPeriods, lottery: /抽選|当選/.test(source), application: /応募|申(?:し)?込/.test(source) });
+  // 欄が言葉の説明だけの行で保有が関わるのは、ポイントを次の回へ繰り越すときだけ。
+  if (isHoldingOnlyDefined(description))
+    return conditions(CARRY_OVER.test(source), [...new Set(source.split("\n").filter(line => CARRY_OVER.test(line)).flatMap(periods))]);
   let periodSource = source;
   const noteStart = source.indexOf("\n■継続保有期間について");
   if (noteStart >= 0) {
@@ -91,16 +115,9 @@ export function sourceSummaryConditions(description: string) {
     }
   }
   const requiredPeriods = [...new Set(periods(periodSource))];
-  return {
-    choice: choice.test(choices),
-    holding: /(?<!権利)保有期間|継続保有|長期保有/.test(source) || requiredPeriods.length > 0,
-    holdingPeriods: requiredPeriods,
-    lottery: /抽選|当選/.test(source),
-    application: /応募|申(?:し)?込/.test(source),
-  };
+  return conditions(/(?<!権利)保有期間|継続保有|長期保有/.test(source) || requiredPeriods.length > 0, requiredPeriods);
 }
 
-const PERIOD = "(?:[0-9]+|半)\\s*(?:年|か月)\\s*(?:以上|未満|以下|超)";
 /** 期間を「何か月」と「以上の側か」に分ける。`半年以上` と `6か月以上`、`3年超` と `3年以上` は同じ段。 */
 function periodBound(period: string): { months: number; lower: boolean } {
   const found = /^([0-9]+|半)(年|か月)(以上|未満|以下|超)$/.exec(period);
@@ -152,7 +169,24 @@ function requiredHoldingPeriods(description: string, all: readonly string[]): st
   return all.filter(period => elsewhere.has(period) || !(isHeading(period, true) || others.includes(period)));
 }
 
-/** 全生成・取込経路で、選択・保有・抽選・応募条件の欠落を保留する。 */
+/** 要約が、もらうために持ち続けることを求める言い方。 */
+const HOLDING_CLAIM = new RegExp(`${HOLDING_LENGTH.source}|同一?(?:の)?株主番号`);
+/** `3年以上保有の上乗せは、より多い株数から` `1年以上保有の条件はなし` のように、この株数には関わらないと書いた言い方。 */
+const HOLDING_UNRELATED = /より多い株数から|なし|対象外|問わない/;
+/**
+ * もらうのに要らない保有期間を、要約が条件として書いているか。欄が言葉の説明だけの行 (`isHoldingOnlyDefined`) で、
+ * 繰越の話でも「この株数には関わらない」という話でもない保有の言い方があれば true。文と括弧の切れ目ごとに見る。
+ */
+function claimsUnfoundedHolding(description: string, text: string): boolean {
+  if (!isHoldingOnlyDefined(description)) return false;
+  const carried = CARRY_OVER.test(description.normalize("NFKC"));
+  return text.split(/[。()]/).some(part => {
+    const claim = HOLDING_CLAIM.exec(part);
+    return claim !== null && !HOLDING_UNRELATED.test(part.slice(claim.index)) && !(carried && CARRY_OVER.test(part));
+  });
+}
+
+/** 全生成・取込経路で、選択・保有・抽選・応募条件の欠落と、要らない保有条件の書き足しを保留する。 */
 export function missingSummaryConditions(description: string, summary: string): string[] {
   const facts = sourceSummaryConditions(description);
   const text = normalizeMonthPeriods(summary);
@@ -166,6 +200,7 @@ export function missingSummaryConditions(description: string, summary: string): 
        (requiredPeriods.some(p => !claimedPeriods.includes(p)) && !(requiredPeriods.length > 1 && generalHolding)))) {
     missing.push("holding_condition_missing");
   }
+  if (claimsUnfoundedHolding(description, text)) missing.push("holding_condition_unfounded");
   if (facts.lottery && !/抽選|当選/.test(text)) missing.push("lottery_condition_missing");
   const application = /応募|申(?:し)?込/;
   if (facts.application && !application.test(text)) missing.push("application_condition_missing");
