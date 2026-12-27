@@ -34,6 +34,7 @@
 
 - ownerにTTLはない。別host、期限超過、fresh runnerで未閉鎖状態を解除しない。
 - 送信前pendingと完全PRE bytesを保管・全文読戻ししてから業務送信。適用不明のPUT/Notion/D1は自動再送しない。
+- 個別に解消したあとの再実行で同じPREの控えがR2に残っている（明示的な412）ときは、全文が一致し完了の記録が無い場合だけその控えを使う。違う内容・完了済みは停止する。解消するときは、Notion側の同じ控えの行もごみへ移す。
 - 更新する通常publisherは完全POST/原本保管成功後にcompletionを保存し、pendingを閉じる。その後だけcursorをCAS更新してownerを解放する。
 - `publishingReadOnly`で明示した純SELECT/GETが、reserve/cursor書込開始前に失敗した場合だけ、同owner/同state/STOPなしを再読しCAS解放する。schema ensure/モデル/保管/業務送信を純read扱いしない。
 - 旧FS supplement journal、Clef journal、優待pending/進捗は保持する。未知を片付けるための削除・別state・無条件上書きは禁止。モデルforwardの未知と業務書込の未知は区別し、旧Clef journalは保全して通常のモデルforward前STOPを維持する。モデル未解決だけで本文同期を意味判断へ結合し直さない。未閉鎖時は保存PRE/実結果を限定照合し、個別の明示解消が必要。

@@ -42,6 +42,37 @@ describe("cross-host publication owner and sticky pending", () => {
     expect(business).toBe(0); expect([...s.objects.entries()]).toEqual(snapshot);
     expect(s.puts.filter(key => key.endsWith("/request.json"))).toHaveLength(1);
   });
+  it("a resolved publication may reuse only its identical unfinished PRE archive", async () => {
+    const run = async (left: { request: string; completed?: boolean; error?: (key: string) => Error }) => {
+      const s = server(); let business = 0, key = "";
+      const snapshot = '{"protocol":"whole PRE"}';
+      const put = s.store.put;
+      s.store.put = async (target, body, etag) => {
+        if (target.endsWith("/request.json")) {
+          key = target.slice(0, -"/request.json".length);
+          s.objects.set(target, { body: left.request, etag: "old" });
+          if (left.completed) s.objects.set(`${key}/completed.json`, { body: "{}", etag: "old" });
+          throw (left.error ?? (k => new R2PutRejectedError(k, "PreconditionFailed", 412, { $metadata: { httpStatusCode: 412 } })))(target);
+        }
+        await put(target, body, etag);
+      };
+      const result = withSharedPublishingWriter(async () => {
+        const op = await currentPublishingWriter()!.reserve("supplement-update", { pageId: "protocol-row" }, snapshot);
+        business++; await op.complete({ postPageSha256: "1".repeat(64) });
+      }, s.store);
+      return { result, held: () => JSON.parse(s.objects.get(SHARED_WRITER_KEY)!.body).owner !== null, business: () => business };
+    };
+    const same = await run({ request: '{"protocol":"whole PRE"}' });
+    await same.result; expect([same.business(), same.held()]).toEqual([1, false]);
+    for (const [left, message] of [
+      [{ request: '{"protocol":"other PRE"}' }, "今回と異なります"],
+      [{ request: '{"protocol":"whole PRE"}', completed: true }, "すでに完了"],
+      [{ request: '{"protocol":"whole PRE"}', error: () => new Error("ACK unknown") }, "ACK unknown"],
+    ] as const) {
+      const other = await run(left);
+      await expect(other.result).rejects.toThrow(message); expect([other.business(), other.held()]).toEqual([0, true]);
+    }
+  });
   it("only complete publication can clear pending, persist the cursor and release the owner", async () => {
     const s = server();
     await withSharedPublishingWriter(async () => {
