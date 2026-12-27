@@ -30,6 +30,7 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 
 from ..cloud_store.d1 import D1Store
+from ..cloud_store.keys import SHA_PREFIX_LEN
 from ..cloud_store.pcloud import PCloudError, PCloudStore
 from ..cloud_store.r2 import R2Store
 from ..collectors.tdnet_yanoshin import doc_id_from_document_url
@@ -286,6 +287,32 @@ def missing_files(ledger: Iterable[dict], files: dict[str, int]) -> list[str]:
     return missing
 
 
+def _original(key: str) -> str:
+    """`raw/` と `derived/` で共通の部分（変換ファイルは原本と同じ木構造に置く）。"""
+    folder, _, name = key.split("/", 1)[1].rpartition("/")
+    return f"{folder}/{name.partition('.')[0]}"
+
+
+def unlisted_files(ledger: Iterable[dict], files: Iterable[str]) -> tuple[int, int, int]:
+    """台帳から辿れないファイルを数える: (原本, そのうち同じ中身が台帳にあるもの, 変換ファイル)。
+
+    台帳は1つの原本に変換ファイルを1つしか書けない。CSV と Parquet の両方を作る原本では
+    片方が必ず台帳に出ないので、変換ファイルは原本が台帳にあれば辿れるものとして数えない。
+    """
+    rows = list(ledger)
+    listed = {row["r2_key"] for row in rows}
+    originals = {_original(key) for key in listed}
+    contents = {row["sha256"][:SHA_PREFIX_LEN] for row in rows}
+    raw = duplicated = derived = 0
+    for key in files:
+        if key.startswith("derived/"):
+            derived += _original(key) not in originals
+        elif key not in listed:
+            raw += 1
+            duplicated += _original(key).rpartition("/")[2] in contents
+    return raw, duplicated, derived
+
+
 def _tdnet_titles(store: D1Store) -> dict[str, str]:
     titles: dict[str, str] = {}
     last = 0
@@ -340,10 +367,11 @@ def rebuild_raw_catalogs(ctx: JobContext, pcloud: PCloudStore, store: D1Store) -
     missing = missing_files(ledger, files)
     for key in missing:
         ctx.add_failure(key, "台帳にあるファイルが pCloud に無い、またはサイズが違う")
-    known = {key for row in ledger for key in (row["r2_key"], row["derived_key"]) if key}
+    raw, duplicated, derived = unlisted_files(ledger, files)
     logger.info(
-        "原本の照合: 台帳 %d 件 / 不一致 %d 件 / 台帳に無いファイル %d 件",
-        len(ledger), len(missing), len(files.keys() - known),
+        "原本の照合: 台帳 %d 件 / 不一致 %d 件 / 台帳に無い原本 %d 件（うち中身が台帳の別の行と同じもの %d 件）"
+        " / 原本が台帳に無い変換ファイル %d 件",
+        len(ledger), len(missing), raw, duplicated, derived,
     )
     if ctx.settings.dry_run:
         return
