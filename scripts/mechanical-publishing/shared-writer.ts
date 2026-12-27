@@ -78,6 +78,24 @@ async function putVerified(store: PublishingStore, key: string, body: string, et
   return found;
 }
 
+/** 明示的な「すでにある」(412) だけを見分ける。結果不明の PUT は含めない。 */
+const isCreateConflict = (error: unknown) => error instanceof R2PutRejectedError
+  && (error.cause as { $metadata?: { httpStatusCode?: unknown } } | null)?.$metadata?.httpStatusCode === 412;
+
+/**
+ * 更新前の控えを保管する。人が未閉鎖を確かめて解消したあとの再実行では、同じ控えが残っている。
+ * 全文が一致し、完了の記録が無いときだけその控えを使う。違う内容・完了済み・結果不明は止める。
+ */
+async function putRequest(store: PublishingStore, key: string, snapshot: string) {
+  try { await putVerified(store, `${key}/request.json`, snapshot, null, MAX_SNAPSHOT); }
+  catch (error) {
+    if (!isCreateConflict(error)) throw error;
+    const existing = await store.get(`${key}/request.json`, MAX_SNAPSHOT);
+    assert(existing !== null && existing.body === snapshot, "既存の更新前の控えが今回と異なります");
+    assert.equal(await store.get(`${key}/completed.json`, MAX_STATE), null, "同じ更新はすでに完了しています");
+  }
+}
+
 /** Called only after the accepted Mac's canonical journals have been validated under its kernel lock. */
 export async function initializeSharedPublishingWriter(baseline: unknown, store = publishingStore(), initialCursors: Partial<Record<"supplement-texts" | "yutai-summary", string>> = {}): Promise<void> {
   assert(process.platform === "darwin" && process.arch === "arm64", "共有publisherの初期化は受入済みMacからだけ行います");
@@ -116,7 +134,7 @@ export async function fenceUnconfirmedPublishingInitialization(plan: PublishingI
     try { await putVerified(store, key, body, null, maximum); }
     catch (error) {
       // Only a typed, definitive create conflict may be read back. Unknown PUTs never continue.
-      if (!(error instanceof R2PutRejectedError) || (error.cause as { $metadata?: { httpStatusCode?: unknown } } | null)?.$metadata?.httpStatusCode !== 412) throw error;
+      if (!isCreateConflict(error)) throw error;
       const raced = await store.get(key, maximum);
       assert(raced && typeof raced.etag === "string" && raced.etag.length > 0 && raced.body === body, "移行対象の競合全文がcanonical入力と異なります");
     }
@@ -175,7 +193,7 @@ export async function withSharedPublishingWriter<T>(execute: () => Promise<T>, s
       assert(bytes > 0 && bytes <= MAX_SNAPSHOT);
       const key = `mechanical-publishing/v1/operations/${sha(JSON.stringify({ kind, identity, snapshotSha256 }))}`;
       await write({ ...state, pending: { key, kind, snapshotSha256, bytes } });
-      await putVerified(store, `${key}/request.json`, snapshot, null, MAX_SNAPSHOT);
+      await putRequest(store, key, snapshot);
       let completed = false;
       return { complete: output => guard(async () => {
         assert(!completed); await readOwned(); assert.equal(state.pending?.key, key);
