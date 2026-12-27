@@ -12,10 +12,11 @@ import io
 import json
 import sqlite3
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from jp_stock_pipeline.cloud_store.keys import derived_key, raw_key
 from jp_stock_pipeline.cloud_store.pcloud import PCloudError
 from jp_stock_pipeline.config import load_settings
 from jp_stock_pipeline.jobs import pcloud_archive as job
@@ -309,6 +310,22 @@ class TestCatalogs:
         ctx = _ctx()
         job.rebuild_raw_catalogs(ctx, pcloud, d1)
         assert ctx.failed_codes == ["derived/edinet/csv/a.csv"]
+
+    def test_files_outside_the_ledger_are_counted_by_kind(self) -> None:
+        def key(content: str, doc_id: str | None) -> str:
+            return raw_key(source="EDINET", datatype="csv", scope="1001", ext="zip",
+                           data_date=date(2026, 12, 1), sha256=content * 64, doc_id=doc_id)
+
+        listed, copy, stray = key("a", "S100AAAA"), key("a", None), key("b", "S100BBBB")
+        ledger = [{"r2_key": listed, "derived_key": derived_key(listed, suffix="csv"), "sha256": "a" * 64}]
+        files = [
+            listed, copy, stray,
+            derived_key(listed, suffix="csv"),
+            derived_key(listed, suffix="parquet"),  # 原本が台帳にあるので数えない
+            derived_key(stray, suffix="csv"),
+        ]
+        assert job.unlisted_files(ledger, files) == (2, 1, 1)
+        assert job.unlisted_files(ledger, [listed]) == (0, 0, 0)
 
     def test_dry_run_checks_but_writes_nothing(self) -> None:
         d1, pcloud = _library()
