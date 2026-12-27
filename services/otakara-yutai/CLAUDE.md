@@ -90,6 +90,7 @@ pnpm yutai:fetch           # 原本・更新前全行をNotion物理照合して
 pnpm yutai:disclosure tasks --dir <非公開の作業場所>   # 読む開示を書き出す
 pnpm yutai:disclosure check --dir <同じ場所>           # 結果を検証する (通信しない)
 pnpm yutai:disclosure apply --dir <同じ場所> --execute # 反映。続けて sync:monthly:core
+# 毎月20日13:00に、SSH先のLinux (nipogi) が自動で動かす (scripts/ops/yutai-monthly-host.sh)。Macに定期実行を置かない。
 # 適時開示に出ない小さな変更は、有価証券報告書から拾う。reports.jsonl は pipeline/scripts/export_yutai_annual_reports.py が書く。
 pnpm yutai:disclosure tasks --dir <非公開の作業場所> --reports <reports.jsonl>
 # 額の判定規則 (grant-amount / estimated-value-guard / amount-reading / yield-scope) か分野の規則 (benefit-genre) を
