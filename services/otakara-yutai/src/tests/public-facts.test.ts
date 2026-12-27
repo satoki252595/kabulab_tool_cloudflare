@@ -46,6 +46,7 @@ describe("公開優待条件DTO", () => {
     const facts = build("5年以上継続保有、架空ギフト券3000円分または商品を選択し応募。抽選あり。");
     expect(facts).toMatchObject({ holding: true, holdingPeriods: ["5年以上"], choice: true, lottery: true, application: true,
       combination: "unverified", valueStatus: "unresolved", qualifiedAmount: null });
+    expect(facts).not.toHaveProperty("valueBasis");
     expect(facts.source).toMatchObject({ officialStatus: "not_verified", officialUrl: null, verifiedAt: null });
     const html = renderBenefitFacts(facts, null);
     expect(html).toContain("5年以上");
@@ -71,6 +72,21 @@ describe("公開優待条件DTO", () => {
     expect(parsePublicBenefitFacts(JSON.stringify(facts), "7203")).toEqual(facts);
     expect(parsePublicBenefitFacts(null)).toBeNull();
     expect(() => parsePublicBenefitFacts(facts, "6758")).toThrow(/銘柄/);
+  });
+
+  it("人によって額が違う優待は、どの額を選んだかを決まった形で持つ", () => {
+    const facts = build("架空ギフト券 約3000円分または商品を選択");
+    expect(facts).toMatchObject({ qualifiedAmount: 3000, valueStatus: "source_amount_qualified", valueBasis: [{ kind: "lowest_choice" }, { kind: "approximate" }] });
+    expect(parsePublicBenefitFacts(JSON.stringify(facts), "7203")).toEqual(facts);
+    expect(renderBenefitFacts(facts, 3000)).toContain("選ぶ物で変わる額のうち、いちばん低い額・「約」と書かれた額");
+    const held = build("架空カード 1000円相当\n※3年以上保有の株主様には2000円相当を追加");
+    expect(held).toMatchObject({ qualifiedAmount: 1000, valueBasis: [{ kind: "shortest_holding", months: 0 }] });
+    for (const valueBasis of [
+      [], [{ kind: "average" }], [{ kind: "lowest_choice" }, { kind: "lowest_choice" }], [{ kind: "approximate" }, { kind: "lowest_choice" }],
+      [{ kind: "shortest_holding" }], [{ kind: "shortest_holding", months: -1 }], [{ kind: "shortest_holding", months: 1.5 }], [{ kind: "lowest_choice", months: 0 }], "約",
+    ]) expect(() => parsePublicBenefitFacts({ ...facts, valueBasis })).toThrow();
+    // 額が未確定の行に、選び方だけを付けない。
+    expect(() => parsePublicBenefitFacts({ ...build("架空食品"), valueBasis: [{ kind: "approximate" }] })).toThrow();
   });
 
   it("原文や未知項目・不正時計・公式未確認の偽URLが混じるDTOは配信前に停止する", () => {

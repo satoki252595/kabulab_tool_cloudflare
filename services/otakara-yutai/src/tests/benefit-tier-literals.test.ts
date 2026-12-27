@@ -7,7 +7,7 @@ import { renderBenefitFacts } from "../../app.js";
 
 // 文法境界の入力。掲載事実・実銘柄の優待額としては使用しない。
 describe("期間直後の独立した円額行", () => {
-  it("重なる3期間を独立に保持し、同一名義等の残条件や受取額を推定しない", () => {
+  it("重なる3期間を独立に保持し、額はいちばん短い期間のものだけを示す。同一名義等の残条件は推定しない", () => {
     const text = headedDescription("QUOカード", "【半年以上保有】\n1,000円相当\n【1年以上保有株主】\n2,000円分\n【3年以上保有株主】\n3,000円相当\n※同一株主番号で継続保有が必要");
     const facts = buildPublicBenefitFacts({ code: "1899", description: text, context: { minShares: [100], recordMonths: [3] }, fetchedAt: null, batchFetchedAt: null });
     expect(facts.version).toBe(5);
@@ -17,7 +17,7 @@ describe("期間直後の独立した円額行", () => {
       { ordinal: 2, holdingPeriod: "1年以上", listedYen: 2000, notation: "分" },
       { ordinal: 3, holdingPeriod: "3年以上", listedYen: 3000, notation: "相当" },
     ], combinationClauses: [], remainingConditionLines: 1 });
-    expect(facts.qualifiedAmount).toBeNull();
+    expect(facts).toMatchObject({ qualifiedAmount: 1000, valueBasis: [{ kind: "shortest_holding", months: 6 }] });
     expect(parsePublicBenefitFacts(JSON.stringify(facts), "1899")).toEqual(facts);
     expect(renderBenefitFacts(facts, null)).toContain("追加条件は1行が未解析");
     expect(() => parsePublicBenefitFacts({ ...facts, conditionStructure: { ...facts.conditionStructure, applicability: "verified" } })).toThrow();

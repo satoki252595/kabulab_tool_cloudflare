@@ -21,17 +21,20 @@ const ast = saved.expectedStructure.ast;
 const privatePath = join(ROOT, "tmp/yutai-record-tier-proof-v1/saved1.private.json");
 
 describe("全文対応した掲載2期間と名簿定義のv4", () => {
-  it("両額面・定義・発送予定を保持し、評価額・本人適用・権利日へ昇格しない", () => {
+  it("両額面・定義・発送予定を保持し、額は短い期間の方だけにする。本人適用・権利日へ昇格しない", () => {
     const projected = { ...saved.oldFacts, version: 4, conditionStructure: saved.expectedStructure };
     expect(parsePublicBenefitFacts(projected, saved.code)).toEqual(projected);
     expect(JSON.stringify(projected)).not.toContain("description");
     const facts = build(description);
     expect(facts).toMatchObject({ version: 4, sourceGroup: expect.any(String), holdingPeriods: ["1年未満", "1年以上"],
-      qualifiedAmount: null, valueStatus: "unresolved", valueReasons: ["ambiguous_condition_tiers"],
+      qualifiedAmount: 2000, valueStatus: "source_amount_qualified", valueReasons: ["qualified_company_per_grant"], valueBasis: [{ kind: "shortest_holding", months: 0 }],
       conditionStructure: { status: "literal_parsed", rule: "holding-record-tiers-v1", sourceSha256: hash(description), applicability: "unverified", ast } });
     expect(parsePublicBenefitFacts(JSON.stringify(facts), "1899")).toEqual(facts);
-    const html = renderBenefitFacts(facts, null);
+    const html = renderBenefitFacts(facts, 2000);
     expect(html).toContain("1年未満はQUOカード2,000円相当、1年以上はQUOカード5,000円相当");
+    expect(html).toContain("金額には短い期間の掲載額を使っています");
+    expect(html).toContain("保有期間で変わる額のうち、いちばん短い期間の額");
+    expect(renderBenefitFacts(parsePublicBenefitFacts(projected, saved.code), null)).toContain("掲載額は評価額・合計額ではありません");
     expect(html).toContain("毎年3月下旬発送予定");
     expect(html).toContain("本人・株数・同じ名義や連続記録の条件は未確認");
     expect(html).toContain("株主名簿は会社が株主の氏名や保有株数等を登録する名簿");
@@ -63,7 +66,9 @@ describe("全文対応した掲載2期間と名簿定義のv4", () => {
       { ...facts, conditionStructure: { ...structure, applicability: "verified" } },
       { ...facts, conditionStructure: { ...structure, sourceSha256: "unknown" } },
       { ...facts, holdingPeriods: ["1年以上", "1年未満"] },
-      { ...facts, qualifiedAmount: 5000, valueStatus: "source_amount_qualified", valueReasons: ["qualified_company_per_grant"] },
+      { ...facts, qualifiedAmount: 5000 },
+      { ...facts, valueBasis: [{ kind: "shortest_holding", months: 12 }] },
+      { ...facts, valueBasis: undefined },
       { ...facts, combination: "allowed" },
       ...[
         { ...ast, tiers: [...ast.tiers].reverse() },

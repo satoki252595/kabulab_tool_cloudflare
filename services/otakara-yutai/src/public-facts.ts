@@ -111,6 +111,14 @@ export type TdnetBenefitSource = {
   textSha256: string;
 };
 
+/**
+ * 人によって受け取る額が違う優待で、どの額を選んだか。
+ *   - shortest_holding: 保有期間で変わる額のうち、いちばん短い期間の額。`months` は受け取るのに要る保有月数 (買ったばかりでも受け取れるなら 0)
+ *   - lowest_choice: 選ぶ物で変わる額のうち、いちばん低い額 (額の書かれていない物は比べていない)
+ *   - approximate: 「約」「≒」の付いた額
+ */
+export type ValueBasis = { kind: "shortest_holding"; months: number } | { kind: "lowest_choice" } | { kind: "approximate" };
+
 /** 有価証券報告書の「株主に対する特典」を読んだ行の出典。適時開示に出ない小さな変更はここにだけ載る。 */
 export type AnnualReportBenefitSource = {
   kind: "edinet_annual_report";
@@ -152,6 +160,8 @@ type BenefitConditionFacts = {
   valueStatus: "source_amount_qualified" | "unresolved";
   qualifiedAmount: number | null;
   valueReasons: (keyof typeof VALUE_REASON_LABELS)[];
+  /** 額が1つに決まる優待と、額が未確定の優待には、項目そのものが無い。 */
+  valueBasis?: ValueBasis[];
 };
 
 /** 掲載サイトの情報から作った行 (v1〜v7)。 */
@@ -226,9 +236,23 @@ const https = (v: unknown): boolean => {
   } catch { return false; }
 };
 
+const BASIS_KINDS = ["shortest_holding", "lowest_choice", "approximate"];
+/** 決まった順に1つずつ。同じ種類の重複や、額を選んでいない空の配列は書き手の誤り。 */
+function isValueBasis(value: unknown): value is ValueBasis[] {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  const order = value.map((item: unknown) => {
+    const kind = typeof item === "object" && item !== null && "kind" in item ? item.kind : undefined;
+    const basis = record(item, kind === "shortest_holding" ? ["kind", "months"] : ["kind"]);
+    return kind === "shortest_holding" && !(typeof basis.months === "number" && Number.isSafeInteger(basis.months) && basis.months >= 0) ? -1 : BASIS_KINDS.indexOf(kind as string);
+  });
+  return order.every((at, i) => at >= 0 && order.slice(0, i).every((before) => before < at));
+}
+const hasBasis = (facts: { valueBasis?: ValueBasis[] }, kind: ValueBasis["kind"]): boolean => facts.valueBasis !== undefined && facts.valueBasis.some(basis => basis.kind === kind);
+
 /** 出典に依らない条件・金額の項目を検証する。 */
-function hasValidConditionFacts(facts: Record<string, unknown>): facts is Record<string, unknown> & { holdingPeriods: string[] } {
-  return typeof facts.sourceGroup === "string" && /^[0-9a-f]{16}$/.test(facts.sourceGroup) &&
+function hasValidConditionFacts(facts: Record<string, unknown>): facts is Record<string, unknown> & { holdingPeriods: string[]; valueBasis?: ValueBasis[] } {
+  return (!Object.hasOwn(facts, "valueBasis") || (facts.valueStatus === "source_amount_qualified" && isValueBasis(facts.valueBasis))) &&
+    typeof facts.sourceGroup === "string" && /^[0-9a-f]{16}$/.test(facts.sourceGroup) &&
     [facts.holding, facts.choice, facts.lottery, facts.application].every(v => typeof v === "boolean") &&
     Array.isArray(facts.holdingPeriods) && facts.holdingPeriods.every(v => typeof v === "string" && /^(?:[0-9]+|半)(?:年|か月)(?:以上|未満|以下|超)$/.test(v)) &&
     !(facts.holding === false && facts.holdingPeriods.length > 0) &&
@@ -242,6 +266,7 @@ function hasValidConditionFacts(facts: Record<string, unknown>): facts is Record
 }
 
 const CONDITION_KEYS = ["version", "sourceGroup", "holding", "holdingPeriods", "choice", "lottery", "application", "combination", "valueStatus", "qualifiedAmount", "valueReasons", "source"];
+const conditionKeys = (raw: unknown): string[] => typeof raw === "object" && raw !== null && Object.hasOwn(raw, "valueBasis") ? [...CONDITION_KEYS, "valueBasis"] : CONDITION_KEYS;
 
 /** 原本の番号・会社・置き場所の組が正しいか。有価証券報告書は番号だけでは会社が分からないので、呼び出し側が確かめる。 */
 function isDisclosureDocument(source: Record<string, unknown>, code: string | undefined): boolean {
@@ -255,7 +280,7 @@ function isDisclosureDocument(source: Record<string, unknown>, code: string | un
 
 /** 会社の適時開示か有価証券報告書が出典の行。原本の番号・置き場所・本文SHAが揃わなければ出典不明として止める。 */
 function parseDisclosureFacts(raw: unknown, code: string | undefined): DisclosureBenefitFacts {
-  const facts = record(raw, CONDITION_KEYS);
+  const facts = record(raw, conditionKeys(raw));
   const isAnnualReport = typeof facts.source === "object" && facts.source !== null && "docId" in facts.source;
   const source = record(facts.source, ["kind", isAnnualReport ? "docId" : "tdnetId", "publishedAt", "documentUrl", "textSha256"]);
   if (!hasValidConditionFacts(facts) || !isDisclosureDocument(source, code) || source.publishedAt === null || !iso(source.publishedAt) ||
@@ -270,7 +295,7 @@ export function parsePublicBenefitFacts(value: unknown, code?: string): PublicBe
   const version = typeof raw === "object" && raw !== null && "version" in raw ? raw.version : undefined;
   if (version === 8) return parseDisclosureFacts(raw, code);
   const facts = record(raw,
-    [...CONDITION_KEYS, ...(version === 2 || version === 3 || version === 4 || version === 5 || version === 6 || version === 7 ? ["conditionStructure"] : [])]);
+    [...conditionKeys(raw), ...(version === 2 || version === 3 || version === 4 || version === 5 || version === 6 || version === 7 ? ["conditionStructure"] : [])]);
   const source = record(facts.source, ["listingUrl", "fetchedAt", "batchFetchedAt", "officialStatus", "officialUrl", "verifiedAt"]);
   if ((facts.version !== 1 && facts.version !== 2 && facts.version !== 3 && facts.version !== 4 && facts.version !== 5 && facts.version !== 6 && facts.version !== 7) ||
       !hasValidConditionFacts(facts) ||
@@ -293,11 +318,12 @@ export function parsePublicBenefitFacts(value: unknown, code?: string): PublicBe
           facts.combination !== "unverified") throw new Error("選択条件の適用範囲が不正です");
       for (const [index, value] of ast.options.entries()) {
         const option = record(value, ["ordinal", "listedYen", "notation"]);
-        // 選ぶ優待に額を付けるのは、どれを選んでも同じ額のときだけ。
         if (option.ordinal !== index + 1 || typeof option.listedYen !== "number" || !Number.isSafeInteger(option.listedYen) || option.listedYen <= 0 ||
-            (facts.qualifiedAmount !== null && facts.qualifiedAmount !== option.listedYen) ||
             !["相当", "分"].includes(option.notation as string)) throw new Error("掲載選択肢の値が不正です");
       }
+      // 選ぶ優待の額は、どれを選んでも同じ額か、選ぶ物で変わる額のうちいちばん低い額。
+      const listed = (ast.options as { listedYen: number }[]).map(option => option.listedYen), lowest = Math.min(...listed);
+      if (facts.qualifiedAmount !== null && (facts.qualifiedAmount !== lowest || hasBasis(facts, "lowest_choice") !== listed.some(yen => yen !== lowest))) throw new Error("掲載選択肢と額の対応が不正です");
     } else throw new Error("条件構造の状態が不正です");
   }
   if (facts.version === 3) {
@@ -325,14 +351,14 @@ export function parsePublicBenefitFacts(value: unknown, code?: string): PublicBe
         typeof structure.sourceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(structure.sourceSha256) || structure.applicability !== "unverified" ||
         ast.benefitKind !== "quo_card" || !Array.isArray(ast.tiers) || ast.tiers.length !== 2 ||
         facts.holding !== true || facts.choice !== false || facts.lottery !== false || facts.application !== false ||
-        facts.combination !== "unverified" || facts.valueStatus !== "unresolved" || facts.qualifiedAmount !== null ||
-        JSON.stringify(facts.valueReasons) !== JSON.stringify(["ambiguous_condition_tiers"])) throw new Error("掲載2期間の適用範囲が不正です");
+        facts.combination !== "unverified" || (facts.qualifiedAmount === null && JSON.stringify(facts.valueReasons) !== JSON.stringify(["ambiguous_condition_tiers"]))) throw new Error("掲載2期間の適用範囲が不正です");
     const below = record(ast.tiers[0], ["ordinal", "holdingPeriod", "listedYen", "notation"]);
     const above = record(ast.tiers[1], ["ordinal", "holdingPeriod", "listedYen", "notation"]);
     const period = typeof below.holdingPeriod === "string" ? /^([1-9][0-9]*)年未満$/.exec(below.holdingPeriod) : null;
     if (period === null || !Number.isSafeInteger(Number(period[1])) || above.holdingPeriod !== `${period[1]}年以上` ||
         below.ordinal !== 1 || above.ordinal !== 2 || below.listedYen === above.listedYen || below.notation !== above.notation ||
         ![below, above].every(tier => typeof tier.listedYen === "number" && Number.isSafeInteger(tier.listedYen) && tier.listedYen > 0 && ["相当", "分"].includes(tier.notation as string)) ||
+        (facts.qualifiedAmount !== null && (facts.qualifiedAmount !== below.listedYen || JSON.stringify(facts.valueBasis) !== JSON.stringify([{ kind: "shortest_holding", months: 0 }]))) ||
         JSON.stringify(facts.holdingPeriods) !== JSON.stringify([below.holdingPeriod, above.holdingPeriod])) throw new Error("掲載2期間と円額の対応が不正です");
     const definition = record(ast.registryDefinition, ["continuousHoldingPeriod", "minimumEntries", "entryMeaning"]);
     const shipment = record(ast.shipment, ["month", "part", "frequency", "status"]);
