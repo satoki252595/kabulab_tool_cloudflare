@@ -18,6 +18,21 @@ description: kabulab-cfの002お宝優待を、保存済みの会社の適時開
 - 考え方と画面での見え方: `docs/002-otakara-yutai.md` の「適時開示からの直近化」
 - 台帳: D1 `yutai_disclosure_reviews`（読んだ開示・扱い・理由・次に確認する日）
 
+## 月1回の自動実行（SSH先のnipogi）
+
+毎月20日13:00 JSTに、nipogiのcronが `scripts/ops/yutai-monthly-host.sh run` を動かす。**Macに定期実行を置かない。**
+Muse ember 1.1が同じ開示を2回別々に読み、同じ「行の直し」になった会社だけを反映する。残りは人が確かめる。
+
+```bash
+ssh nipogi 'tail -40 ~/kabulab-yutai-monthly/run.log'      # 結果と、確かめる会社の一覧
+ssh nipogi 'bash ~/projects/kabulab-cf/scripts/ops/yutai-monthly-host.sh preview'   # 書かずに読ませる
+```
+
+- 「変更なしで一致」「食い違い」「検証に落ちた」の会社は、下の手順で読む。Museの答えは
+  `~/kabulab-yutai-monthly/<日時>/reader-a|b/` にある。2人とも「反映済み」と答えていても信じない。
+  2026-12-28の試し（44社）では、変更なしで一致した26社のうち8社が見落としだった。行の直しで一致した5社は全部合っていた。
+- 途中で止まったら同じ回を動かし直さない。下の「失敗したとき」に従う。
+
 ## いつ動かすか
 
 - 日次点検（`ops_check`）の `yutai_benefits` が注意（14日）になったとき。
