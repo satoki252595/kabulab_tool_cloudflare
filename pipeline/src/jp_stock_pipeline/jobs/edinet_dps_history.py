@@ -9,6 +9,9 @@
 - `jss_financials` へは「空欄だけを埋める」+「行が無ければ配当だけの行を
   作る」に限る。既存の値は上書きしない (後年書類の Prior 値は再表示であり、
   分割後の basis が混ざり得るため。出典と文脈は fact 側に残る)。
+- 前の期の期末は、当期末から1年ずつ引いて決める (CSV には期間の日付が無い)。決算期を
+  変えた会社ではこれが実際の期末と合わないので、その書類だけは日付のある XBRL (type=1)
+  を取り、文脈の期末日を使う。日付が読めなければ保存せず失敗にする。
 - 処理済みの印は fact の diagnostic_reason='dps_history_backfill'。
   再実行は未処理の書類だけを対象にする (再開可能)。
 - 毎日動かし、日次の取込と過去分の補完で新しく入った有報を拾う。既定の上限は
@@ -36,7 +39,7 @@ from ..http import FetchError
 from ..licensing import source_license
 from ..models import JST, ConvertStatus, Source, now_jst
 from ..notion import file_upload
-from ..transform.normalize import extract_dps_history
+from ..transform.normalize import _shift_years, extract_dps_history
 from .runner import JobContext, build_parser, main_exit, run_job
 from .scheduled import assert_scheduled_source, source_request_options
 
@@ -79,6 +82,40 @@ _INSERT_SQL = (
     " data_date, fetched_at, quality, raw_page_id)"
     " VALUES (?, ?, '本決算', ?, ?, ?, ?, ?, ?, 'EDINET', ?, ?, ?, '正常', ?)"
 )
+
+
+# 決算の値を持つ本決算の行 = その会社が実際に締めた期末。配当だけの行は数えない。
+_REAL_ENDS_SQL = (
+    "SELECT DISTINCT fiscal_period_end FROM jss_financials"
+    " WHERE code = ? AND disclosure_type = '本決算'"
+    " AND (net_sales IS NOT NULL OR net_income IS NOT NULL OR eps IS NOT NULL"
+    " OR bps IS NOT NULL OR roe_pct IS NOT NULL OR equity_ratio_pct IS NOT NULL"
+    " OR cf_operating IS NOT NULL OR accounting_standard IS NOT NULL)"
+)
+# 1年の決算期間の日数。最初の期や決算期を変えた期は、これより短いか長い。
+_YEAR_DAYS = range(360, 372)
+_PRIOR_YEARS = 4
+
+
+def _changed_year_end(doc: dict, period_end: date, real_ends: set[date]) -> bool:
+    """当期末から1年ずつ引いた日が、前の期の期末にならない会社か。"""
+    start = doc.get("periodStart")
+    if not start or (period_end - date.fromisoformat(start)).days + 1 not in _YEAR_DAYS:
+        return True
+    expected = {_shift_years(period_end, n) for n in range(_PRIOR_YEARS + 1)}
+    return any(min(expected) <= end <= period_end and end not in expected for end in real_ends)
+
+
+def _with_real_period_ends(tidy, history: list[dict]) -> list[dict]:
+    """期末を、XBRL の文脈に書かれた日付へ置き換える。1つに決まらなければ失敗にする。"""
+    out = []
+    for item in history:
+        rows = tidy[tidy["context_ref"].isin(item["context_refs"])]
+        ends = set(rows["period_end"])
+        if len(ends) != 1 or "" in ends:
+            raise ValueError(f"文脈の期末日を1つに決められない: {item['context_refs']} {sorted(ends)}")
+        out.append({**item, "fiscal_period_end": date.fromisoformat(ends.pop())})
+    return out
 
 
 def _is_source_not_found(exc: Exception) -> bool:
@@ -127,18 +164,22 @@ def _submit_date(disclosed_at: object) -> date | None:
     return datetime.fromtimestamp(int(disclosed_at), tz=UTC).astimezone(JST).date()
 
 
-def _fetch_tidy(ctx: JobContext, doc: dict, code: str, data_date: date | None):
-    """edinet_daily._fetch_financial_tidy と同じ取得 (ROA 原表の差し替えはしない)。"""
+def _fetch_tidy(ctx: JobContext, doc: dict, code: str, data_date: date | None,
+                *, dated: bool = False):
+    """edinet_daily._fetch_financial_tidy と同じ取得 (ROA 原表の差し替えはしない)。
+
+    dated=True は、期間の日付を持つ XBRL を必ず取る。
+    """
     assert_scheduled_source(ctx.args, now_jst())
     doc_id = doc["docID"]
     csv_flag = doc.get("csvFlag")
-    if csv_flag == "1":
+    if csv_flag == "1" and not dated:
         artifact = edinet.fetch_document(
             ctx.settings, doc_id, 5, code=code, data_date=data_date,
             **source_request_options(ctx.args),
         )
         parser = xbrl_to_csv.edinet_csv_zip_to_tidy
-    elif csv_flag == "0":
+    elif csv_flag in ("0", "1"):
         artifact = edinet.fetch_document(
             ctx.settings, doc_id, 1, code=code, data_date=data_date,
             **source_request_options(ctx.args),
@@ -227,12 +268,19 @@ def _apply_history(store: D1Store, target: dict, history: list[dict], *,
 def _process_target(ctx: JobContext, store: D1Store, target: dict, doc: dict,
                     *, sha_map: dict[str, str] | None, submit_day: date) -> None:
     doc_id = target["doc_id"]
-    artifact, tidy = _fetch_tidy(ctx, doc, target["code"], submit_day)
+    period_end = date.fromisoformat(str(target["fiscal_period_end"]))
+    real_ends = {
+        date.fromisoformat(row["fiscal_period_end"])
+        for row in store.query(_REAL_ENDS_SQL, [target["code"]])
+    }
+    dated = _changed_year_end(doc, period_end, real_ends)
+    artifact, tidy = _fetch_tidy(ctx, doc, target["code"], submit_day, dated=dated)
     raw_page_id = ctx.upload_raw(artifact, sha_map=sha_map, sha_map_date=submit_day)
     if tidy is None:
         raise FetchError(f"tidy 変換失敗のため抽出できない: doc_id={doc_id}")
-    period_end = date.fromisoformat(str(target["fiscal_period_end"]))
     history = extract_dps_history(tidy, fiscal_period_end=period_end)
+    if dated:
+        history = _with_real_period_ends(tidy, history)
     fetched_at = int(now_jst().timestamp())
     per_share_facts.write(store, _fact_rows(
         target, history, raw_sha256=artifact.sha256, fetched_at=fetched_at))
@@ -240,8 +288,9 @@ def _process_target(ctx: JobContext, store: D1Store, target: dict, doc: dict,
         store, target, history,
         raw_sha256=artifact.sha256, raw_page_id=raw_page_id, fetched_at=fetched_at)
     logger.info(
-        "doc_id=%s code=%s 抽出%d期 (空欄補充%d・新規行%d)",
-        doc_id, target["code"], len(history), filled, inserted)
+        "doc_id=%s code=%s 抽出%d期 (空欄補充%d・新規行%d)%s",
+        doc_id, target["code"], len(history), filled, inserted,
+        " 期末は XBRL の日付" if dated else "")
     ctx.add_success(1)
 
 

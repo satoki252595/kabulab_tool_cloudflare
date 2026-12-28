@@ -8,16 +8,20 @@ from __future__ import annotations
 
 from datetime import date
 
+import pandas as pd
+import pytest
 from jp_stock_pipeline.cloud_store import per_share_facts
 from jp_stock_pipeline.http import FetchError
 from jp_stock_pipeline.jobs.edinet_dps_history import (
     _TARGETS_SQL,
     _apply_history,
+    _changed_year_end,
     _fact_rows,
     _is_source_not_found,
     _prioritize_by_company,
     _record_absence,
     _resolve_absence,
+    _with_real_period_ends,
 )
 from test_ops_slo import _FakeStore
 
@@ -83,6 +87,42 @@ class TestApplyHistory:
             ("2026-03-31", None),
         ]
         assert all(f["diagnostic_reason"] == "dps_history_backfill" for f in facts)
+
+
+class TestChangedYearEnd:
+    """決算期を変えた会社の前の期は、1年ずつ引いても実際の期末にならない。"""
+
+    DOC = {"periodStart": "2024-05-01"}
+
+    def test_期末が毎年同じなら従来どおり(self) -> None:
+        ends = {date(2023, 4, 30), date(2024, 4, 30), date(2025, 4, 30)}
+        assert not _changed_year_end(self.DOC, date(2025, 4, 30), ends)
+
+    def test_うるう年の2月末は変更とみなさない(self) -> None:
+        ends = {date(2024, 2, 29), date(2025, 2, 28)}
+        assert not _changed_year_end({"periodStart": "2024-03-01"}, date(2025, 2, 28), ends)
+        assert not _changed_year_end({"periodStart": "2023-03-01"}, date(2024, 2, 29), ends)
+
+    def test_前の期に別の期末があれば変更とみなす(self) -> None:
+        ends = {date(2023, 10, 31), date(2024, 4, 30), date(2025, 4, 30)}
+        assert _changed_year_end(self.DOC, date(2025, 4, 30), ends)
+
+    def test_書類より後の変更は関係ない(self) -> None:
+        assert not _changed_year_end(self.DOC, date(2025, 4, 30), {date(2025, 12, 31)})
+
+    def test_1年でない期と開始日の無い書類は日付を確かめる(self) -> None:
+        assert _changed_year_end({"periodStart": "2023-11-01"}, date(2024, 4, 30), set())
+        assert _changed_year_end({"periodStart": None}, date(2024, 4, 30), set())
+
+    def test_期末は文脈の日付を使い決まらなければ失敗にする(self) -> None:
+        ref = "Prior1YearDuration_NonConsolidatedMember"
+        tidy = pd.DataFrame({"context_ref": [ref, ref], "period_end": ["2023-10-31"] * 2})
+        item = _item("2023-04-30", 11.0)
+        fixed = _with_real_period_ends(tidy, [item])
+        assert [(i["fiscal_period_end"], i["value"]) for i in fixed] == [(date(2023, 10, 31), 11.0)]
+        for ends in (["", ""], ["2023-10-31", "2023-04-30"]):
+            with pytest.raises(ValueError, match="期末日"):
+                _with_real_period_ends(tidy.assign(period_end=ends), [item])
 
 
 class TestPrioritizeByCompany:
