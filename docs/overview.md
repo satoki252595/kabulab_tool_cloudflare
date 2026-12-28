@@ -290,10 +290,9 @@ vwap-ingest の各 GitHub Actions が別々に担当する。
 stock-sync の月次ジョブは次の順に別コマンドとして実行する。
 
 1. `pnpm sync:universe` — JPX `data_j.xlsx` から東証母集団を同期
-2. `pnpm yutai:fetch` — 優待原文の全量取得・実体保管・取込
-3. `pnpm sync:monthly:core` — otakara 派生テーブルを rebuild
+2. `pnpm sync:monthly:core` — otakara 派生テーブルを rebuild
 
-`pnpm sync:monthly` はMacの手動用で、優待取得→派生再計算→通常ローカル要約を順に実行し、失敗時は後続を止める。定時運用はActionsの月次取得とMacの21時要約に分かれる。
+`pnpm sync:monthly` はMacの手動用で、優待取得→派生再計算→通常ローカル要約を順に実行し、失敗時は後続を止める。掲載サイトが自動取得を断っているため定時では使わず、優待は毎月20日に適時開示から更新する。
 
 ### その他の取込ワークフロー (GitHub Actions)
 

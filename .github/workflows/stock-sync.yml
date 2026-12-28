@@ -70,7 +70,6 @@ jobs:
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
-      # 月次優待source importも同じ非期限共有publisherを使用。初回Mac移行が先。
       R2_BUCKET_RAW: ${{ secrets.R2_BUCKET_RAW }}
       YAHOO_PROXY_BASE: ${{ secrets.YAHOO_PROXY_BASE }}
       CRON_SECRET: ${{ secrets.CRON_SECRET }}
@@ -162,22 +161,19 @@ jobs:
           MACRO_CONTEXT_GAP_FILL: ${{ vars.MACRO_CONTEXT_GAP_FILL }}
         run: pnpm sync:daily:core --context-only
 
-      # 月次: 母集団 → 優待原文取得/物理照合 → 派生再計算。
-      # 要約は独立Linux定期。原文importも同じR2共有gateの明示移行が先。
-      - name: monthly universe + benefits
+      # 月次: 母集団 → 派生再計算。優待の掲載サイトは2026-11から自動取得を断っている (405) ので
+      # 取りに行かない。優待の変更は、適時開示から SSH 先の Linux が毎月20日に反映する。
+      - name: monthly universe
         id: monthly_source
         if: >-
           always() && !cancelled() &&
           ((github.event_name == 'schedule' && github.event.schedule == '30 1 10 * *') ||
           (github.event_name == 'workflow_dispatch' &&
             (github.event.inputs.target == 'monthly' || github.event.inputs.target == 'all')))
-        run: |
-          pnpm sync:universe
-          pnpm yutai:fetch
+        run: pnpm sync:universe
 
-      # 利回りと点数は、保存済みの優待と日次で更新済みの財務・指標から計算できる。優待の
-      # 取得元が応答しない月も止めない (2026-11-10・12-10 は取得元の 405 で再計算まで走らず、
-      # 002 の株価・利回り・点数が 10-20 時点のまま残った)。取得の失敗は job の失敗として残る。
+      # 利回りと点数は、保存済みの優待と日次で更新済みの財務・指標から計算できる。母集団の
+      # 同期が失敗した月も止めない。同期の失敗は job の失敗として残る。
       - name: monthly rebuild
         if: always() && !cancelled() && (steps.monthly_source.outcome == 'success' || steps.monthly_source.outcome == 'failure')
         run: pnpm sync:monthly:core

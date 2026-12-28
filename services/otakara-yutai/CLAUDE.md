@@ -81,7 +81,7 @@ services/otakara-yutai/
 ```bash
 pnpm dev                  # ローカル開発サーバー起動 (wrangler dev)
 pnpm sync:monthly:core    # is_yutai=true のみ otakara_stock_scores 再計算
-# 月次Actions: universe → pnpm yutai:fetch → sync:monthly:core
+# 月次Actions: universe → sync:monthly:core (掲載サイトの取得は定時から外した)
 # Macの旧自動起動は廃止。優待機械要約は独立Linux/Actionsで最大60群ずつ。
 # 初回canonical journalの共有移行後だけ有効化する。docs/mechanical-publishing.md参照。
 pnpm yutai:fetch           # 原本・更新前全行をNotion物理照合してから取込

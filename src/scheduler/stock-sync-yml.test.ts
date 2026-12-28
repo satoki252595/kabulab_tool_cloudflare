@@ -55,11 +55,12 @@ describe("stock-sync.yml target routing", () => {
     expect(yml).not.toContain('MACRO_CONTEXT_GAP_FILL: "1"');
   });
 
-  it("月次の再計算は優待の取得に失敗しても実行し、月次以外と取消では実行しない", () => {
-    const source = yml.slice(yml.indexOf("      - name: monthly universe + benefits\n"), yml.indexOf("      - name: monthly rebuild\n"));
+  it("月次は優待の掲載サイトへ取りに行かず、再計算は母集団の同期に失敗しても実行し、月次以外と取消では実行しない", () => {
+    const source = yml.slice(yml.indexOf("      - name: monthly universe\n"), yml.indexOf("      - name: monthly rebuild\n"));
     const rebuild = yml.slice(yml.indexOf("      - name: monthly rebuild\n"), yml.indexOf("      - name: 失敗したら Issue を立てる"));
     expect(source).toContain("id: monthly_source");
-    expect(source).toContain("pnpm sync:universe\n          pnpm yutai:fetch\n");
+    expect(source).toContain("run: pnpm sync:universe\n");
+    expect(yml).not.toContain("yutai:fetch");
     expect(source).not.toContain("continue-on-error:");
     expect(source).not.toContain("run: pnpm sync:monthly:core");
     expect(rebuild).toContain(

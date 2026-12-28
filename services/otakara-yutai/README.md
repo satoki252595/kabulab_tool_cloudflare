@@ -16,12 +16,12 @@
 nix develop               # Node 22 + pnpm 9 の dev shell
 pnpm install && pnpm dev  # 依存導入 + ローカル開発サーバー
 pnpm sync:monthly:core    # 手動月次 rebuild (通常は GitHub Actions が実行)
-pnpm yutai:fetch          # 月次Actionsと同じ原文取得・物理保管・取込
+pnpm yutai:fetch          # 掲載サイトの原文取得・物理保管・取込 (2026-11から405で断られている。定時では動かさない)
 pnpm biztag:monthly --runtime .runtime/mac-main554-20261020 --preflight
 # 実処理は docs/mac-monthly-manual.md のコマンドを使う。
 ```
 
-本番の原文取得は毎月10日10:30 JSTのActionsへ接続する。Macの自動起動2本は
+本番の優待は、毎月20日13:00 JSTにSSH先のLinuxが適時開示から更新する。Macの自動起動2本は
 停止済み。変更・未要約分の機械要約は[月次手動](../../docs/mac-monthly-manual.md)で
 最大60群ずつ処理する。標準はモデルなしで、既存MLXは明示`--allow-model`時だけ。
 原文・生成結果を公開ログへ出さず、共有契約の検証・Notion物理照合・銘柄単位の
