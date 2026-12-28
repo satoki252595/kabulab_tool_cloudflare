@@ -53,22 +53,25 @@ FROM ir_disclosures WHERE pubdate >= unixepoch('2026-04-01', '-9 hours');
 
 | 欠け | 起動（`gh workflow run … --ref main`） | Notion通信/件 | 実測の速さ |
 |---|---|---|---|
-| EDINETの財務書類 | `edinet-fill.yml -f since=… -f until=… -f financial_only=true -f shards=8 -f budget_min=330` | 約19回 | ほかと並べて200〜300件/時、単独で約460件/時（8分担・合計2.5回/秒のとき） |
-| 大量保有 | 同じ。`financial_only` を付けない | 約8回 | 未計測 |
+| EDINETの財務書類 | `edinet-fill.yml -f since=… -f until=… -f financial_only=true -f shards=8 -f budget_min=330` | 約19回 | 単独で450〜510件/時（8分担）。ほかと並べると200〜300件/時 |
+| 大量保有 | 同じ。`financial_only` を付けない | 約8回 | 約1,070件/時（8分担）。ほかに先に全日を調べる時間が、9か月分で約1時間 |
 | 決算短信のXBRL | `tdnet-xbrl-backfill.yml -f since=… -f shards=3 -f budget_min=330` | 約13回 | 約460件/時 |
 | 適時開示のPDF・本文 | `ir-pdf-backfill.yml -f budget_min=330` | 約5回 | 760〜1,550件/時 |
 | 適時開示の一覧（④） | `tdnet-disclosure-fill.yml -f since=… -f budget_min=330` | 1回ほど | 520〜1,800件/時（ほかと並べて） |
 | 財務の行の空欄 | `financials-reparse.yml -f notion_originals=true` | 書く行だけ2〜3回 | 全47,000行を読むのに約25分。書く行は約500行/時 |
-| 5年分の1株配当 | `edinet-dps-backfill.yml -f limit=1000` | 0回 | 約520件/時 |
-| 発行済株式数 | `edinet-shares.yml -f backlog_limit=1000` | 未計測 | 約330件/時（ほかと並べて） |
+| 5年分の1株配当 | `edinet-dps-backfill.yml -f limit=850` | 約5回 | 420〜620件/時。1回120分で止まるので `limit` は900まで |
+| 発行済株式数 | `edinet-shares.yml -f backlog_limit=1000` | 約8回 | 510〜550件/時。ほかと並べると約330件/時 |
 | 本文の補足の同期 | `mechanical-publishing.yml -f target=supplement` | 未計測 | 1回10社ほど |
 | 日足と5分足 | `vwap-ingest.yml -f target=daily-intra`（済んだ銘柄は飛ばす） | 0回 | 全銘柄で約3時間 |
 | 資金フロー | `moneyflow.yml -f only=<取得元名>` | 1行1回ほど | |
 
 - 期間は約3か月ずつに分ける。EDINETは期間の全日を先に調べるので、広いと1件目までに時間がかかる。
+  新しい日から順に埋めるので、続きを出すときは `until` を縮めると、調べ直す時間が減る。
 - **Notionは、全部の合計で1秒に3回ほどが上限**（3つ並べた実測で3.0〜3.6回/秒）。EDINETの8分担だけで
   約3回/秒を使うので、並べるのはもう1つ（短信・開示・読み直しのどれか）まで。並べても合計の速さは
   変わらず、お互いが遅くなる。
+- `financials-reparse` と `edinet-fill` の8分担は同時に動かさない。どちらもD1を多く読み、2026-12-29は
+  D1が429を返して `edinet-fill` の7分担が調べる途中で止まった（書き込みの前で、出し直せば済む）。
 - GitHub Actionsで同時に動くのは約20 job。
 - **平日17:00〜23:30は定時の処理に空ける**。大きな取り直しは夜23:30以降と週末に回す。
 - `edinet-fill`・`tdnet-xbrl-backfill`・`ir-pdf-backfill`・`tdnet-disclosure-fill`・`edinet-shares`・
