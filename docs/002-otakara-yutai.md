@@ -182,11 +182,7 @@ GitHub Actions 月次
   Phase 1: pnpm sync:universe
            JPX 公式 XLS → core_stocks を東証内国普通株 ~3,700 に同期
            (新規 upsert + name/market/sector 更新 + JPX 基準の対象外化)
-  Phase 2: pnpm yutai:fetch
-           現行一覧→個別ページ（直列1秒、最初の失敗で後続停止）
-           原応答・更新前全優待行をNotionへ物理保管・全バイト照合
-           銘柄ごとのD1原子batchで取込。真廃止だけ優待削除・フラグ解除
-  Phase 3: pnpm sync:monthly:core
+  Phase 2: pnpm sync:monthly:core
     for each core_stocks (is_active AND is_yutai):   # 優待銘柄のみ ~1,600
       - core_stock_financials から PER/PBR/配当/EPS/BPS/ROE/時価総額 を取得
       - swing_stock_indicators から MA5/25/75 / RSI14 / MACD/Signal を取得
@@ -198,7 +194,7 @@ GitHub Actions 月次
 
 > **母集団について**: 2026-05 に sync 母集団は「優待縛り ~1,600」から **東証プライム／スタンダード／グロースの内国株式（共有4文字コード、約3,700）** へ拡張された (004 financial-math が一般日本株を要するため)。地域市場の単独上場銘柄と5桁種類株は対象外。`core_stocks` には非優待銘柄も含まれるが、002 otakara は一覧・カウント・詳細・スコアいずれも `is_yutai=true` で絞るため、優待サービスとしての見え方は不変。`is_yutai` フラグの writer は優待スクレイパー [services/otakara-yutai/data-scripts/fetch-yutai-full.ts](../services/otakara-yutai/data-scripts/fetch-yutai-full.ts) (core_stocks は削除せず upsert + フラグ更新)。
 
-自動実行: GitHub Actions の [.github/workflows/stock-sync.yml](../.github/workflows/stock-sync.yml) の月次 cron (**毎月10日 01:30 UTC = JST 10:30**) で universe seed → 優待取得・取込 → monthly rebuild が走る。JPXの旧版を翌月分として扱わず、原本未公表・取得失敗では後続を停止する。NodeからD1 RESTで書き込む。
+自動実行: GitHub Actions の [.github/workflows/stock-sync.yml](../.github/workflows/stock-sync.yml) の月次 cron (**毎月10日 01:30 UTC = JST 10:30**) で universe seed → monthly rebuild が走る。掲載サイトからの優待取得 (`pnpm yutai:fetch`) は 2026-12-29 に定時から外した。JPXの旧版を翌月分として扱わない。母集団の同期に失敗しても再計算は行う。NodeからD1 RESTで書き込む。
 
 > ※ 日次の Yahoo データ取得は統一 daily sync ([src/cron/daily.ts](../src/cron/daily.ts)) が `core_stock_financials` / `swing_stock_indicators` を更新することで間接的に本サービスにも反映される。本サービス独自の Yahoo 呼び出しはゼロ。
 
