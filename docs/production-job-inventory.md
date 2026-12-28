@@ -7,7 +7,7 @@
 | 担当 | 起動元 | 実行する処理 | 先行条件・重複防止 | LLM |
 |---|---|---|---|---|
 | Cloudflare | 16 Cron Trigger | 株式・VWAP・独立資金フロー・開示補完・マクロのdispatch/期限確認（マクロは夏冬各2本。ETと一致しない方は失敗にしない）、信用残・日証金・Python開示のdispatch | `main`へ起動。receiptを条件付き確保し、同じ予定を自動再送しない | なし |
-| Actions `stock-sync.yml` | CF dispatch／毎月10日10:30 | 株式・金融指標→33業種→条件付き業種資金フロー。別targetでマクロ／月次母集団・優待原文・再計算 | `stock-sync`と`yahoo-source`。33業種は株価失敗でも実行。資金フローは価格資格・株式job成功が必要（許容失敗があっても実行し、日足の不足は集計側の被覆率で止める） | なし |
+| Actions `stock-sync.yml` | CF dispatch／毎月10日10:30 | 株式・金融指標→33業種→条件付き業種資金フロー。別targetでマクロ／月次母集団・再計算 | `stock-sync`と`yahoo-source`。33業種は株価失敗でも実行。資金フローは価格資格・株式job成功が必要（許容失敗があっても実行し、日足の不足は集計側の被覆率で止める） | なし |
 | Actions `vwap-ingest.yml` | CF dispatch | 日足→5分足、または信用残 | 段階間で`yahoo-source`を解放し、同run/attempt受付を継承。信用残は専用排他。日足exit2・原本未閉鎖では5分足を開始しない。5分足の後に、保留中の日足だけを同じjobで取り直す。日足か5分足が途中で止まった夜は、続きを1回だけ自動で出す（`resume`） | なし |
 | Actions `moneyflow.yml` | CF dispatch／株式成功後のworkflow_call | 独立28取得元、または価格依存の業種資金フロー | 閉鎖済み非Yahoo→独立Yahoo→両lane成功時のjoin。既知のsource失敗と保存結果不明を区別し、不明なら後続停止 | なし |
 | Actions `catchup.yml` | CF dispatch | TDnet→Node有報・保有明細 | 共通資格・保存設定が成功すればTDnet失敗でもEDINETを実行。取消・資格失敗では停止。旧biztag定期writerは停止 | なし |
@@ -33,8 +33,8 @@
 
 ```mermaid
 flowchart LR
-  universe[月次 母集団] --> benefits[優待原文]
-  benefits --> score[保存財務から再計算]
+  universe[月次 母集団 10日] --> score[保存財務から再計算]
+  benefits[適時開示から優待を更新 20日 SSH先Linux] --> score
   benefits --> summary[保存済み優待の機械要約 Linux日次]
   prices[当日株式] -->|実行後・株価失敗でも継続| sector[33業種の照合]
   prices -->|価格資格| flow[業種資金フロー]
@@ -70,7 +70,7 @@ nix --extra-experimental-features 'nix-command flakes' develop --offline --no-wr
 | VWAP | `ingest:vwap-daily`／`ingest:vwap-intra`。一般5分足は銘柄＋最大60日。過去の任意時刻は専用の固定対象契約のみ |
 | 信用残 | `ingest:vwap-margin --date=YYYYMMDD`。公開元に残る原本が必要 |
 | Python有報 | Nix内・repo直下から`uv run --frozen --env-file .env --project pipeline python -m jp_stock_pipeline.jobs.edinet_daily --date YYYY-MM-DD --require-cloud` |
-| 月次 | `sync:universe`→`yutai:fetch`→`sync:monthly:core`（再計算は優待の取得に失敗しても実行する）。`sync:monthly`は優待取得→再計算だけ。原文取込も共有writerの初回移行が必要で、要約は独立Linux日次 |
+| 月次 | `sync:universe`→`sync:monthly:core`（再計算は母集団の同期に失敗しても実行する）。優待の掲載サイト取得`yutai:fetch`は定時から外した（405）。`sync:monthly`は優待取得→再計算だけ。原文取込も共有writerの初回移行が必要で、要約は独立Linux日次 |
 | 保有価格 | `scripts/notion/shareholdings.ts resume-prices <private-output.json>`。通常queue・固定window・原本/basis/主体検査を使用 |
 | 保有価格の再開情報が別取得のZIPを指すとき | `scripts/notion/shareholdings.ts rebind-price-source <原本ページID> <private-output.json>`。日次は該当の1件だけを「要確認」へ外して次へ進む。保管原本の再解析と全行の一致を確かめてから、行の出典SHAと再開情報だけを付け替える |
 | 本文39・基本補足 | `sync:mechanical --target=supplement --codes=<固定対象> --limit=<同数> --budget-min=<分>`。最大50社、保存原本の資格を確認。新規/変更入力の意味判定は保留 |
