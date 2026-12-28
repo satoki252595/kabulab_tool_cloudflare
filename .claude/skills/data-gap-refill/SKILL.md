@@ -54,7 +54,7 @@ FROM ir_disclosures WHERE pubdate >= unixepoch('2026-04-01', '-9 hours');
 | 欠け | 起動（`gh workflow run … --ref main`） | Notion通信/件 | 実測の速さ |
 |---|---|---|---|
 | EDINETの財務書類 | `edinet-fill.yml -f since=… -f until=… -f financial_only=true -f shards=8 -f budget_min=330` | 約19回 | 単独で450〜510件/時（8分担）。ほかと並べると200〜300件/時 |
-| 大量保有 | 同じ。`financial_only` を付けない | 約8回 | 約1,070件/時（8分担）。ほかに先に全日を調べる時間が、9か月分で約1時間 |
+| 大量保有 | 同じ。`financial_only` の代わりに `holdings_only=true`。公開は提出から5年で終わるので、過去分は古い期間から | 約8回 | 約1,070件/時（8分担）。ほかに先に全日を調べる時間が、9か月分で約1時間 |
 | 決算短信のXBRL | `tdnet-xbrl-backfill.yml -f since=… -f shards=3 -f budget_min=330` | 約13回 | 約460件/時 |
 | 適時開示のPDF・本文 | `ir-pdf-backfill.yml -f budget_min=330` | 約5回 | 760〜1,550件/時 |
 | 適時開示の一覧（④） | `tdnet-disclosure-fill.yml -f since=… -f budget_min=330` | 1回ほど | 520〜1,800件/時（ほかと並べて） |

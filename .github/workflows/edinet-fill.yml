@@ -37,6 +37,10 @@ on:
         description: "大量保有報告書を除き、有報・半期・四半期などの財務書類だけを埋める"
         type: boolean
         default: false
+      holdings_only:
+        description: "大量保有報告書だけを埋める（公開は提出から5年なので、過去分は古い期間から）"
+        type: boolean
+        default: false
       budget_min:
         description: "job ごとに新しい書類へ進む時間の上限（分、最大 330）"
         type: string
@@ -96,6 +100,7 @@ jobs:
           UNTIL: ${{ inputs.until }}
           LIMIT: ${{ inputs.limit }}
           FINANCIAL_ONLY: ${{ inputs.financial_only || 'false' }}
+          HOLDINGS_ONLY: ${{ inputs.holdings_only || 'false' }}
           BUDGET_MIN: ${{ inputs.budget_min || '100' }}
         run: |
           set -euo pipefail
@@ -115,6 +120,7 @@ jobs:
             args+=(--limit "$LIMIT")
           fi
           if [ "$FINANCIAL_ONLY" = "true" ]; then args+=(--financial-only); fi
+          if [ "$HOLDINGS_ONLY" = "true" ]; then args+=(--holdings-only); fi
           nix develop -c bash -c 'cd pipeline && uv run python -m jp_stock_pipeline.jobs.edinet_fill --require-cloud "$@"' _ "${args[@]}"
 
       - name: 失敗したら Issue を立てる

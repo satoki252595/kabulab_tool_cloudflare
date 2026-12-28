@@ -16,6 +16,7 @@
   提出した日の側で数える。
 - 有報・半期などの財務書類を先に、その中では新しい日から処理する。件数の多い
   大量保有報告書は後へ回す（`--financial-only` を付けると財務書類だけにする）。
+- 大量保有報告書は提出から 5 年で公開が終わる。過去分は `--holdings-only` で古い期間から埋める。
 - 後から入れても新しい値は戻らない。③ と D1 は、同じ出典の古い書類では上書きしない
   （後年の有報から作った、配当だけの行は除く。`cloud_store/financials.py`）。
 - 取得できない書類は失敗に数えて次へ進み、続けて失敗したら取得元の障害とみて止める。
@@ -236,6 +237,8 @@ def load_day_gap(
     targets = [doc for doc in targets if in_shard(shard_key(doc, edinet_map), ctx.args.shard)]
     if ctx.args.financial_only:
         targets = [doc for doc in targets if is_financial(doc)]
+    if ctx.args.holdings_only:
+        targets = [doc for doc in targets if edinet.is_large_holding(doc)]
     if unidentified:
         logger.info("%s: 会社を特定できない年次報告書 %d 件（日次ジョブの判定に任せる）", day, unidentified)
     if not targets:
@@ -356,9 +359,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None) ->
     parser = build_parser("EDINET の原本と ④ 開示書類の抜けを翌日以降に埋める（再開可能）")
     parser.add_argument("--since", type=_iso_date, default=None, help="提出日の開始 (YYYY-MM-DD)")
     parser.add_argument("--until", type=_iso_date, default=None, help="提出日の終了 (既定は前日)")
-    parser.add_argument(
+    kinds = parser.add_mutually_exclusive_group()
+    kinds.add_argument(
         "--financial-only", action="store_true",
         help="大量保有報告書を除き、有報・半期・四半期などの財務書類だけを埋める",
+    )
+    kinds.add_argument(
+        "--holdings-only", action="store_true", help="大量保有報告書だけを埋める",
     )
     parser.add_argument(
         "--shard", type=parse_shard, default=(1, 1), help="分担 (例 1/3。会社単位)"
