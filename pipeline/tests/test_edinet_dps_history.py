@@ -13,6 +13,7 @@ import pytest
 from jp_stock_pipeline.cloud_store import per_share_facts
 from jp_stock_pipeline.http import FetchError
 from jp_stock_pipeline.jobs.edinet_dps_history import (
+    RECHECK_REASON,
     _TARGETS_SQL,
     _apply_history,
     _changed_year_end,
@@ -123,6 +124,31 @@ class TestChangedYearEnd:
         for ends in (["", ""], ["2023-10-31", "2023-04-30"]):
             with pytest.raises(ValueError, match="期末日"):
                 _with_real_period_ends(tidy.assign(period_end=ends), [item])
+
+
+class TestRecheck:
+    def test_印をrecheckにした書類は対象に戻り誤った期だけ印が残る(self) -> None:
+        store = _FakeStore()
+        store.query(
+            "INSERT INTO jss_financials (code, fiscal_period_end, disclosure_type,"
+            " stock_id, consolidated, disclosed_at, doc_id, source, license_tag,"
+            " fetched_at, quality)"
+            " VALUES ('7203','2026-03-31','本決算',42,'単体',1796000000,'S100TEST',"
+            " 'EDINET','commercial-ok',1,'正常')"
+        )
+        assert [r["recheck"] for r in store.query(_TARGETS_SQL)] == [0]
+        wrong = [_item("2026-03-31", 25.0), _item("2025-03-31", 22.0)]
+        per_share_facts.write(store, _fact_rows(TARGET, wrong, raw_sha256="sha", fetched_at=1))
+        assert store.query(_TARGETS_SQL) == []
+        store.query("UPDATE jss_per_share_facts SET diagnostic_reason = ?", [RECHECK_REASON])
+        assert [r["recheck"] for r in store.query(_TARGETS_SQL)] == [1]
+        right = [_item("2026-03-31", 25.0), _item("2025-06-30", 22.0)]
+        per_share_facts.write(store, _fact_rows(TARGET, right, raw_sha256="sha", fetched_at=2))
+        assert store.query(_TARGETS_SQL) == []
+        left = store.query(
+            "SELECT fiscal_period_end FROM jss_per_share_facts WHERE diagnostic_reason = ?",
+            [RECHECK_REASON])
+        assert [r["fiscal_period_end"] for r in left] == ["2025-03-31"]
 
 
 class TestPrioritizeByCompany:

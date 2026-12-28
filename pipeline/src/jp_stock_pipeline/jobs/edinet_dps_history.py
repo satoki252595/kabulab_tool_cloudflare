@@ -12,6 +12,9 @@
 - 前の期の期末は、当期末から1年ずつ引いて決める (CSV には期間の日付が無い)。決算期を
   変えた会社ではこれが実際の期末と合わないので、その書類だけは日付のある XBRL (type=1)
   を取り、文脈の期末日を使う。日付が読めなければ保存せず失敗にする。
+- 決算期の変更は D1 の決算の行から見分けるので、2022年より前の変更は見えない。期末の
+  誤りが見つかった書類は、fact の印を 'dps_history_recheck' に変えると、次の実行が
+  必ず XBRL の日付で入れ直す。印が recheck のまま残った fact が、誤った期の行である。
 - 処理済みの印は fact の diagnostic_reason='dps_history_backfill'。
   再実行は未処理の書類だけを対象にする (再開可能)。
 - 毎日動かし、日次の取込と過去分の補完で新しく入った有報を拾う。既定の上限は
@@ -47,12 +50,16 @@ logger = logging.getLogger(__name__)
 
 JOB_NAME = "edinet_dps_history"
 MARKER_REASON = "dps_history_backfill"
+RECHECK_REASON = "dps_history_recheck"
 DEFAULT_LIMIT = 300
 _LICENSE_TAG = source_license(Source.EDINET).value
 
 _TARGETS_SQL = (
     "SELECT doc_id, code, fiscal_period_end, consolidated, disclosed_at,"
-    " stock_id, data_date, raw_page_id"
+    " stock_id, data_date, raw_page_id,"
+    " EXISTS (SELECT 1 FROM jss_per_share_facts f"
+    "   WHERE f.doc_id = jss_financials.doc_id AND f.metric = 'dps_actual'"
+    f"   AND f.diagnostic_reason = '{RECHECK_REASON}') AS recheck"
     " FROM jss_financials"
     " WHERE source = 'EDINET' AND disclosure_type = '本決算'"
     " AND doc_id IS NOT NULL AND doc_id <> ''"
@@ -273,7 +280,7 @@ def _process_target(ctx: JobContext, store: D1Store, target: dict, doc: dict,
         date.fromisoformat(row["fiscal_period_end"])
         for row in store.query(_REAL_ENDS_SQL, [target["code"]])
     }
-    dated = _changed_year_end(doc, period_end, real_ends)
+    dated = bool(target["recheck"]) or _changed_year_end(doc, period_end, real_ends)
     artifact, tidy = _fetch_tidy(ctx, doc, target["code"], submit_day, dated=dated)
     raw_page_id = ctx.upload_raw(artifact, sha_map=sha_map, sha_map_date=submit_day)
     if tidy is None:
