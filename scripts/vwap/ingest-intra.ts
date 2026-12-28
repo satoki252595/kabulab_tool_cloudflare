@@ -9,7 +9,7 @@ import { fetchBars5m, fetchBars5mWindow, describeIntraSource, YahooIntraSourceUn
 import { r2GetVersion, r2Put, confirmUnknownPricePut, mapLimit, sleep, retry, beginR2PutDiagRun, logR2PutRunSummary, noteR2PutFatal, R2PutRejectedError, R2PutUnknownError, type PricePutReadback } from "./lib/r2.js";
 import { assertCodesInUniverse, loadCodes, rotateCodesForDate, arg } from "./lib/codes.js";
 import { sharedEnv } from "../../src/shared/env.js";
-import { archiveSummaryOrFatal, assertSavedIntraShape, bodyPin, buildIngestSummary, findInvalidBars, mergeIntraBars, resolveExitCode, resolveRunId, retainIntraSourceStatus, sanitizeLogText, shouldSkipPut, universePin, writeSummaryLocal, type IngestCodeOutcome, type SavedIntra } from "./lib/ingest-guard.js";
+import { archiveSummaryOrFatal, assertSavedIntraShape, bodyPin, buildIngestSummary, findInvalidBars, mergeIntraBars, reportToleratedErrors, resolveExitCode, resolveRunId, retainIntraSourceStatus, sanitizeLogText, shouldSkipPut, toleratedErrorCount, universePin, writeSummaryLocal, type IngestCodeOutcome, type SavedIntra } from "./lib/ingest-guard.js";
 import { recordPrimaryData } from "../../src/shared/notion-archive/index.js";
 import { archiveYahooRawBatch, type YahooRawAttempt, type YahooRawMissing } from "../../src/shared/yahoo/raw-custody.js";
 import { proveIntraRecoveryCapture, resolveIntraRecoveryWindow, type IntraRecoveryProof } from "./lib/intra-recovery.js";
@@ -373,9 +373,12 @@ export async function main() {
     process.exitCode = 2;
     return;
   }
-  // errors/invalid/rateLimited 計数があれば非0終了 (銘柄 PUT0 は上で確定済み)。
+  // invalid/rateLimited と、対象の 1% を超える errors があれば非0終了 (銘柄 PUT0 は上で確定済み)。
   // R2 fault (fatal) は 2。
-  process.exitCode = resolveExitCode({ aborted: aborted || sourceStopped, fatalUnknown: fatal, errors, invalid, rateLimited });
+  const exitCounts = { aborted: aborted || sourceStopped, fatalUnknown: fatal, errors, invalid, rateLimited, totalCodes: codes.length };
+  // 1% 以下の取得失敗は成功扱い。件数は GITHUB_OUTPUT へ出し、workflow が Issue へ残す。
+  reportToleratedErrors("intra", toleratedErrorCount(exitCounts), codes.length, () => sharedEnv.GITHUB_OUTPUT());
+  process.exitCode = resolveExitCode(exitCounts);
   } finally {
     try { logR2PutRunSummary(fatal); } catch { /* 計測だけ */ }
     restore();

@@ -13,6 +13,7 @@ import {
   buildIngestSummary,
   findInvalidBars,
   resolveExitCode,
+  toleratedErrorCount,
   resolveRunId,
   sanitizeLogText,
   shouldSkipPut,
@@ -137,27 +138,63 @@ describe("shouldSkipPut", () => {
 });
 
 describe("resolveExitCode", () => {
-  const zero = { aborted: false, fatalUnknown: false, errors: 0, invalid: 0, rateLimited: 0 };
+  const zero = { aborted: false, fatalUnknown: false, errors: 0, invalid: 0, rateLimited: 0, totalCodes: 3690 };
 
   it("全0のみ exit 0 (negative)", () => {
     expect(resolveExitCode(zero)).toBe(0);
   });
 
-  it("errors/invalid/rateLimited のいずれかで exit 1 (positive)", () => {
-    expect(resolveExitCode({ ...zero, errors: 1 })).toBe(1);
+  it("invalid/rateLimited は1件でも exit 1 (positive)", () => {
     expect(resolveExitCode({ ...zero, invalid: 1 })).toBe(1);
     // 単発 rate-limit (MAX_RL 未達) も成功扱いしない。
     expect(resolveExitCode({ ...zero, rateLimited: 1 })).toBe(1);
+  });
+
+  it("errors は対象の1%以下なら exit 0、超えれば exit 1 (2026-12-24 の日足は 3690 中 31 件)", () => {
+    expect(resolveExitCode({ ...zero, errors: 31 })).toBe(0);
+    expect(resolveExitCode({ ...zero, errors: 36 })).toBe(0); // 36/3690 = 0.98%
+    expect(resolveExitCode({ ...zero, errors: 37 })).toBe(1); // 37/3690 = 1.003%
+  });
+
+  it("対象の少ない取り直しは1件の失敗でも exit 1 のまま", () => {
+    expect(resolveExitCode({ ...zero, totalCodes: 2, errors: 1 })).toBe(1);
+    expect(resolveExitCode({ ...zero, totalCodes: 99, errors: 1 })).toBe(1);
+    expect(resolveExitCode({ ...zero, totalCodes: 100, errors: 1 })).toBe(0);
+  });
+
+  it("errors が許容内でも invalid/rateLimited があれば exit 1", () => {
+    expect(resolveExitCode({ ...zero, errors: 3, invalid: 1 })).toBe(1);
+    expect(resolveExitCode({ ...zero, errors: 3, rateLimited: 1 })).toBe(1);
   });
 
   it("aborted は 2 のまま", () => {
     expect(
       resolveExitCode({ ...zero, aborted: true, rateLimited: 5 })
     ).toBe(2);
+    expect(resolveExitCode({ ...zero, aborted: true, errors: 1 })).toBe(2);
   });
 
   it("fatalUnknown (R2 fault) は 2 (後続 intra を止める)", () => {
     expect(resolveExitCode({ ...zero, fatalUnknown: true })).toBe(2);
+  });
+});
+
+describe("toleratedErrorCount", () => {
+  const zero = { aborted: false, fatalUnknown: false, errors: 0, invalid: 0, rateLimited: 0, totalCodes: 3690 };
+
+  it("成功扱いにした失敗だけを数える", () => {
+    expect(toleratedErrorCount(zero)).toBe(0);
+    expect(toleratedErrorCount({ ...zero, errors: 31 })).toBe(31);
+    expect(toleratedErrorCount({ ...zero, errors: 37 })).toBe(0);
+    expect(toleratedErrorCount({ ...zero, errors: 3, invalid: 1 })).toBe(0);
+    expect(toleratedErrorCount({ ...zero, errors: 3, aborted: true })).toBe(0);
+    expect(toleratedErrorCount({ ...zero, errors: 3, fatalUnknown: true })).toBe(0);
+  });
+
+  it("対象0件で失敗ありは許容しない・対象数が不正なら止める", () => {
+    expect(toleratedErrorCount({ ...zero, totalCodes: 0, errors: 1 })).toBe(0);
+    expect(() => toleratedErrorCount({ ...zero, totalCodes: -1 })).toThrow();
+    expect(() => toleratedErrorCount({ ...zero, totalCodes: 1.5 })).toThrow();
   });
 });
 
