@@ -34,7 +34,7 @@ CSV, PDF, XBRL = mod.TYPE_CSV, mod.TYPE_PDF, mod.TYPE_XBRL
 def _args(**kw) -> argparse.Namespace:
     base = {
         "date": None, "since": BEFORE, "until": None, "limit": None,
-        "financial_only": False, "shard": (1, 1), "budget_min": 100.0,
+        "financial_only": False, "holdings_only": False, "shard": (1, 1), "budget_min": 100.0,
     }
     return argparse.Namespace(**(base | kw))
 
@@ -168,6 +168,18 @@ def test_財務書類だけの指定では大量保有を数えず残件にも�
     ctx = world.run(financial_only=True)
     assert world.events == [("一覧", YESTERDAY), ("S2", ())]
     assert (ctx.processed, ctx.failed) == (1, 0)
+
+
+def test_大量保有だけの指定では財務書類を数えず残件にもしない(monkeypatch, tmp_path) -> None:
+    world = _World(monkeypatch, tmp_path, {YESTERDAY: [_holding("S1", YESTERDAY), _doc("S2", YESTERDAY)]})
+    ctx = world.run(holdings_only=True)
+    assert [event for event in world.events if event[0] != "一覧"] == [("S1", ())]
+    assert (ctx.processed, ctx.failed) == (1, 0)
+
+
+def test_財務だけと大量保有だけは同時に指定できない() -> None:
+    with pytest.raises(SystemExit):
+        mod.main(["--financial-only", "--holdings-only"])
 
 
 def test_分担しても全件をちょうど1回ずつ扱い同じ会社は同じ分担に入る(monkeypatch, tmp_path) -> None:
